@@ -1,7 +1,7 @@
 // Documentos HTML: detección, codificación, título y marco «Original». node --test tests/
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { isHtmlFile, decodeHtml, htmlTitle, originalHtmlDocument, looksScriptRendered, BRIDGE_ATTR, FRAME_SANDBOX } from "../html-doc.js";
+import { isHtmlFile, decodeHtml, htmlTitle, originalHtmlDocument, looksScriptRendered, validHtmlStorage, BRIDGE_ATTR, FRAME_SANDBOX } from "../html-doc.js";
 
 test("reconoce archivos HTML por extensión o tipo", () => {
   assert.ok(isHtmlFile({ name: "informe.HTML" }));
@@ -50,10 +50,23 @@ test("el marco no comparte origen con el lector", () => {
   assert.ok(FRAME_SANDBOX.includes("allow-scripts"));
   assert.ok(!FRAME_SANDBOX.includes("allow-same-origin"));
   assert.ok(!FRAME_SANDBOX.includes("allow-top-navigation"));
+  for (const flag of ["allow-modals", "allow-downloads", "allow-forms"]) assert.ok(FRAME_SANDBOX.includes(flag), flag);
 });
 
 test("detecta páginas que se construyen con JavaScript", () => {
   assert.ok(looksScriptRendered('<div id="root"></div><script src="app.js"></script>', "Cargando…"));
   assert.ok(!looksScriptRendered("<p>texto</p>", ""));
   assert.ok(!looksScriptRendered("<script></script>", "palabra ".repeat(60)));
+});
+
+test("el almacenamiento de la página viaja incrustado sin romper el script", () => {
+  const html = originalHtmlDocument("<head></head>", { storage: { tema: "</script><img src=x onerror=alert(1)>" }, zoom: 1.5 });
+  const script = html.match(/<script data-paper-bridge>([\s\S]*?)<\/script>/)[1];
+  assert.ok(!script.includes("</script"));
+  assert.doesNotThrow(() => new Function(script));
+  assert.match(script, /"zoom":1.5/);
+  assert.deepEqual(validHtmlStorage({ a: "1", b: "dos" }), { a: "1", b: "dos" });
+  assert.equal(validHtmlStorage({ a: 1 }), null);
+  assert.equal(validHtmlStorage(["a"]), null);
+  assert.equal(validHtmlStorage({ grande: "x".repeat(5 * 1024 * 1024) }), null);
 });

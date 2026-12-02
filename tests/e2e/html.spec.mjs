@@ -43,13 +43,15 @@ test.describe("escritorio", () => {
     await expect(page.locator("#docTitle")).toHaveText("Informe & anexos");
     await expect(page.locator("#docMeta")).toContainText("HTML");
     const iframe = page.locator("iframe.html-frame");
-    await expect(iframe).toHaveAttribute("sandbox", "allow-scripts allow-popups allow-popups-to-escape-sandbox");
+    await expect(iframe).toHaveAttribute("sandbox", /^(?!.*allow-same-origin).*allow-scripts.*allow-modals.*allow-downloads/);
     await expect(iframe).toBeVisible();
     // Sus scripts y estilos funcionan…
     await expect(frame(page).locator("#dinamico")).toHaveText("Párrafo creado por un script");
     expect(await frame(page).locator("body").evaluate((body) => getComputedStyle(body).color)).toBe("rgb(255, 0, 0)");
     // …pero no llegan al lector ni a su almacenamiento.
-    await expect(frame(page).locator("body")).toHaveAttribute("data-leak", "bloqueado");
+    // Tiene su propio localStorage (el del puente), no el del lector.
+    await expect(frame(page).locator("body")).toHaveAttribute("data-leak", "bloqueado+storage");
+    expect(await page.evaluate(() => localStorage.getItem("x"))).toBeNull();
     // El marco ocupa el visor.
     const box = await iframe.boundingBox();
     expect(box.height).toBeGreaterThan(500);
@@ -126,6 +128,76 @@ test.describe("escritorio", () => {
       const el = document.scrollingElement;
       return Math.round((el.scrollTop / (el.scrollHeight - innerHeight)) * 10);
     })).toBe(5);
+  });
+});
+
+// Una página-herramienta como las que guardan tema y ejercicios en el
+// navegador, con un recuadro de fondo claro fijo que en tema oscuro quedaba
+// con texto claro sobre claro.
+const TOOL = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Herramienta</title>
+<style>
+  :root { --bg: #fff; --fg: #111; }
+  :root[data-theme="dark"] { --bg: #0e1318; --fg: #e2e8ee; }
+  body { background: var(--bg); color: var(--fg); }
+</style></head><body>
+<p id="aviso" style="padding:12px;background:#eff8f2"><b>Aviso:</b> texto del recuadro</p>
+<p id="normal">Texto normal</p>
+<button id="oscuro">Oscuro</button><button id="borrar">Borrar</button><button id="exportar">Exportar</button>
+<output id="estado"></output>
+<script>
+  const tema = (t) => { document.documentElement.dataset.theme = t; try { localStorage.setItem("tema", t); } catch {} };
+  let inicial = "light";
+  try { inicial = localStorage.getItem("tema") || "light"; } catch { inicial = "sin-almacenamiento"; }
+  document.documentElement.dataset.theme = inicial;
+  document.getElementById("oscuro").onclick = () => tema("dark");
+  document.getElementById("borrar").onclick = () => { document.getElementById("estado").value = confirm("¿Borrar?") ? "borrado" : "cancelado"; };
+  document.getElementById("exportar").onclick = () => {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob(["{}"], { type: "application/json" }));
+    a.download = "ejercicio.json";
+    document.body.append(a);
+    a.click();
+  };
+</script>${filler(15)}</body></html>`;
+
+test.describe("páginas-herramienta", () => {
+  test.use({ viewport: { width: 1300, height: 900 } });
+
+  test("guardan sus datos, piden confirmación, exportan y se leen en tema oscuro", async ({ page }) => {
+    await openHtml(page, { name: "herramienta.html", body: TOOL });
+    const f = frame(page);
+    await expect(f.locator("html")).toHaveAttribute("data-theme", "light");
+    await f.locator("#oscuro").click();
+    // El recuadro de fondo claro fijo se vuelve legible; el resto, intacto.
+    await expect(f.locator("#aviso")).toHaveAttribute("data-paper-contrast", "");
+    expect(await f.locator("#aviso").evaluate((el) => getComputedStyle(el).color)).toBe("rgb(29, 35, 42)");
+    expect(await f.locator("#normal").evaluate((el) => [getComputedStyle(el).color, el.hasAttribute("data-paper-contrast")])).toEqual(["rgb(226, 232, 238)", false]);
+
+    // confirm() funciona (antes devolvía «no» sin preguntar).
+    page.once("dialog", (dialog) => dialog.accept());
+    await f.locator("#borrar").click();
+    await expect(f.locator("#estado")).toHaveText("borrado");
+    // Exportar descarga el archivo.
+    const download = page.waitForEvent("download");
+    await f.locator("#exportar").click();
+    expect((await download).suggestedFilename()).toBe("ejercicio.json");
+
+    // Zoom de la página desde la barra del lector, y progreso en la barra.
+    await page.click("#zoomIn");
+    await expect(page.locator("#zoomLabel")).toHaveText("115%");
+    await expect.poll(() => f.locator("html").evaluate((el) => el.style.zoom)).toBe("1.15");
+    await expect(page.locator("#toolbarPageCount")).toHaveText(/^\d+ %$/);
+    await page.waitForTimeout(500);
+
+    // Al reabrir: el tema elegido y el zoom siguen ahí.
+    await page.reload();
+    await page.waitForSelector("body.html-original iframe.html-frame");
+    await expect(f.locator("html")).toHaveAttribute("data-theme", "dark");
+    await expect.poll(() => f.locator("html").evaluate((el) => el.style.zoom)).toBe("1.15");
+    await expect(page.locator("#zoomLabel")).toHaveText("115%");
+    // Pulsar el porcentaje vuelve al 100 %.
+    await page.click("#zoomLabel");
+    await expect(page.locator("#zoomLabel")).toHaveText("100%");
   });
 });
 

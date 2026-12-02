@@ -16,7 +16,7 @@ import {
 } from "./storage.js?v=2";
 import { folderSyncSupported, openSyncFolder, syncFolder } from "./sync.js?v=3";
 import { openEpub, cleanChapter, chapterAnchor, resolvePath, mediaTypeFor } from "./epub.js?v=2";
-import { isHtmlFile, decodeHtml, htmlTitle, originalHtmlDocument, looksScriptRendered, FRAME_SANDBOX } from "./html-doc.js?v=1";
+import { isHtmlFile, decodeHtml, htmlTitle, originalHtmlDocument, looksScriptRendered, FRAME_SANDBOX, validHtmlStorage } from "./html-doc.js?v=2";
 import {
   buildLines,
   extractReferences,
@@ -2111,7 +2111,12 @@ document.addEventListener("visibilitychange", () => document.visibilityState ===
 // aislado, y «Lectura», su texto limpio en el lector adaptable (temas,
 // tipografía, búsqueda, voz, asistente). El índice sale de los encabezados y
 // la posición (proporción recorrida) se recuerda y se comparte entre vistas.
-const htmlState = { frame: null, view: "original", headings: [], source: "", title: "", ratio: 0, pendingRestore: null, saveTimer: 0 };
+const htmlState = { frame: null, view: "original", headings: [], source: "", title: "", ratio: 0, zoom: 1, pendingRestore: null, saveTimer: 0 };
+// localStorage de las páginas HTML (ver el puente en html-doc.js): uno para
+// todos los documentos, como los archivos abiertos en el navegador.
+const HTML_STORAGE_KEY = "paper.html-storage";
+const HTML_ZOOM_MIN = 0.5;
+const HTML_ZOOM_MAX = 2.5;
 function closeHtmlView() {
   saveHtmlPosition();
   htmlState.frame?.remove();
@@ -2119,6 +2124,8 @@ function closeHtmlView() {
   htmlState.headings = [];
   htmlState.source = "";
   htmlState.pendingRestore = null;
+  htmlState.zoom = 1;
+  $("toolbarPage").hidden = false;
   document.body.classList.remove("html-original");
   $("reflowReader").classList.remove("is-html");
 }
@@ -2211,6 +2218,7 @@ async function openHtmlStored(rec, superseded = () => false) {
   htmlState.title = title || libraryDisplayName(rec.name);
   htmlState.headings = headings;
   htmlState.ratio = Math.min(1, Math.max(0, Number(getJSON(key(rec.id, "html-position"), null)?.ratio) || 0));
+  htmlState.zoom = Math.min(HTML_ZOOM_MAX, Math.max(HTML_ZOOM_MIN, Number(kv.getItem(key(rec.id, "html-zoom"))) || 1));
   $("docTitle").textContent = htmlState.title;
   $("docMeta").textContent = "HTML · guardado localmente";
   $("pageStatus").textContent = "Documento HTML";
@@ -2219,7 +2227,7 @@ async function openHtmlStored(rec, superseded = () => false) {
   $("pageJump").hidden = true;
   $("toolbarPage").value = 1;
   $("toolbarPage").disabled = true;
-  $("toolbarPageCount").textContent = "/ —";
+  $("toolbarPage").hidden = true;
   $("toolbarPrev").disabled = true;
   $("toolbarNext").disabled = true;
   $("pageScrubber").disabled = true;
@@ -2260,7 +2268,7 @@ function setHtmlView(mode) {
       frame.setAttribute("sandbox", FRAME_SANDBOX);
       frame.referrerPolicy = "no-referrer";
       frame.title = htmlState.title;
-      frame.srcdoc = originalHtmlDocument(htmlState.source);
+      frame.srcdoc = originalHtmlDocument(htmlState.source, { storage: getJSON(HTML_STORAGE_KEY, {}), zoom: htmlState.zoom });
       htmlState.frame = frame;
       $("viewer").append(frame);
       htmlState.pendingRestore = htmlState.ratio;
@@ -2269,9 +2277,13 @@ function setHtmlView(mode) {
       htmlState.frame.contentWindow?.postMessage({ paperHtml: "restore", ratio: htmlState.ratio }, "*");
     }
     $("viewer").scrollTop = 0;
+    updateHtmlZoomLabel();
   } else {
     if (htmlState.frame) htmlState.frame.hidden = true;
     applyReflowPreferences();
+    const size = Number(kv.getItem("paper.reflow-size") || 20);
+    $("zoomLabel").textContent = `${size}px`;
+    $("zoomLabel").title = `Tamaño de lectura ${size}px`;
     requestAnimationFrame(() => {
       const viewer = $("viewer");
       viewer.scrollTop = (viewer.scrollHeight - viewer.clientHeight) * htmlState.ratio;
@@ -2280,7 +2292,27 @@ function setHtmlView(mode) {
   updateHtmlProgress();
 }
 function updateHtmlProgress() {
+  const percent = Math.round(htmlState.ratio * 100);
   $("progressBar").style.width = `${Math.round(htmlState.ratio * 1000) / 10}%`;
+  $("toolbarPageCount").textContent = `${percent} %`;
+  $("toolbarPageCount").title = `Leído: ${percent} %`;
+  $("pageStatus").textContent = `Documento HTML · ${percent} %`;
+}
+// Zoom de la página original (en «Lectura» cambia el tamaño de letra, como
+// en el resto de documentos).
+function updateHtmlZoomLabel() {
+  const percent = Math.round(htmlState.zoom * 100);
+  $("zoomLabel").textContent = `${percent}%`;
+  $("zoomLabel").title = `Zoom de la página ${percent}%`;
+  $("zoomLabel").setAttribute("aria-label", $("zoomLabel").title);
+}
+function setHtmlZoom(value) {
+  const next = Math.round(Math.min(HTML_ZOOM_MAX, Math.max(HTML_ZOOM_MIN, value)) * 100) / 100;
+  if (!currentBook || next === htmlState.zoom) return;
+  htmlState.zoom = next;
+  kv.setItem(key(currentBook.id, "html-zoom"), String(next));
+  htmlState.frame?.contentWindow?.postMessage({ paperHtml: "zoom", value: next }, "*");
+  updateHtmlZoomLabel();
 }
 function saveHtmlPosition() {
   clearTimeout(htmlState.saveTimer);
@@ -2307,6 +2339,11 @@ window.addEventListener("message", (event) => {
     frame.contentWindow.postMessage({ paperHtml: "restore", ratio: htmlState.pendingRestore }, "*");
     htmlState.pendingRestore = null;
   } else if (event.data.paperHtml === "scroll" && htmlState.view === "original") noteHtmlScroll(Number(event.data.ratio));
+  else if (event.data.paperHtml === "storage") {
+    const data = validHtmlStorage(event.data.data);
+    if (data) setJSON(HTML_STORAGE_KEY, data);
+    else toast("La página intentó guardar demasiados datos; no se han guardado");
+  }
 });
 $("viewer").addEventListener("scroll", () => {
   if (currentBook?.kind !== "html" || htmlState.view !== "reflow") return;
@@ -5317,6 +5354,8 @@ function closeZoomMenu() {
 function toggleZoomMenu(event) {
   event?.stopPropagation();
   const menu = $("zoomMenu");
+  // En la página HTML original, pulsar el porcentaje vuelve al 100 %.
+  if (currentBook?.kind === "html" && !reflowMode) return setHtmlZoom(1);
   if (!pdfDoc) return;
   if (reflowMode) return toast("En modo lectura, usa A− / A+ para el tamaño del texto");
   if (!menu.hidden) return closeZoomMenu();
@@ -8716,7 +8755,8 @@ async function zoom(delta, anchor = null) {
   return setZoom(scale + delta, anchor);
 }
 function changeReaderZoom(delta) {
-  if (!pdfDoc) return;
+  if (currentBook?.kind === "html" && !reflowMode) return setHtmlZoom(htmlState.zoom + delta);
+  if (!pdfDoc && currentBook?.kind !== "html") return;
   if (!reflowMode) return zoom(delta);
   const next = Math.max(14, Math.min(36, Number(kv.getItem("paper.reflow-size") || 20) + Math.sign(delta)));
   kv.setItem("paper.reflow-size", String(next));
