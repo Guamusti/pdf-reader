@@ -65,29 +65,63 @@ export class PdfPasswordCancelled extends Error {
 // de espera y el doble de memoria.
 const RANGE_CHUNK = 256 * 1024;
 const RANGE_MIN_SIZE = 3 * 1024 * 1024;
+// Lectura de fondo: con el documento ya abierto, el resto del archivo se le
+// entrega a pdf.js en bloques grandes y en orden («lectura progresiva»). Sin
+// ella, cada página nueva de un plano pedía decenas de trozos de uno en uno
+// (cada uno, un viaje de ida y vuelta entre el motor y la página) y tardaba
+// el doble en dibujarse. Lo que aún no ha llegado se sigue pidiendo por
+// trozos si hace falta antes. pdf.js reserva en su hilo un búfer del tamaño
+// del archivo y llenarlo ocupa esa memoria: por encima del tope (más bajo en
+// iPhone/iPad) el archivo se sigue leyendo solo por trozos.
+const PREFETCH_BLOCK = 16 * RANGE_CHUNK;
+const IS_IOS = typeof navigator !== "undefined" && (/iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1));
+const PREFETCH_MAX = (IS_IOS ? 128 : 512) * 1024 * 1024;
 function blobRangeTransport(engine, blob, initialData) {
+  // pdf.js transfiere el búfer del primer trozo a su hilo (queda vacío aquí):
+  // la lectura de fondo continúa desde esta longitud, medida antes.
+  const initialLength = initialData.length;
   const transport = new engine.PDFDataRangeTransport(blob.size, initialData);
+  let aborted = false;
   transport.requestDataRange = (begin, end) => {
     blob
       .slice(begin, end)
       .arrayBuffer()
-      .then((buffer) => transport.onDataRange(begin, new Uint8Array(buffer)))
+      .then((buffer) => !aborted && transport.onDataRange(begin, new Uint8Array(buffer)))
       .catch((error) => console.warn("No se pudo leer un trozo del PDF", error));
   };
+  transport.abort = () => {
+    aborted = true;
+  };
+  transport.readRest = async () => {
+    for (let begin = initialLength; begin < blob.size && !aborted; begin += PREFETCH_BLOCK) {
+      const buffer = await blob.slice(begin, Math.min(blob.size, begin + PREFETCH_BLOCK)).arrayBuffer();
+      if (aborted) return;
+      transport.onDataProgressiveRead(new Uint8Array(buffer));
+    }
+    if (!aborted) transport.onDataProgressiveDone();
+  };
   return transport;
+}
+function whenIdle(callback) {
+  if ("requestIdleCallback" in globalThis) requestIdleCallback(callback, { timeout: 1000 });
+  else setTimeout(callback, 300);
 }
 
 // `askPassword(retry)` → Promise<string|null>. Sin ella (portadas, búsqueda en
 // la biblioteca…), un PDF protegido cuya contraseña no se conoce simplemente
 // falla, sin preguntar nada.
-export async function openPdfBlob(blob, { askPassword = null } = {}) {
+// `readAll`: para el documento que se va a leer; las portadas y búsquedas
+// sueltas solo leen lo que necesitan.
+export async function openPdfBlob(blob, { askPassword = null, readAll = false } = {}) {
   const ranged = blob.size >= RANGE_MIN_SIZE;
   // Leer el archivo (o su primer trozo) y cargar el motor en paralelo.
   const [engine, buffer] = await Promise.all([loadPdfEngine(), (ranged ? blob.slice(0, RANGE_CHUNK) : blob).arrayBuffer()]);
   const data = new Uint8Array(buffer);
   const print = `${blob.size}:${fingerprint(data).split(":")[1]}`;
+  const transport = ranged ? blobRangeTransport(engine, blob, data) : null;
+  readAll &&= blob.size <= PREFETCH_MAX;
   const source = ranged
-    ? { range: blobRangeTransport(engine, blob, data), length: blob.size, rangeChunkSize: RANGE_CHUNK, disableAutoFetch: true, disableStream: true }
+    ? { range: transport, length: blob.size, rangeChunkSize: RANGE_CHUNK, disableAutoFetch: true, disableStream: !readAll }
     : { data };
   // enableXfa: los formularios XFA dinámicos (los de «Please wait… your PDF
   // viewer may not be able to display this type of document») se abren con su
@@ -131,6 +165,8 @@ export async function openPdfBlob(blob, { askPassword = null } = {}) {
   try {
     const doc = await task.promise;
     if (typed) sessionPasswords.set(print, typed);
+    // La primera página se pide antes; el resto llega detrás, sin prisa.
+    if (transport && readAll) whenIdle(() => transport.readRest().catch((error) => console.warn("No se pudo leer el resto del PDF", error)));
     return doc;
   } catch (error) {
     if (cancelled) throw new PdfPasswordCancelled();

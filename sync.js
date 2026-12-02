@@ -104,9 +104,12 @@ async function writeState(dir, key, state) {
   if (key) await writeFile(dir, "state.bin", await encryptBytes(key, bytes));
   else await writeFile(dir, "state.json", bytes);
 }
+// Extensión y tipo de cada clase de documento en la carpeta sincronizada.
+const KIND_FILES = { markdown: ["md", "text/markdown"], epub: ["epub", "application/epub+zip"], html: ["html", "text/html"] };
+const kindFile = (kind) => KIND_FILES[kind] || ["pdf", "application/pdf"];
 async function docFileName(doc, encrypted) {
   const stem = isContentId(doc.id) ? doc.id.slice(7) : `x-${await sha256Hex(doc.id)}`;
-  return `${stem}.${encrypted ? "bin" : doc.kind === "markdown" ? "md" : "pdf"}`;
+  return `${stem}.${encrypted ? "bin" : kindFile(doc.kind)[0]}`;
 }
 function docMeta(doc) {
   const { id, name, kind, pages, addedAt, openedAt, size } = doc;
@@ -164,7 +167,7 @@ export async function syncFolder({ dir, key, adapter, onProgress = () => {} }) {
       continue;
     }
     const bytes = key ? await decryptBytes(key, await file.arrayBuffer()) : new Uint8Array(await file.arrayBuffer());
-    await adapter.addDoc(docMeta(doc), new Blob([bytes], { type: doc.kind === "markdown" ? "text/markdown" : "application/pdf" }));
+    await adapter.addDoc(docMeta(doc), new Blob([bytes], { type: kindFile(doc.kind)[1] }));
     local.set(doc.id, doc);
     summary.downloaded++;
   }

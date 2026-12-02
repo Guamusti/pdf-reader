@@ -52,14 +52,14 @@ test("capas: se listan, se apagan y encienden, y se recuerdan", async ({ page })
   await expect(page.locator("#layersSection")).toBeHidden();
 });
 
-test("un PDF grande se abre leyendo solo los trozos que necesita", async ({ page }) => {
+test("un PDF grande se abre por trozos y el resto se lee después en bloques grandes", async ({ page }) => {
   const size = (await stat(`${FIXTURES}/big.pdf`)).size;
   expect(size).toBeGreaterThan(3 * 1024 * 1024);
   await page.addInitScript(() => {
-    window.__sliced = 0;
+    window.__slices = [];
     const slice = Blob.prototype.slice;
     Blob.prototype.slice = function (start = 0, end = this.size, ...rest) {
-      if (this.size > 3 * 1024 * 1024) window.__sliced += Math.max(0, Math.min(end, this.size) - start);
+      if (this.size > 3 * 1024 * 1024) window.__slices.push(Math.max(0, Math.min(end, this.size) - start));
       return slice.call(this, start, end, ...rest);
     };
   });
@@ -68,10 +68,82 @@ test("un PDF grande se abre leyendo solo los trozos que necesita", async ({ page
   await expect(page.locator("#textLayer")).toContainText("Documento grande, pagina 1");
   await page.keyboard.press("ArrowRight");
   await expect(page.locator("#textLayer")).toContainText("pagina 2");
-  // Se ha leído por trozos, y bastante menos que el archivo entero.
-  const sliced = await page.evaluate(() => window.__sliced);
-  expect(sliced).toBeGreaterThan(0);
-  expect(sliced).toBeLessThan(size * 0.6);
+  // Para abrir basta el primer trozo, no el archivo entero.
+  expect(await page.evaluate(() => window.__slices[0])).toBeLessThanOrEqual(256 * 1024);
+  // Después el resto llega en pocos bloques grandes (no en decenas de trozos
+  // pedidos de uno en uno) y no se lee dos veces.
+  const total = () => page.evaluate(() => window.__slices.reduce((sum, bytes) => sum + bytes, 0));
+  await expect.poll(total).toBeGreaterThanOrEqual(size);
+  expect(await total()).toBeLessThan(size * 1.5);
+  expect(await page.evaluate(() => window.__slices.length)).toBeLessThan(size / (256 * 1024) / 2);
+});
+
+// Cuenta las veces que pdf.js dibuja cada página a tamaño completo (lienzos
+// de más de 400 px: no cuentan portadas ni miniaturas).
+async function countFullRenders(context) {
+  const real = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.10.38/pdf.real.min.mjs";
+  await context.route(/pdf\.js\/4\.10\.38\/pdf\.real\.min\.mjs/, (route) =>
+    route.fulfill({ path: `${FIXTURES}/../node_modules/pdfjs-dist/build/pdf.min.mjs`, contentType: "text/javascript" }),
+  );
+  await context.route(/pdf\.js\/4\.10\.38\/pdf\.min\.mjs/, (route) =>
+    route.fulfill({
+      contentType: "text/javascript",
+      body: `import * as real from "${real}";
+export * from "${real}";
+window.__fullRenders = {};
+export function getDocument(...args) {
+  const task = real.getDocument(...args);
+  task.promise.then((doc) => {
+    const getPage = doc.getPage.bind(doc);
+    doc.getPage = (n) => getPage(n).then((page) => {
+      if (!page.__counted) {
+        page.__counted = true;
+        const render = page.render;
+        page.render = function (params) {
+          if (params.canvasContext.canvas.width > 400) window.__fullRenders[page.pageNumber] = (window.__fullRenders[page.pageNumber] || 0) + 1;
+          return render.call(this, params);
+        };
+      }
+      return page;
+    });
+  }, () => {});
+  return task;
+}`,
+    }),
+  );
+}
+
+test("plano pesado: al volver a una hoja ya vista no se redibuja, salvo si cambian las capas", async ({ page, context }) => {
+  await countFullRenders(context);
+  // CPU 4 veces más lenta: cada hoja tarda en dibujarse lo bastante (más de
+  // 400 ms) para guardarse, sea cual sea la máquina que pasa la prueba.
+  const cdp = await context.newCDPSession(page);
+  await cdp.send("Emulation.setCPUThrottlingRate", { rate: 4 });
+  await openDoc(page, "heavy.pdf");
+  const renders = (n) => page.evaluate((n) => window.__fullRenders[n] || 0, n);
+  // Hoja 1 terminada (un dibujo interrumpido no se guarda).
+  await page.waitForFunction(() => document.querySelector("#pdfCanvas").dataset.page?.endsWith(":1"), null, { timeout: 30000 });
+  expect(await renders(1)).toBe(1);
+  await page.keyboard.press("ArrowRight");
+  await expect(page.locator("#toolbarPage")).toHaveValue("2");
+  await page.waitForFunction(() => document.querySelector("#pdfCanvas").dataset.page?.endsWith(":2"));
+  await page.keyboard.press("ArrowLeft");
+  await expect(page.locator("#toolbarPage")).toHaveValue("1");
+  await page.waitForFunction(() => document.querySelector("#pdfCanvas").dataset.page?.endsWith(":1"));
+  // La hoja 1 aparece de nuevo, completa, sin que pdf.js la vuelva a dibujar.
+  await expect.poll(() => ink(page, 0.15, 0.9)).toBeGreaterThan(2000);
+  expect(await renders(1)).toBe(1);
+  // Apagar una capa invalida lo guardado: se redibuja y los muros desaparecen.
+  await page.locator("#layerList .layer-row").filter({ hasText: "Muros" }).locator("input").uncheck();
+  await expect.poll(() => renders(1)).toBe(2);
+  await expect.poll(() => ink(page, 0.15, 0.9)).toBeLessThan(500);
+  // Y al pasar de hoja y volver tampoco reaparecen los muros de antes.
+  await page.keyboard.press("ArrowRight");
+  await page.waitForFunction(() => document.querySelector("#pdfCanvas").dataset.page?.endsWith(":2"));
+  await page.keyboard.press("ArrowLeft");
+  await page.waitForFunction(() => document.querySelector("#pdfCanvas").dataset.page?.endsWith(":1"));
+  await page.waitForTimeout(300);
+  expect(await ink(page, 0.15, 0.9)).toBeLessThan(500);
 });
 
 test("al reabrir un documento se pinta al instante la última página vista", async ({ page }) => {

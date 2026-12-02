@@ -132,6 +132,11 @@ Incluye:
 - **Formularios XFA → «PDF para enviar»**: un PDF normal, sin XFA, con el formulario tal como se ve, los datos escritos, el texto y la firma; se abre en cualquier visor y el texto sigue siendo seleccionable. «Formulario editable (XFA)» sigue disponible para seguir rellenándolo.
 - No es una firma electrónica con certificado: para eso, firma después el PDF con AutoFirma o Adobe.
 
+### Novedades v16: documentos HTML y planos pesados
+
+- **Documentos HTML** (`.html`, `.htm`, `.xhtml`): páginas guardadas, informes y exportaciones se añaden como cualquier documento. Dos vistas en el menú «Vista»: **Original**, la página tal cual (con su CSS y sus scripts) en un marco aislado sin acceso a la biblioteca ni a las notas; y **Lectura**, solo el texto, limpio, con los temas y ajustes de la app. Índice a partir de los encabezados, posición recordada en las dos vistas, distintivo y filtro «HTML» en la biblioteca y respeto de codificaciones antiguas (windows-1252, ISO-8859-1). Las imágenes y hojas de estilo enlazadas con rutas relativas no se cargan (el archivo llega solo, sin su carpeta): para conservarlas, guarda la página como «archivo único».
+- **PDF pesados**: tras abrir por trozos, el resto del archivo se lee en bloques grandes en segundo plano, y las hojas que tardan en dibujarse (planos con muchas capas e imágenes) se guardan ya dibujadas para volver a ellas al instante.
+
 ### Pruebas
 
 ```bash

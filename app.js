@@ -1,4 +1,4 @@
-import { pdfjsLib, openPdfBlob, PdfPasswordCancelled } from "./pdf-engine.js?v=4";
+import { pdfjsLib, openPdfBlob, PdfPasswordCancelled } from "./pdf-engine.js?v=5";
 
 import {
   openDatabase,
@@ -14,8 +14,9 @@ import {
   encryptBackupBlob,
   decryptBackupBlob,
 } from "./storage.js?v=2";
-import { folderSyncSupported, openSyncFolder, syncFolder } from "./sync.js?v=2";
-import { openEpub, cleanChapter, chapterAnchor, resolvePath, mediaTypeFor } from "./epub.js?v=1";
+import { folderSyncSupported, openSyncFolder, syncFolder } from "./sync.js?v=3";
+import { openEpub, cleanChapter, chapterAnchor, resolvePath, mediaTypeFor } from "./epub.js?v=2";
+import { isHtmlFile, decodeHtml, htmlTitle, originalHtmlDocument, looksScriptRendered, FRAME_SANDBOX } from "./html-doc.js?v=1";
 import {
   buildLines,
   extractReferences,
@@ -416,8 +417,7 @@ async function extractDocumentText(doc, { onProgress, isCancelled } = {}) {
   for (let i = 1; i <= doc.numPages; i++) {
     if (isCancelled?.()) return null;
     try {
-      const page = await doc.getPage(i);
-      const content = await page.getTextContent();
+      const content = await pageTextContent(doc, i);
       pages.push(content.items.map((item) => item.str).join(" "));
     } catch {
       pages.push("");
@@ -481,8 +481,7 @@ function buildDocText(state = docText) {
       if ($("palette").hidden) await whenRenderIdle();
       if (docText !== state || pdfDoc !== doc) return;
       try {
-        const page = await doc.getPage(i);
-        const content = await page.getTextContent();
+        const content = await pageTextContent(doc, i);
         const native = content.items.map((item) => item.str).join(" ");
         state.pages[i - 1] = native.trim() ? native : (getJSON(key(state.id, `ocr-${i}`), null)?.text || "").replace(/\n/g, " ");
       } catch {
@@ -679,7 +678,7 @@ async function restoreFullBackup(file, passphrase = "") {
       $("loaderText").textContent = meta.name || "Documento";
       await dbPut({
         ...meta,
-        blob: new Blob([await data.arrayBuffer()], { type: meta.kind === "markdown" ? "text/markdown" : meta.kind === "epub" ? "application/epub+zip" : "application/pdf" }),
+        blob: new Blob([await data.arrayBuffer()], { type: meta.kind === "markdown" ? "text/markdown" : meta.kind === "epub" ? "application/epub+zip" : meta.kind === "html" ? "text/html" : "application/pdf" }),
         cover: coverIndex !== undefined ? new Blob([await fileAt(coverIndex).arrayBuffer()], { type: "image/jpeg" }) : null,
       });
       added++;
@@ -1065,7 +1064,7 @@ function setHtml(element, html) {
 let libraryCoverQueue = Promise.resolve();
 const libraryCoverPending = new Set();
 function libraryDisplayName(name) {
-  return String(name || "Documento").replace(/\.(pdf|md|markdown|epub)$/i, "").replace(/[_]+/g, " ").replace(/\s{2,}/g, " ").trim();
+  return String(name || "Documento").replace(/\.(pdf|md|markdown|epub|html?|xhtml)$/i, "").replace(/[_]+/g, " ").replace(/\s{2,}/g, " ").trim();
 }
 function relativeTime(timestamp) {
   if (!timestamp) return "";
@@ -1102,7 +1101,7 @@ async function renderPdfCover(doc) {
   return new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.82));
 }
 async function ensureBookCover(rec, doc = null) {
-  if (!rec || rec.kind === "markdown" || rec.cover || libraryCoverPending.has(rec.id)) return;
+  if (!rec || rec.kind === "markdown" || rec.kind === "html" || rec.cover || libraryCoverPending.has(rec.id)) return;
   if (rec.kind === "epub") return ensureEpubCover(rec);
   libraryCoverPending.add(rec.id);
   libraryCoverQueue = libraryCoverQueue.then(async () => {
@@ -1169,9 +1168,9 @@ async function ensureEpubCover(rec) {
 function libraryCoverHtml(book, url, large = false) {
   const isMarkdown = book.kind === "markdown";
   const name = libraryDisplayName(book.title || book.name);
-  return `<span class="lib-cover${isMarkdown ? " is-markdown" : ""}${book.kind === "epub" ? " is-epub" : ""}${book.xfa ? " is-form" : ""}${url ? " has-image" : ""}${large ? " is-large" : ""}" data-cover-for="${encodeURIComponent(book.id)}">${
+  return `<span class="lib-cover${isMarkdown ? " is-markdown" : ""}${book.kind === "epub" ? " is-epub" : ""}${book.kind === "html" ? " is-html" : ""}${book.xfa ? " is-form" : ""}${url ? " has-image" : ""}${large ? " is-large" : ""}" data-cover-for="${encodeURIComponent(book.id)}">${
     url ? `<img src="${url}" alt="" loading="lazy">` : ""
-  }<span class="lib-cover-fallback"><b>${escapeHtml(name.slice(0, 80))}</b></span><span class="lib-badge">${isMarkdown ? "MD" : book.kind === "epub" ? "EPUB" : book.xfa ? "FORM" : "PDF"}</span></span>`;
+  }<span class="lib-cover-fallback"><b>${escapeHtml(name.slice(0, 80))}</b></span><span class="lib-badge">${isMarkdown ? "MD" : book.kind === "epub" ? "EPUB" : book.kind === "html" ? "HTML" : book.xfa ? "FORM" : "PDF"}</span></span>`;
 }
 // ---- Carpetas de la biblioteca ----
 // `paper.folders` guarda la lista de carpetas ({ id, name, parent }) y cada
@@ -1444,14 +1443,15 @@ async function renderLibrary() {
   const scope = folderSubtree(folder, folders);
   const inScope = (book) => !folder || scope.has(bookFolder(book.id));
   const scoped = books.filter(inScope);
-  const counts = { all: scoped.length, reading: 0, new: 0, done: 0, markdown: 0, epub: 0 };
+  const counts = { all: scoped.length, reading: 0, new: 0, done: 0, markdown: 0, epub: 0, html: 0 };
   scoped.forEach((book) => {
     counts[status.get(book.id)]++;
     if (book.kind === "markdown") counts.markdown++;
     if (book.kind === "epub") counts.epub++;
+    if (book.kind === "html") counts.html++;
   });
   if (libraryFilter !== "all" && !counts[libraryFilter]) libraryFilter = "all";
-  const matchesFilter = (book) => libraryFilter === "all" || (libraryFilter === "markdown" || libraryFilter === "epub" ? book.kind === libraryFilter : status.get(book.id) === libraryFilter);
+  const matchesFilter = (book) => libraryFilter === "all" || (libraryFilter === "markdown" || libraryFilter === "epub" || libraryFilter === "html" ? book.kind === libraryFilter : status.get(book.id) === libraryFilter);
   const browsing = !query && libraryFilter === "all";
   const visibleBooks = scoped
     .filter((book) => (!browsing || bookFolder(book.id) === folder) && (!query || `${book.title || ""} ${book.author || ""}`.toLocaleLowerCase().includes(query) || book.name.toLocaleLowerCase().includes(query) || libraryDisplayName(book.name).toLocaleLowerCase().includes(query)) && matchesFilter(book))
@@ -1485,6 +1485,7 @@ async function renderLibrary() {
     ["done", "Terminados"],
     ...(counts.epub ? [["epub", "Libros"]] : []),
     ...(counts.markdown ? [["markdown", "Markdown"]] : []),
+    ...(counts.html ? [["html", "HTML"]] : []),
   ];
   // Ruta de carpetas («Biblioteca › Álgebra › Grupos») y «Nueva carpeta».
   const path = folderPath(folder, folders);
@@ -1508,7 +1509,7 @@ async function renderLibrary() {
           const stats = estimates.get(book.id);
           const state = status.get(book.id);
           const isCurrent = currentBook?.id === book.id;
-          const pageInfo = book.kind === "markdown" ? "Markdown" : book.kind === "epub" ? [book.author, book.pages ? `cap. ${stats.page} de ${book.pages}` : "EPUB"].filter(Boolean).join(" · ") : book.pages ? `p. ${stats.page} de ${book.pages}` : "PDF";
+          const pageInfo = book.kind === "markdown" ? "Markdown" : book.kind === "html" ? "HTML" : book.kind === "epub" ? [book.author, book.pages ? `cap. ${stats.page} de ${book.pages}` : "EPUB"].filter(Boolean).join(" · ") : book.pages ? `p. ${stats.page} de ${book.pages}` : "PDF";
           const detail = state === "done" ? "Terminado" : state === "new" ? `Sin empezar · ≈ ${formatReadingDuration(stats.remainingMs, true)}` : `≈ ${formatReadingDuration(stats.remainingMs, true)} restantes`;
           // Al buscar o filtrar se mezclan carpetas: se indica dónde está cada uno.
           const where = !browsing && bookFolder(book.id) && bookFolder(book.id) !== folder ? `<span class="lib-where">${iconSvg("folder")}${escapeHtml(folderPath(bookFolder(book.id), folders).map((item) => item.name).join(" › "))}</span>` : "";
@@ -1519,8 +1520,8 @@ async function renderLibrary() {
       ? `<div class="lib-empty"><span>${iconSvg("folder")}</span><strong>Carpeta vacía</strong><p>Añade un documento estando aquí o muévelo con el botón de carpeta de cada documento${window.matchMedia("(hover: hover)").matches ? " (o arrástralo hasta esta carpeta)" : ""}.</p></div>`
     : books.length
       ? `<div class="lib-empty"><strong>Nada por aquí</strong><p>${query ? `Ningún documento coincide con «${escapeHtml(query)}»${folder ? " en esta carpeta" : ""}.` : "No hay documentos con este filtro."}</p></div>`
-      : `<div class="lib-empty is-first"><span>${iconSvg("library")}</span><strong>Tu biblioteca está vacía</strong><p>Añade un PDF, un libro EPUB o un Markdown para empezar. Se guardan solo en este dispositivo.</p><label class="lib-add" for="fileInput">${iconSvg("plus")}<span>Añadir documento</span></label></div>`);
-  visibleBooks.filter((book) => book.kind !== "markdown" && !book.cover && !book.coverChecked).forEach((book) => ensureBookCover(book));
+      : `<div class="lib-empty is-first"><span>${iconSvg("library")}</span><strong>Tu biblioteca está vacía</strong><p>Añade un PDF, un libro EPUB, una página HTML o un Markdown para empezar. Se guardan solo en este dispositivo.</p><label class="lib-add" for="fileInput">${iconSvg("plus")}<span>Añadir documento</span></label></div>`);
+  visibleBooks.filter((book) => book.kind !== "markdown" && book.kind !== "html" && !book.cover && !book.coverChecked).forEach((book) => ensureBookCover(book));
   if (resume && !resume.cover) ensureBookCover(resume);
 }
 function openLibrary() {
@@ -1682,16 +1683,18 @@ async function addFile(file, open = true, { pages = null } = {}) {
   if (!file) return;
   const isMarkdown = /\.(md|markdown)$/i.test(file.name) || file.type === "text/markdown";
   const isEpub = /\.epub$/i.test(file.name) || file.type === "application/epub+zip";
+  const isHtml = !isMarkdown && !isEpub && isHtmlFile(file);
   if (
     !(
       file.type === "application/pdf" ||
       file.name.toLowerCase().endsWith(".pdf") ||
       isMarkdown ||
-      isEpub
+      isEpub ||
+      isHtml
     )
   )
-    return toast("Selecciona un PDF, un EPUB o un Markdown");
-  showLoader(true, `Guardando ${isEpub ? "libro" : isMarkdown ? "Markdown" : "PDF"}…`, "Se queda solo en este dispositivo");
+    return toast("Selecciona un PDF, un EPUB, un HTML o un Markdown");
+  showLoader(true, `Guardando ${isEpub ? "libro" : isMarkdown ? "Markdown" : isHtml ? "HTML" : "PDF"}…`, "Se queda solo en este dispositivo");
   try {
     const buffer = await file.arrayBuffer();
     const id = await documentIdFor(buffer, file);
@@ -1700,12 +1703,12 @@ async function addFile(file, open = true, { pages = null } = {}) {
       ...existing,
       id,
       name: file.name,
-      kind: isEpub ? "epub" : isMarkdown ? "markdown" : "pdf",
-      blob: new Blob([buffer], { type: isEpub ? "application/epub+zip" : isMarkdown ? "text/markdown" : "application/pdf" }),
+      kind: isEpub ? "epub" : isMarkdown ? "markdown" : isHtml ? "html" : "pdf",
+      blob: new Blob([buffer], { type: isEpub ? "application/epub+zip" : isMarkdown ? "text/markdown" : isHtml ? "text/html" : "application/pdf" }),
       size: buffer.byteLength,
       addedAt: existing?.addedAt || Date.now(),
       openedAt: Date.now(),
-      pages: isMarkdown ? 1 : existing?.pages || pages || null,
+      pages: isMarkdown || isHtml ? 1 : existing?.pages || pages || null,
     };
     await dbPut(record);
     if (!existing && !$("libraryPanel").hidden && currentLibraryFolder()) setBookFolder(id, currentLibraryFolder());
@@ -1719,15 +1722,16 @@ async function addFile(file, open = true, { pages = null } = {}) {
     return id;
   } catch (e) {
     console.error(e);
-    toast("No se pudo guardar el PDF");
+    toast("No se pudo guardar el documento");
   } finally {
     showLoader(false);
   }
 }
-// Documentos de texto (sin PDF debajo): Markdown y libros EPUB. Se leen en el
-// lector adaptable y su texto completo está en `markdownContent`.
+// Documentos de texto (sin PDF debajo): Markdown, libros EPUB y HTML. Se leen
+// en el lector adaptable (los HTML también en su vista original) y su texto
+// completo está en `markdownContent`.
 function isTextBook(book) {
-  return book?.kind === "markdown" || book?.kind === "epub";
+  return book?.kind === "markdown" || book?.kind === "epub" || book?.kind === "html";
 }
 function markdownToHtml(source) {
   const lines = source.replace(/\r/g, "").split("\n");
@@ -2087,8 +2091,9 @@ document.addEventListener("visibilitychange", () => document.visibilityState ===
   });
   reader.addEventListener("click", (event) => {
     const link = event.target.closest?.("a[href^='#']");
-    if (!link || currentBook?.kind !== "epub") return;
+    if (!link || (currentBook?.kind !== "epub" && currentBook?.kind !== "html")) return;
     event.preventDefault();
+    if (currentBook.kind === "html") return scrollEpubTo(link.getAttribute("href").slice(1), { smooth: true });
     if (tapKind === "touch" && !previewOpen) return epubLinkPreview(link, 0);
     hidePreview();
     scrollEpubTo(link.getAttribute("href").slice(1), { smooth: true });
@@ -2101,6 +2106,215 @@ document.addEventListener("visibilitychange", () => document.visibilityState ===
     if (event.target.closest?.("a[data-epub-link]") && event.pointerType !== "touch") scheduleHidePreview();
   });
 }
+// ---- Documentos HTML ----
+// Dos vistas (ver html-doc.js): «Original», la página tal cual en un marco
+// aislado, y «Lectura», su texto limpio en el lector adaptable (temas,
+// tipografía, búsqueda, voz, asistente). El índice sale de los encabezados y
+// la posición (proporción recorrida) se recuerda y se comparte entre vistas.
+const htmlState = { frame: null, view: "original", headings: [], source: "", title: "", ratio: 0, pendingRestore: null, saveTimer: 0 };
+function closeHtmlView() {
+  saveHtmlPosition();
+  htmlState.frame?.remove();
+  htmlState.frame = null;
+  htmlState.headings = [];
+  htmlState.source = "";
+  htmlState.pendingRestore = null;
+  document.body.classList.remove("html-original");
+  $("reflowReader").classList.remove("is-html");
+}
+// Texto limpio para «Lectura» y para buscar: sin scripts, estilos ni eventos.
+// Solo se conservan las imágenes incrustadas (data:) o seguras (https:); las
+// rutas relativas apuntan a archivos que no están en la biblioteca.
+function htmlReadable(source) {
+  const doc = new DOMParser().parseFromString(source, "text/html");
+  const headings = [...(doc.body?.querySelectorAll("h1, h2, h3") || [])]
+    .map((heading, index) => {
+      if (!heading.id) heading.id = `paper-h-${index}`;
+      return { index, level: Number(heading.localName[1]), title: heading.textContent.replace(/\s+/g, " ").trim(), anchor: chapterAnchor(0, heading.id) };
+    })
+    .filter((heading) => heading.title);
+  const fragment = cleanChapter(doc, {
+    chapterIndex: 0,
+    chapterHref: "documento.html",
+    chapterIndexByHref: new Map([["documento.html", 0]]),
+    imageSrc: (src) => (/^(data:image\/|https:)/i.test(src.trim()) ? src.trim() : null),
+  });
+  const holder = document.createElement("div");
+  holder.append(fragment);
+  return { holder, text: holder.textContent.replace(/\s+/g, " ").trim(), headings };
+}
+async function htmlPlainPages(rec) {
+  return [htmlReadable(decodeHtml(await rec.blob.arrayBuffer())).text];
+}
+function htmlOutline(headings) {
+  const top = Math.min(...headings.map((heading) => heading.level));
+  const roots = [];
+  const stack = [];
+  headings.forEach((heading, i) => {
+    const node = { id: String(i), title: heading.title, page: null, anchor: heading.anchor, headingIndex: heading.index, depth: 0, children: [] };
+    const level = heading.level - top;
+    while (stack.length && stack.at(-1).level >= level) stack.pop();
+    node.depth = stack.length;
+    (stack.length ? stack.at(-1).node.children : roots).push(node);
+    stack.push({ level, node });
+  });
+  return roots;
+}
+async function openHtmlStored(rec, superseded = () => false) {
+  flushReadingSession(true);
+  flushNotebook();
+  setStickyPlacement(false);
+  if (activeStickyId) closeStickyEditor();
+  const source = decodeHtml(await rec.blob.arrayBuffer());
+  if (superseded()) return;
+  const { holder, text, headings } = htmlReadable(source);
+  const title = htmlTitle(source);
+  rec.openedAt = Date.now();
+  rec.pages = 1;
+  if (title) rec.title = title;
+  if (!superseded()) await dbPut(rec);
+  if (superseded()) return;
+  closeHtmlView();
+  markdownContent = text;
+  const stats = getReadingStats(rec.id);
+  stats.pageChars[1] = text.length;
+  saveReadingStats(rec.id, stats);
+  resetRenderEngine();
+  teardownContinuous();
+  viewMode = "single";
+  $("continuousView").hidden = true;
+  $("facingWrap").hidden = true;
+  $("viewer").classList.remove("double-mode");
+  pdfDoc = null;
+  currentBook = rec;
+  assistantLoadDocument();
+  boardLoadDocument();
+  resetAnnotationHistory();
+  resetNavHistory();
+  currentPage = 1;
+  $("markerModeBtn").disabled = true;
+  $("eraserModeBtn").disabled = true;
+  $("emptyState").hidden = true;
+  $("canvasWrap").hidden = true;
+  document.body.classList.add("has-doc");
+  const reader = $("reflowReader");
+  reader.replaceChildren(...holder.childNodes);
+  if (looksScriptRendered(source, text)) {
+    const note = document.createElement("p");
+    note.className = "html-script-note";
+    note.textContent = "Esta página se construye con JavaScript: su contenido completo está en la vista «Original» (menú Vista).";
+    reader.prepend(note);
+  }
+  reader.classList.add("is-html");
+  reader.lang = source.match(/<html[^>]*\blang\s*=\s*["']?([\w-]+)/i)?.[1] || "";
+  htmlState.source = source;
+  htmlState.title = title || libraryDisplayName(rec.name);
+  htmlState.headings = headings;
+  htmlState.ratio = Math.min(1, Math.max(0, Number(getJSON(key(rec.id, "html-position"), null)?.ratio) || 0));
+  $("docTitle").textContent = htmlState.title;
+  $("docMeta").textContent = "HTML · guardado localmente";
+  $("pageStatus").textContent = "Documento HTML";
+  $("pageStatus").hidden = false;
+  $("pageTotal").textContent = "";
+  $("pageJump").hidden = true;
+  $("toolbarPage").value = 1;
+  $("toolbarPage").disabled = true;
+  $("toolbarPageCount").textContent = "/ —";
+  $("toolbarPrev").disabled = true;
+  $("toolbarNext").disabled = true;
+  $("pageScrubber").disabled = true;
+  // Índice: los encabezados h1–h3 de la página.
+  outlineTree = headings.length ? htmlOutline(headings) : [];
+  outlineExpanded.clear();
+  activeOutlineId = "";
+  $("outlineTools").hidden = !flattenOutline().some((node) => node.children.length);
+  $("outlineFilterWrap").hidden = flattenOutline().length < 12;
+  if (flattenOutline().length <= 24) flattenOutline().forEach((node) => node.children.length && outlineExpanded.add(node.id));
+  if (outlineTree.length) renderOutlineTree();
+  else $("outlineList").innerHTML = '<span class="outline-empty">Este documento no tiene secciones.</span>';
+  applyReflowPreferences();
+  setHtmlView(kv.getItem(key(rec.id, "html-view")) === "reflow" ? "reflow" : "original");
+  renderBookmarks();
+  renderAnnotationList();
+  await renderLibrary();
+  document.body.classList.remove("sidebar-open");
+  markReadingActivity();
+}
+// «original» o «reflow» (Lectura). El marco se conserva al pasar a Lectura,
+// así volver a «Original» es instantáneo.
+function setHtmlView(mode) {
+  if (currentBook?.kind !== "html") return;
+  const original = mode !== "reflow";
+  htmlState.view = original ? "original" : "reflow";
+  kv.setItem(key(currentBook.id, "html-view"), htmlState.view);
+  reflowMode = !original;
+  document.body.classList.toggle("reflow-mode", !original);
+  document.body.classList.toggle("html-original", original);
+  $("reflowReader").hidden = original;
+  $("reflowControls").hidden = original;
+  document.querySelectorAll("[data-reading-mode]").forEach((button) => button.classList.toggle("active", (button.dataset.readingMode === "reflow") === !original));
+  if (original) {
+    if (!htmlState.frame) {
+      const frame = document.createElement("iframe");
+      frame.className = "html-frame";
+      frame.setAttribute("sandbox", FRAME_SANDBOX);
+      frame.referrerPolicy = "no-referrer";
+      frame.title = htmlState.title;
+      frame.srcdoc = originalHtmlDocument(htmlState.source);
+      htmlState.frame = frame;
+      $("viewer").append(frame);
+      htmlState.pendingRestore = htmlState.ratio;
+    } else {
+      htmlState.frame.hidden = false;
+      htmlState.frame.contentWindow?.postMessage({ paperHtml: "restore", ratio: htmlState.ratio }, "*");
+    }
+    $("viewer").scrollTop = 0;
+  } else {
+    if (htmlState.frame) htmlState.frame.hidden = true;
+    applyReflowPreferences();
+    requestAnimationFrame(() => {
+      const viewer = $("viewer");
+      viewer.scrollTop = (viewer.scrollHeight - viewer.clientHeight) * htmlState.ratio;
+    });
+  }
+  updateHtmlProgress();
+}
+function updateHtmlProgress() {
+  $("progressBar").style.width = `${Math.round(htmlState.ratio * 1000) / 10}%`;
+}
+function saveHtmlPosition() {
+  clearTimeout(htmlState.saveTimer);
+  if (currentBook?.kind === "html" && htmlState.source) setJSON(key(currentBook.id, "html-position"), { ratio: htmlState.ratio });
+}
+function noteHtmlScroll(ratio) {
+  if (!Number.isFinite(ratio)) return;
+  htmlState.ratio = Math.min(1, Math.max(0, ratio));
+  updateHtmlProgress();
+  clearTimeout(htmlState.saveTimer);
+  htmlState.saveTimer = setTimeout(saveHtmlPosition, 400);
+  markReadingActivity();
+}
+function goToHtmlSection(node) {
+  if (htmlState.view === "original") htmlState.frame?.contentWindow?.postMessage({ paperHtml: "go", index: node.headingIndex, smooth: true }, "*");
+  else scrollEpubTo(node.anchor, { smooth: true });
+}
+// Mensajes del marco «Original»: solo del marco de este documento y solo los
+// que el puente envía (avance y «listo»).
+window.addEventListener("message", (event) => {
+  const frame = htmlState.frame;
+  if (!frame || event.source !== frame.contentWindow || !event.data || typeof event.data !== "object") return;
+  if (event.data.paperHtml === "ready" && htmlState.pendingRestore !== null) {
+    frame.contentWindow.postMessage({ paperHtml: "restore", ratio: htmlState.pendingRestore }, "*");
+    htmlState.pendingRestore = null;
+  } else if (event.data.paperHtml === "scroll" && htmlState.view === "original") noteHtmlScroll(Number(event.data.ratio));
+});
+$("viewer").addEventListener("scroll", () => {
+  if (currentBook?.kind !== "html" || htmlState.view !== "reflow") return;
+  const viewer = $("viewer");
+  const max = viewer.scrollHeight - viewer.clientHeight;
+  noteHtmlScroll(max > 0 ? viewer.scrollTop / max : 0);
+}, { passive: true });
+window.addEventListener("pagehide", saveHtmlPosition);
 // Si se abre otro documento mientras este aún se prepara, la apertura antigua
 // se abandona en vez de pintar sus marcadores o su índice sobre el nuevo.
 // `requestedDocId` es siempre el último documento pedido (aunque aún cargue).
@@ -2136,6 +2350,11 @@ async function openStored(id) {
       closeEpubResources();
       $("reflowReader").classList.remove("is-epub");
     }
+    if (rec.kind !== "html") closeHtmlView();
+    if (rec.kind === "html") {
+      await openHtmlStored(rec, superseded);
+      return;
+    }
     if (rec.kind === "markdown") {
       await openMarkdownStored(rec, superseded);
       return;
@@ -2158,7 +2377,7 @@ async function openStored(id) {
     // Mientras el motor abre el archivo se enseña la última página leída tal
     // como quedó (una imagen guardada): el documento «aparece» al instante.
     if (currentBook?.id !== id) showSnapshot(id, superseded);
-    const loadedDoc = await openPdfBlob(rec.blob, { askPassword: (retry) => askPdfPassword(rec, retry) });
+    const loadedDoc = await openPdfBlob(rec.blob, { askPassword: (retry) => askPdfPassword(rec, retry), readAll: true });
     rec.pages = loadedDoc.numPages;
     rec.openedAt = Date.now();
     if (superseded()) {
@@ -2320,12 +2539,29 @@ function getCachedTextContent(page) {
     const cached = textContentCache.get(pageNumber);
     return touchCache(textContentCache, pageNumber, cached, TEXT_CACHE_LIMIT);
   }
+  if (backgroundTextCache.has(pageNumber)) return touchCache(textContentCache, pageNumber, backgroundTextCache.get(pageNumber), TEXT_CACHE_LIMIT);
   const request = page.getTextContent().catch((error) => {
     if (textContentCache.get(pageNumber) === request) textContentCache.delete(pageNumber);
     throw error;
   });
   touchCache(textContentCache, pageNumber, request, TEXT_CACHE_LIMIT);
   return request;
+}
+// Texto de una página para los recorridos de fondo (índice de búsqueda,
+// estructura, referencias, texto para la IA…). Antes cada uno lo extraía por
+// su cuenta: al abrir un plano, el motor analizaba cada página dos veces
+// (segundos por página) mientras la que se quería ver esperaba. Va en una
+// caché aparte para no desplazar el texto de la página visible.
+const backgroundTextCache = new Map();
+function pageTextContent(doc, pageNumber) {
+  if (doc !== pdfDoc) return doc.getPage(pageNumber).then((page) => page.getTextContent());
+  if (textContentCache.has(pageNumber)) return textContentCache.get(pageNumber);
+  if (backgroundTextCache.has(pageNumber)) return touchCache(backgroundTextCache, pageNumber, backgroundTextCache.get(pageNumber), TEXT_CACHE_LIMIT);
+  const request = getCachedPage(pageNumber).then((page) => page.getTextContent());
+  request.catch(() => {
+    if (backgroundTextCache.get(pageNumber) === request) backgroundTextCache.delete(pageNumber);
+  });
+  return touchCache(backgroundTextCache, pageNumber, request, TEXT_CACHE_LIMIT);
 }
 function resetRenderEngine() {
   pageRenderRequestId++;
@@ -2339,7 +2575,9 @@ function resetRenderEngine() {
   pageRenderPending = null;
   pageProxyCache.clear();
   textContentCache.clear();
+  backgroundTextCache.clear();
   clearPageRasters();
+  clearHeavyRasters();
   cancelDetailWork();
   clearPageDetail($("canvasWrap"));
   clearPageDetail($("facingWrap"));
@@ -2627,6 +2865,8 @@ async function exportXfaForm() {
 // apagar (cotas, instalaciones, textos…). Se listan en el panel lateral; lo
 // elegido se recuerda por documento y se aplica a todo lo que se dibuja.
 let layerConfig = null;
+// Cambia cada vez que se encienden o apagan capas: lo dibujado antes no vale.
+let layersVersion = 0;
 async function readLayerConfig(doc, id) {
   try {
     const config = await doc.getOptionalContentConfig();
@@ -2684,6 +2924,8 @@ function applyLayerChange() {
   if (!layerConfig || !currentBook) return;
   setJSON(key(currentBook.id, "layers"), Object.fromEntries(layerGroups().map((group) => [group.id, group.visible])));
   renderLayerList();
+  layersVersion++;
+  clearHeavyRasters();
   clearPageRasters();
   cancelDetailWork();
   resetThumbnails();
@@ -2827,7 +3069,63 @@ function pageRenderDpr(viewport) {
 function rasterKey(pageNumber, viewport, dpr) {
   return `${currentBook?.id}|${pageNumber}|${viewport.width.toFixed(1)}x${viewport.height.toFixed(1)}|${viewport.rotation}|${dpr.toFixed(3)}`;
 }
+// ---- Páginas pesadas ya dibujadas ----
+// Una página que tarda en dibujarse (planos, mapas: decenas de miles de trazos
+// e imágenes) se guarda como imagen al terminar. Volver a ella con el mismo
+// zoom la pinta al instante en vez de repetir segundos de trabajo. Se limita
+// por píxeles (menos en iPhone/iPad) y se vacía al cambiar capas o documento.
+const HEAVY_RASTER_MS = 400;
+const HEAVY_RASTER_PIXELS = IS_IOS ? 12_000_000 : 40_000_000;
+const heavyRasterCache = new Map();
+function rememberHeavyRaster(cacheKey, canvas, ms) {
+  if (ms < HEAVY_RASTER_MS || !canvas.width || !canvas.height || typeof createImageBitmap !== "function") return;
+  const pixels = canvas.width * canvas.height;
+  if (pixels > HEAVY_RASTER_PIXELS / 2) return;
+  // createImageBitmap copia el lienzo en el momento de la llamada: después se
+  // puede vaciar o reutilizar.
+  createImageBitmap(canvas)
+    .then((bitmap) => {
+      forgetHeavyRaster(cacheKey);
+      heavyRasterCache.set(cacheKey, { bitmap, ms, pixels });
+      let total = 0;
+      for (const entry of heavyRasterCache.values()) total += entry.pixels;
+      for (const [oldKey, entry] of heavyRasterCache) {
+        if (total <= HEAVY_RASTER_PIXELS) break;
+        total -= entry.pixels;
+        forgetHeavyRaster(oldKey);
+      }
+    })
+    .catch(() => {});
+}
+function forgetHeavyRaster(cacheKey) {
+  const entry = heavyRasterCache.get(cacheKey);
+  if (!entry) return;
+  heavyRasterCache.delete(cacheKey);
+  entry.bitmap.close?.();
+}
+function clearHeavyRasters() {
+  for (const cacheKey of [...heavyRasterCache.keys()]) forgetHeavyRaster(cacheKey);
+}
+// Raster ya terminado a partir de la imagen guardada (o null si no la hay).
+function heavyRaster(cacheKey) {
+  const entry = heavyRasterCache.get(cacheKey);
+  if (!entry) return null;
+  // Lo más reciente, al final: es lo último que se descarta.
+  heavyRasterCache.delete(cacheKey);
+  heavyRasterCache.set(cacheKey, entry);
+  const canvas = document.createElement("canvas");
+  canvas.width = entry.bitmap.width;
+  canvas.height = entry.bitmap.height;
+  canvas.getContext("2d").drawImage(entry.bitmap, 0, 0);
+  // startedAt conserva lo que costó dibujarla: el resto del lector sigue
+  // tratándola como la página pesada que es (p. ej., al decidir si se
+  // pre-dibuja la siguiente o cuánto esperar para afinar el detalle).
+  return { canvas, task: { cancel() {} }, promise: Promise.resolve(), done: true, startedAt: performance.now() - entry.ms };
+}
 function startPageRaster(page, viewport, dpr) {
+  const cacheKey = rasterKey(page.pageNumber, viewport, dpr);
+  const cached = heavyRaster(cacheKey);
+  if (cached) return cached;
   const canvas = document.createElement("canvas");
   canvas.width = Math.floor(viewport.width * dpr);
   canvas.height = Math.floor(viewport.height * dpr);
@@ -2836,7 +3134,16 @@ function startPageRaster(page, viewport, dpr) {
   const params = pageRenderParams({ canvasContext: canvas.getContext("2d"), viewport, transform: [dpr, 0, 0, dpr, 0, 0] });
   const task = page.render(params);
   const raster = { canvas, task, promise: task.promise, done: false, startedAt: performance.now() };
-  task.promise.then(() => (raster.done = true), () => {});
+  const bookId = currentBook?.id;
+  task.promise.then(
+    () => {
+      raster.done = true;
+      // Si entretanto cambió el documento o las capas, la imagen ya no vale.
+      if (currentBook?.id === bookId && raster.layersVersion === layersVersion) rememberHeavyRaster(cacheKey, canvas, performance.now() - raster.startedAt);
+    },
+    () => {},
+  );
+  raster.layersVersion = layersVersion;
   return raster;
 }
 function releaseRaster(raster) {
@@ -3838,7 +4145,7 @@ function paletteActions() {
   const hasDoc = Boolean(currentBook);
   const actions = [
     { icon: "▤", title: "Abrir biblioteca", keys: "biblioteca documentos inicio home", run: () => $("homeBtn").click() },
-    { icon: "＋", title: "Añadir PDF, EPUB o Markdown", keys: "importar subir abrir archivo nuevo libro epub", run: () => $("fileInput").click() },
+    { icon: "＋", title: "Añadir PDF, EPUB, HTML o Markdown", keys: "importar subir abrir archivo nuevo libro epub html web pagina", run: () => $("fileInput").click() },
     { icon: "⤒", title: "Ir a la primera página", shortcut: ["Inicio"], when: hasPdf, run: () => jumpToPage(1) },
     { icon: "⤓", title: "Ir a la última página", shortcut: ["Fin"], when: hasPdf, run: () => jumpToPage(pdfDoc.numPages) },
     { icon: "⟲", title: "Volver a la vista anterior", shortcut: ["Alt", "←"], when: hasPdf && navBackStack.length > 0, run: navigateBack },
@@ -4045,7 +4352,7 @@ function buildPaletteItems(query) {
     .sort((a, b) => b.score - a.score || (b.record.openedAt || 0) - (a.record.openedAt || 0))
     .slice(0, raw ? 5 : 4)
     .map(({ record }) => ({
-      icon: record.kind === "markdown" ? "MD" : record.kind === "epub" ? "EPUB" : "PDF",
+      icon: record.kind === "markdown" ? "MD" : record.kind === "epub" ? "EPUB" : record.kind === "html" ? "HTML" : "PDF",
       title: record.name,
       subtitle: record.pages ? `${record.pages} páginas` : "Documento local",
       run: () => openDocument(record.id),
@@ -6487,8 +6794,7 @@ async function destPreview(dest, source = null) {
 }
 // Líneas de una página respetando las columnas (ver references.js).
 async function pageLines(doc, pageNumber) {
-  const page = await doc.getPage(pageNumber);
-  const content = await page.getTextContent();
+  const [page, content] = await Promise.all([doc === pdfDoc ? getCachedPage(pageNumber) : doc.getPage(pageNumber), pageTextContent(doc, pageNumber)]);
   const [x0, y0, x1] = page.view;
   const items = content.items.map((item) => ({ str: item.str, x: item.transform[4] - x0, y: item.transform[5] - y0, w: item.width, h: item.height || Math.abs(item.transform[3]) }));
   return buildLines(items, x1 - x0).map((line) => ({ ...line, y: line.y + y0 }));
@@ -6676,6 +6982,9 @@ function ensureStructure() {
     const pages = [];
     const total = Math.min(doc.numPages, 500);
     for (let p = 1; p <= total; p++) {
+      if (structureState.id !== id || pdfDoc !== doc) return null;
+      // Como el índice de texto: espera a que no haya ninguna página dibujándose.
+      await whenRenderIdle();
       if (structureState.id !== id || pdfDoc !== doc) return null;
       let lines = await pageLines(doc, p);
       // Páginas escaneadas: las líneas reconocidas por OCR.
@@ -7050,7 +7359,7 @@ async function loadSplitDocument(id, page = 1) {
     const record = await dbGet(id);
     if (!record || isTextBook(record)) return toast("La vista dividida solo admite PDFs");
     try {
-      doc = await openPdfBlob(record.blob, { askPassword: (retry) => askPdfPassword(record, retry) });
+      doc = await openPdfBlob(record.blob, { askPassword: (retry) => askPdfPassword(record, retry), readAll: true });
     } catch (error) {
       if (token === split.token) toast(error instanceof PdfPasswordCancelled ? "Ese PDF está protegido: hace falta su contraseña" : "No se pudo abrir ese PDF");
       populateSplitSelect();
@@ -7850,7 +8159,7 @@ async function exportBoardPng() {
   const canvas = await renderBoardCanvas(1400);
   canvas.toBlob((blob) => {
     if (!blob) return toast("No se pudo crear la imagen");
-    downloadBlob(`${(currentBook?.name || "documento").replace(/\.(pdf|md|markdown|epub)$/i, "")}-pizarra.png`, blob);
+    downloadBlob(`${(currentBook?.name || "documento").replace(/\.(pdf|md|markdown|epub|html?|xhtml)$/i, "")}-pizarra.png`, blob);
   }, "image/png");
 }
 // La pizarra entera dibujada en un lienzo del ancho pedido.
@@ -8582,6 +8891,12 @@ function bindOutline() {
     const item = event.target.closest(".outline-item");
     if (!item) return;
     const page = Number(item.dataset.page);
+    if (currentBook?.kind === "html") {
+      const node = flattenOutline().find((entry) => entry.id === item.dataset.outlineId);
+      if (node) goToHtmlSection(node);
+      if (isDrawerLayout()) document.body.classList.remove("sidebar-open");
+      return;
+    }
     if (currentBook?.kind === "epub") {
       const node = flattenOutline().find((entry) => entry.id === item.dataset.outlineId);
       if (!node?.anchor || !(scrollEpubTo(node.anchor) || scrollEpubTo(node.anchor.replace(/^(epub-\d+)-.*/, "$1")))) toast("No se pudo abrir esta sección");
@@ -13100,6 +13415,7 @@ async function searchLibrary(raw) {
         if (!pages) pages = (await getTextIndex(record.id))?.pages || null;
         if (!pages && record.kind === "markdown") pages = [await record.blob.text()];
         if (!pages && record.kind === "epub") pages = await epubPlainPages(record);
+        if (!pages && record.kind === "html") pages = await htmlPlainPages(record);
         if (!pages) {
           const doc =
             currentBook?.id === record.id && pdfDoc
@@ -13165,6 +13481,7 @@ function navigateSearch(direction) {
 
 function showEmpty() {
   if (ttsActive) stopReadAloud();
+  closeHtmlView();
   document.body.classList.remove("has-doc");
   setStickyPlacement(false);
   if (!$("notebookPanel").hidden) closeNotebook();
@@ -14114,6 +14431,10 @@ function closeThemeSheet() {
   return true;
 }
 async function setReadingMode(mode) {
+  if (currentBook?.kind === "html") {
+    setHtmlView(mode);
+    return;
+  }
   reflowMode = mode === "reflow";
   if (reflowMode && viewMode !== "single") {
     // La lectura maquetada usa el motor de página única.
@@ -14158,7 +14479,9 @@ function updateViewMenu() {
   if (!menu) return;
   const textBook = isTextBook(currentBook);
   menu.classList.toggle("is-reflow", reflowMode || textBook);
-  $("viewModeSection").hidden = textBook || !currentBook;
+  $("viewModeSection").hidden = (textBook && currentBook?.kind !== "html") || !currentBook;
+  const originalLabel = menu.querySelector('[data-reading-mode="pdf"]')?.lastChild;
+  if (originalLabel?.nodeType === Node.TEXT_NODE) originalLabel.nodeValue = currentBook?.kind === "html" ? "Original" : "PDF original";
   menu.querySelectorAll("[data-reading-mode]").forEach((button) => button.setAttribute("aria-checked", String((button.dataset.readingMode === "reflow") === reflowMode)));
   menu.querySelectorAll("[data-view-mode]").forEach((button) => button.setAttribute("aria-checked", String(button.dataset.viewMode === viewMode)));
   menu.querySelectorAll("[data-reader-margin]").forEach((button) => button.setAttribute("aria-checked", String(button.classList.contains("active"))));

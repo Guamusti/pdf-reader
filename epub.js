@@ -167,10 +167,12 @@ export function chapterAnchor(chapterIndex, id = "") {
   return `epub-${chapterIndex}${id ? `-${String(id).replace(/[^\w-]/g, "_")}` : ""}`;
 }
 // Las imágenes quedan con `data-epub-src` (ruta dentro del libro): la app las
-// carga cuando se acercan a la pantalla.
-export function cleanChapter(xhtml, { chapterIndex, chapterHref, chapterIndexByHref, parser = new DOMParser(), ownerDocument = document }) {
-  let doc = parser.parseFromString(xhtml, "application/xhtml+xml");
-  if (byLocalName(doc, "parsererror").length) doc = parser.parseFromString(xhtml, "text/html");
+// carga cuando se acercan a la pantalla. `imageSrc` (documentos HTML sueltos)
+// decide en su lugar la dirección de cada imagen, o null para omitirla.
+// `xhtml` puede ser texto o un documento ya analizado.
+export function cleanChapter(xhtml, { chapterIndex, chapterHref, chapterIndexByHref, imageSrc = null, parser = new DOMParser(), ownerDocument = document }) {
+  let doc = typeof xhtml === "string" ? parser.parseFromString(xhtml, "application/xhtml+xml") : xhtml;
+  if (typeof xhtml === "string" && byLocalName(doc, "parsererror").length) doc = parser.parseFromString(xhtml, "text/html");
   const body = byLocalName(doc, "body")[0] || doc.documentElement;
   const fragment = ownerDocument.createDocumentFragment();
   const copy = (node, parent) => {
@@ -207,8 +209,15 @@ export function cleanChapter(xhtml, { chapterIndex, chapterHref, chapterIndexByH
     if (type) out.dataset.epubType = type;
     if (tag === "img") {
       const src = node.getAttribute("src");
-      if (!src || /^(https?:|data:)/i.test(src)) return;
-      out.dataset.epubSrc = resolvePath(chapterHref, src);
+      if (imageSrc) {
+        const url = src && imageSrc(src);
+        if (!url) return;
+        out.src = url;
+        out.loading = "lazy";
+      } else {
+        if (!src || /^(https?:|data:)/i.test(src)) return;
+        out.dataset.epubSrc = resolvePath(chapterHref, src);
+      }
     }
     if (tag === "a") {
       const href = node.getAttribute("href") || "";
