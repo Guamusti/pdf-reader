@@ -169,7 +169,12 @@ test.describe("páginas-herramienta", () => {
     await openHtml(page, { name: "herramienta.html", body: TOOL });
     const f = frame(page);
     await expect(f.locator("html")).toHaveAttribute("data-theme", "light");
+    // Se espera a que el lector termine de colocar el marco (si se mueve
+    // durante el clic, este cae fuera del botón).
+    await expect(page.locator("#loader")).toBeHidden();
+    await page.waitForTimeout(400);
     await f.locator("#oscuro").click();
+    await expect(f.locator("html")).toHaveAttribute("data-theme", "dark");
     // El recuadro de fondo claro fijo se vuelve legible; el resto, intacto.
     await expect(f.locator("#aviso")).toHaveAttribute("data-paper-contrast", "");
     expect(await f.locator("#aviso").evaluate((el) => getComputedStyle(el).color)).toBe("rgb(29, 35, 42)");
@@ -212,5 +217,38 @@ test.describe("iPhone", () => {
     expect(box.width).toBeGreaterThan(340);
     expect(box.height).toBeGreaterThan(400);
     await expect(frame(page).locator("#dinamico")).toBeVisible();
+  });
+});
+
+test.describe("enlaces dentro del documento", () => {
+  test.use({ viewport: { width: 1300, height: 900 } });
+
+  test("«#sección» se desplaza sin cargar el lector en el marco; los relativos avisan", async ({ page }) => {
+    const body = `<!doctype html><html><head><meta charset="utf-8"><title>RSA, ECC y P vs BPP</title></head><body>
+<nav><a id="ir" href="#fin">Ir al final</a> <a id="vacio" href="#">botón</a> <a id="rel" href="capitulo2.html">Capítulo 2</a> <button id="js" onclick="location.href='otra.html'">ir con JS</button></nav>
+${"<p>relleno largo de prueba para el documento</p>".repeat(300)}<h2 id="fin">Final</h2></body></html>`;
+    await openHtml(page, { name: "rsa.html", body });
+    const f = frame(page);
+    // «Final» es lo último: queda a la vista (no puede subir más arriba).
+    const inView = () => f.locator("#fin").evaluate((el) => { const r = el.getBoundingClientRect(); return document.scrollingElement.scrollTop > 0 && r.top >= 0 && r.bottom <= innerHeight; });
+    await f.locator("#ir").click();
+    await expect.poll(inView).toBe(true);
+    await expect(f.locator("h2#fin")).toHaveText("Final");
+    expect(await page.evaluate(() => document.querySelector("iframe.html-frame").contentWindow.length >= 0)).toBe(true);
+    // «#» solo no mueve la página.
+    const before = await f.locator("body").evaluate(() => document.scrollingElement.scrollTop);
+    // (clic por script: el de Playwright subiría antes hasta el enlace)
+    await f.locator("#vacio").evaluate((el) => el.click());
+    await page.waitForTimeout(300);
+    expect(await f.locator("body").evaluate(() => document.scrollingElement.scrollTop)).toBe(before);
+    // Un enlace a otro archivo avisa y no cambia nada.
+    await f.locator("#rel").click();
+    await expect(page.locator(".toast").first()).toContainText("otro archivo");
+    await expect(f.locator("h2#fin")).toHaveText("Final");
+    // Un script que navega el marco: se vuelve al documento.
+    await f.locator("#js").click();
+    await expect(page.locator(".toast").first()).toContainText("se ha vuelto al documento");
+    await expect(f.locator("h2#fin")).toHaveText("Final");
+    await expect(f.locator("body")).not.toContainText("Lee. Piensa.");
   });
 });

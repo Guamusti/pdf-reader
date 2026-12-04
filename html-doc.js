@@ -198,14 +198,18 @@ function bridgeScript() {
       el.setAttribute(FIXED, "");
     }
   }
-  let contrastTimer = 0;
+  // Cada cambio de tema se revisa dos veces: enseguida y cuando la página
+  // ha terminado de aplicarlo (estilos que cambian en cascada, transiciones).
+  let contrastTimers = [];
   const scheduleContrast = (delay) => {
-    clearTimeout(contrastTimer);
-    contrastTimer = setTimeout(() => {
-      try {
-        fixContrast();
-      } catch {}
-    }, delay);
+    contrastTimers.forEach(clearTimeout);
+    contrastTimers = [delay, delay + 450].map((ms) =>
+      setTimeout(() => {
+        try {
+          fixContrast();
+        } catch {}
+      }, ms),
+    );
   };
   const watchTheme = () => {
     const observer = new MutationObserver(() => scheduleContrast(60));
@@ -257,21 +261,62 @@ function bridgeScript() {
       el.scrollTop = (el.scrollHeight - innerHeight) * before;
     }
   });
+  // El documento vive en un marco «srcdoc»: sus direcciones relativas se
+  // resuelven contra la del lector, no contra la del archivo. Un enlace
+  // «#sección» llevaba al marco a cargar el propio lector (se veía la portada
+  // de la app en lugar del documento). Los enlaces internos se resuelven
+  // aquí, desplazándose a su destino.
+  const jumpTo = (hash, smooth) => {
+    let id = hash.slice(1);
+    try {
+      id = decodeURIComponent(id);
+    } catch {}
+    // «#» a secas suele ser un botón hecho con un enlace: no se mueve nada.
+    if (!id) return;
+    const target = document.getElementById(id) || document.getElementsByName(id)[0];
+    if (target) target.scrollIntoView({ behavior: smooth ? "smooth" : "auto", block: "start" });
+    else if (id === "top") root().scrollTo({ top: 0, behavior: smooth ? "smooth" : "auto" });
+  };
+  // Direcciones relativas a otros archivos («capitulo2.html», «./»): no
+  // vienen dentro del HTML y antes cargaban el lector en el marco.
+  const isRelative = (href) => !/^[a-z][a-z\d+.-]*:/i.test(href) && !href.startsWith("//");
   document.addEventListener(
     "click",
     (event) => {
       const link = event.target.closest && event.target.closest("a[href]");
-      if (!link || event.defaultPrevented || link.hasAttribute("download")) return;
-      const href = link.getAttribute("href") || "";
-      if (href.startsWith("#") || /^(javascript|blob|data):/i.test(href)) return;
+      if (!link || link.hasAttribute("download")) return;
+      const href = (link.getAttribute("href") || "").trim();
+      if (href.startsWith("#")) {
+        // Se anula la navegación (la que estropeaba el marco) y se desplaza
+        // al destino después de los manejadores de la página, por si alguno
+        // necesita el clic.
+        event.preventDefault();
+        setTimeout(() => jumpTo(href, true), 0);
+        return;
+      }
+      if (event.defaultPrevented || /^(javascript|blob|data|mailto|tel):/i.test(href)) return;
+      if (isRelative(href)) {
+        event.preventDefault();
+        post({ paperHtml: "deadlink", href });
+        return;
+      }
       link.target = "_blank";
       link.rel = "noopener noreferrer";
     },
     true,
   );
-  // Formularios que se envían de verdad (la página no los intercepta).
+  // Formularios: los que la página no intercepta se envían en otra ventana;
+  // los que apuntan a la propia página (sin «action» o relativa) no se envían,
+  // porque cargarían el lector en el marco.
   document.addEventListener("submit", (event) => {
-    if (!event.defaultPrevented && event.target && event.target.setAttribute) event.target.setAttribute("target", "_blank");
+    const form = event.target;
+    if (event.defaultPrevented || !form || !form.getAttribute) return;
+    const action = (form.getAttribute("action") || "").trim();
+    if (!action || isRelative(action)) {
+      event.preventDefault();
+      return;
+    }
+    form.setAttribute("target", "_blank");
   });
   addEventListener("DOMContentLoaded", watchTheme);
   addEventListener("load", () => {

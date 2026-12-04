@@ -16,7 +16,7 @@ import {
 } from "./storage.js?v=2";
 import { folderSyncSupported, openSyncFolder, syncFolder } from "./sync.js?v=3";
 import { openEpub, cleanChapter, chapterAnchor, resolvePath, mediaTypeFor } from "./epub.js?v=2";
-import { isHtmlFile, decodeHtml, htmlTitle, originalHtmlDocument, looksScriptRendered, FRAME_SANDBOX, validHtmlStorage } from "./html-doc.js?v=3";
+import { isHtmlFile, decodeHtml, htmlTitle, originalHtmlDocument, looksScriptRendered, FRAME_SANDBOX, validHtmlStorage } from "./html-doc.js?v=4";
 import {
   buildLines,
   extractReferences,
@@ -2315,6 +2315,22 @@ function setHtmlView(mode) {
       frame.referrerPolicy = "no-referrer";
       frame.title = htmlState.title;
       frame.srcdoc = originalHtmlDocument(htmlState.source, { storage: getJSON(HTML_STORAGE_KEY, {}), zoom: htmlState.zoom });
+      // Red de seguridad: si un script de la página navega el marco a otra
+      // dirección (relativa, que acabaría cargando el lector dentro), se
+      // vuelve a poner el documento.
+      let loads = 0;
+      frame.addEventListener("load", () => {
+        loads++;
+        if (loads > 1 && !frame.dataset.resetting) {
+          frame.dataset.resetting = "1";
+          htmlState.pendingRestore = htmlState.ratio;
+          frame.srcdoc = originalHtmlDocument(htmlState.source, { storage: getJSON(HTML_STORAGE_KEY, {}), zoom: htmlState.zoom });
+          toast("La página intentó abrir otra dirección; se ha vuelto al documento");
+        } else if (loads > 1) {
+          delete frame.dataset.resetting;
+          loads = 1;
+        }
+      });
       htmlState.frame = frame;
       $("viewer").append(frame);
       htmlState.pendingRestore = htmlState.ratio;
@@ -2385,6 +2401,7 @@ window.addEventListener("message", (event) => {
     frame.contentWindow.postMessage({ paperHtml: "restore", ratio: htmlState.pendingRestore }, "*");
     htmlState.pendingRestore = null;
   } else if (event.data.paperHtml === "scroll" && htmlState.view === "original") noteHtmlScroll(Number(event.data.ratio));
+  else if (event.data.paperHtml === "deadlink") toast("Ese enlace apunta a otro archivo que no viene dentro de este HTML");
   else if (event.data.paperHtml === "storage") {
     const data = validHtmlStorage(event.data.data);
     if (data) setJSON(HTML_STORAGE_KEY, data);
