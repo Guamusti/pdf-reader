@@ -16,7 +16,7 @@ import {
 } from "./storage.js?v=2";
 import { folderSyncSupported, openSyncFolder, syncFolder } from "./sync.js?v=3";
 import { openEpub, cleanChapter, chapterAnchor, resolvePath, mediaTypeFor } from "./epub.js?v=2";
-import { isHtmlFile, decodeHtml, htmlTitle, originalHtmlDocument, looksScriptRendered, FRAME_SANDBOX, validHtmlStorage } from "./html-doc.js?v=2";
+import { isHtmlFile, decodeHtml, htmlTitle, originalHtmlDocument, looksScriptRendered, FRAME_SANDBOX, validHtmlStorage } from "./html-doc.js?v=3";
 import {
   buildLines,
   extractReferences,
@@ -359,25 +359,71 @@ function readingEstimate(book) {
 function openDb() {
   return db ? Promise.resolve(db) : Promise.reject(new Error("IndexedDB no está disponible"));
 }
-function dbPut(record) {
+// Safari en navegación privada (y algunos iPad con poco espacio) no deja
+// guardar archivos (Blob) en IndexedDB: la escritura falla sin error. En ese
+// caso el archivo se guarda como bytes y al leerlo se vuelve a convertir en
+// Blob, de modo que el resto de la app no nota la diferencia.
+let blobStorageWorks = true;
+function putRecord(record) {
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE, "readwrite");
-    tx.objectStore(STORE).put(record);
+    let tx;
+    try {
+      tx = db.transaction(STORE, "readwrite");
+      tx.objectStore(STORE).put(record);
+    } catch (error) {
+      return reject(error);
+    }
     tx.oncomplete = resolve;
-    tx.onerror = () => reject(tx.error);
+    tx.onerror = () => reject(tx.error || new Error("No se pudo escribir en la base de datos"));
+    tx.onabort = () => reject(tx.error || new Error("Escritura cancelada"));
   });
+}
+const BLOB_FIELDS = ["blob", "cover"];
+async function asBytesRecord(record) {
+  const out = { ...record };
+  for (const field of BLOB_FIELDS) {
+    const value = record?.[field];
+    if (!(value instanceof Blob)) continue;
+    delete out[field];
+    out[`${field}Bytes`] = await value.arrayBuffer();
+    out[`${field}Type`] = value.type || "application/octet-stream";
+  }
+  return out;
+}
+function withBlob(record) {
+  if (!record) return record;
+  for (const field of BLOB_FIELDS) {
+    const bytes = record[`${field}Bytes`];
+    if (!bytes || record[field]) continue;
+    record[field] = new Blob([bytes], { type: record[`${field}Type`] || "application/octet-stream" });
+    delete record[`${field}Bytes`];
+    delete record[`${field}Type`];
+  }
+  return record;
+}
+async function dbPut(record) {
+  if (blobStorageWorks) {
+    try {
+      return await putRecord(record);
+    } catch (error) {
+      if (!BLOB_FIELDS.some((field) => record?.[field] instanceof Blob)) throw error;
+      blobStorageWorks = false;
+      console.warn("Este navegador no guarda archivos en IndexedDB; se guardan como bytes", error);
+    }
+  }
+  return putRecord(await asBytesRecord(record));
 }
 function dbGet(id) {
   return new Promise((resolve, reject) => {
     const r = db.transaction(STORE).objectStore(STORE).get(id);
-    r.onsuccess = () => resolve(r.result);
+    r.onsuccess = () => resolve(withBlob(r.result));
     r.onerror = () => reject(r.error);
   });
 }
 function dbAll() {
   return new Promise((resolve, reject) => {
     const r = db.transaction(STORE).objectStore(STORE).getAll();
-    r.onsuccess = () => resolve(r.result || []);
+    r.onsuccess = () => resolve((r.result || []).map(withBlob));
     r.onerror = () => reject(r.error);
   });
 }

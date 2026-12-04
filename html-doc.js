@@ -226,15 +226,30 @@ function bridgeScript() {
     },
     { passive: true },
   );
+  let restoreRun = 0;
   addEventListener("message", (event) => {
     if (event.source !== parent) return;
     const data = event.data || {};
+    // Cualquier orden nueva (ir a una sección, zoom, otra posición) cancela
+    // los reintentos de la posición anterior.
+    restoreRun++;
     if (data.paperHtml === "go") {
       const heading = document.querySelectorAll("h1, h2, h3")[data.index];
       if (heading) heading.scrollIntoView({ behavior: data.smooth ? "smooth" : "auto", block: "start" });
     } else if (data.paperHtml === "restore" && typeof data.ratio === "number") {
-      const el = root();
-      el.scrollTop = (el.scrollHeight - innerHeight) * data.ratio;
+      // Safari (sobre todo en iPad) puede seguir maquetando —fuentes,
+      // imágenes— después de «load»: se vuelve a colocar unas cuantas veces
+      // hasta que la persona toca la página.
+      const apply = () => {
+        const el = root();
+        el.scrollTop = (el.scrollHeight - innerHeight) * data.ratio;
+      };
+      const run = restoreRun;
+      let touched = false;
+      const stop = () => (touched = true);
+      for (const type of ["touchstart", "wheel", "keydown", "mousedown"]) addEventListener(type, stop, { once: true, passive: true });
+      apply();
+      if (data.ratio > 0) [120, 400, 900, 1600].forEach((ms) => setTimeout(() => !touched && run === restoreRun && apply(), ms));
     } else if (data.paperHtml === "zoom") {
       const before = ratio();
       applyZoom(data.value);

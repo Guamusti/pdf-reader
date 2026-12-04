@@ -1,9 +1,9 @@
-const CACHE = 'paper-reader-v137';
+const CACHE = 'paper-reader-v138';
 const SHARE_CACHE = 'paper-share';
 const SNAPSHOT_CACHE = 'paper-snapshots';
 // Rutas relativas al propio service worker: la app funciona igual en la raíz
 // de un dominio (Vercel) que en una subcarpeta (GitHub Pages: /pdf-reader/).
-const CORE = ['./', 'index.html', 'reader-ui.css?v=32', 'reader-v3.css?v=8', 'reader-v6.css?v=33', 'reader-v7.css?v=5', 'app.js?v=121', 'storage.js?v=2', 'sync.js?v=3', 'references.js?v=5', 'epub.js?v=2', 'html-doc.js?v=2', 'pdf-engine.js?v=5', 'xfa-layer.css?v=1', 'form-layer.css?v=1', 'ai-worker.js?v=1', 'manifest.json', 'icon.svg', 'icon-192.png', 'icon-512.png'];
+const CORE = ['./', 'index.html', 'reader-ui.css?v=32', 'reader-v3.css?v=8', 'reader-v6.css?v=33', 'reader-v7.css?v=5', 'app.js?v=122', 'storage.js?v=2', 'sync.js?v=3', 'references.js?v=5', 'epub.js?v=2', 'html-doc.js?v=3', 'pdf-engine.js?v=5', 'xfa-layer.css?v=1', 'form-layer.css?v=1', 'ai-worker.js?v=1', 'manifest.json', 'icon.svg', 'icon-192.png', 'icon-512.png'];
 const INDEX = new URL('index.html', self.location).href;
 const appUrl = (path) => new URL(path, self.registration.scope).href;
 const PDFJS = ['https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.10.38/pdf.min.mjs', 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.10.38/pdf.worker.min.mjs'];

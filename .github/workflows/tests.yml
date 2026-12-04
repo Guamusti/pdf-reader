@@ -20,7 +20,7 @@ jobs:
         run: node --test tests/*.test.mjs
       - name: Dependencias de las pruebas de navegador
         working-directory: tests/e2e
-        run: npm ci && npx playwright install --with-deps chromium
+        run: npm ci && npx playwright install --with-deps chromium webkit
       - name: Pruebas de navegador
         working-directory: tests/e2e
         run: npx playwright test

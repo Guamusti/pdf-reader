@@ -121,6 +121,8 @@ test.describe("escritorio", () => {
     await expect(page.locator("#docTitle")).toHaveText("España 2026 €");
     await expect(frame(page).locator("h1")).toHaveText("Precios en €");
     await frame(page).locator("body").evaluate(() => (document.scrollingElement.scrollTop = (document.scrollingElement.scrollHeight - innerHeight) / 2));
+    // Se espera a que el lector haya anotado la posición (en Safari, más lento).
+    await expect(page.locator("#toolbarPageCount")).toHaveText("50 %");
     await page.waitForTimeout(800);
     await page.reload();
     await page.waitForSelector("body.html-original iframe.html-frame");

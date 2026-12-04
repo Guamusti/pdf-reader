@@ -1,5 +1,5 @@
 // Pruebas de navegador: cd tests/e2e && npm ci && npx playwright test
-import { defineConfig } from "@playwright/test";
+import { defineConfig, devices } from "@playwright/test";
 
 export default defineConfig({
   testDir: ".",
@@ -20,4 +20,13 @@ export default defineConfig({
     // En entornos con Chromium ya instalado en otra ruta.
     launchOptions: { executablePath: process.env.CHROMIUM_PATH || undefined },
   },
+  projects: [
+    { name: "chromium" },
+    // Safari de iPad (WebKit) para lo que más depende del navegador: los
+    // documentos HTML en su marco aislado. Se omite si WebKit no está
+    // instalado (SKIP_WEBKIT=1).
+    ...(process.env.SKIP_WEBKIT
+      ? []
+      : [{ name: "ipad-safari", testMatch: /html\.spec\.mjs$/, use: { ...devices["iPad Pro 11"], browserName: "webkit", launchOptions: {} } }]),
+  ],
 });
