@@ -70,3 +70,12 @@ test("el almacenamiento de la página viaja incrustado sin romper el script", ()
   assert.equal(validHtmlStorage(["a"]), null);
   assert.equal(validHtmlStorage({ grande: "x".repeat(5 * 1024 * 1024) }), null);
 });
+
+test("el puente incluye búsqueda, encabezados, impresión y atajos y compila limpio", () => {
+  const html = originalHtmlDocument("<head></head>", { storage: {}, zoom: 1 });
+  const script = html.match(/<script data-paper-bridge>([\s\S]*?)<\/script>/)[1];
+  assert.doesNotThrow(() => new Function(script));
+  for (const token of ["findResult", "findClear", "findGo", "headings", "shortcut", "print", "data-paper-hit"]) {
+    assert.ok(script.includes(token), token);
+  }
+});

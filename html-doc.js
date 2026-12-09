@@ -135,8 +135,15 @@ function bridgeScript() {
   install("localStorage", makeStorage(config.storage, true));
   install("sessionStorage", makeStorage({}, false));
 
+  let suppressThemeWatch = 0;
   const applyZoom = (value) => {
-    if (typeof value === "number" && value > 0) document.documentElement.style.zoom = value === 1 ? "" : String(value);
+    if (typeof value === "number" && value > 0) {
+      suppressThemeWatch++;
+      document.documentElement.style.zoom = value === 1 ? "" : String(value);
+      queueMicrotask(() => {
+        suppressThemeWatch = Math.max(0, suppressThemeWatch - 1);
+      });
+    }
   };
   applyZoom(config.zoom);
 
@@ -161,29 +168,40 @@ function bridgeScript() {
   };
   const FIXED = "data-paper-contrast";
   function fixContrast() {
-    document.querySelectorAll("[" + FIXED + "]").forEach((el) => {
-      el.style.removeProperty("color");
-      el.removeAttribute(FIXED);
-    });
+    const prev = document.querySelectorAll("[" + FIXED + "]");
+    if (prev.length) {
+      for (let i = 0; i < prev.length; i++) {
+        prev[i].style.removeProperty("color");
+        prev[i].removeAttribute(FIXED);
+      }
+    }
     const backgrounds = new Map();
     const backgroundOf = (el) => {
+      const chain = [];
+      let resolved = null;
       for (let node = el; node && node.nodeType === 1; node = node.parentElement) {
-        if (backgrounds.has(node)) return backgrounds.get(node);
+        if (backgrounds.has(node)) {
+          resolved = backgrounds.get(node);
+          break;
+        }
+        chain.push(node);
         const style = getComputedStyle(node);
         if (style.backgroundImage !== "none") {
-          backgrounds.set(node, null);
-          return null;
+          resolved = null;
+          break;
         }
         const bg = parse(style.backgroundColor);
         if (bg && bg.a >= 0.85) {
-          backgrounds.set(node, bg);
-          return bg;
+          resolved = bg;
+          break;
         }
       }
-      return null;
+      for (let i = 0; i < chain.length; i++) backgrounds.set(chain[i], resolved);
+      return resolved;
     };
     const walker = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_TEXT);
     const seen = new Set();
+    const fixes = [];
     let count = 0;
     for (let text = walker.nextNode(); text && count < 6000; text = walker.nextNode()) {
       const el = text.parentElement;
@@ -194,8 +212,11 @@ function bridgeScript() {
       const fg = parse(style.color);
       const bg = fg && backgroundOf(el);
       if (!bg || style.visibility === "hidden" || contrast(fg, bg) >= 1.8) continue;
-      el.style.setProperty("color", lum(bg) > 0.4 ? "#1d232a" : "#eef1f4", "important");
-      el.setAttribute(FIXED, "");
+      fixes.push([el, lum(bg) > 0.4 ? "#1d232a" : "#eef1f4"]);
+    }
+    for (let i = 0; i < fixes.length; i++) {
+      fixes[i][0].style.setProperty("color", fixes[i][1], "important");
+      fixes[i][0].setAttribute(FIXED, "");
     }
   }
   // Cada cambio de tema se revisa dos veces: enseguida y cuando la página
@@ -212,7 +233,10 @@ function bridgeScript() {
     );
   };
   const watchTheme = () => {
-    const observer = new MutationObserver(() => scheduleContrast(60));
+    const observer = new MutationObserver(() => {
+      if (suppressThemeWatch > 0) return;
+      scheduleContrast(60);
+    });
     [document.documentElement, document.body].forEach(
       (el) => el && observer.observe(el, { attributes: true, attributeFilter: ["class", "style", "data-theme", "data-mode", "data-color-scheme"] }),
     );
@@ -221,12 +245,144 @@ function bridgeScript() {
     } catch {}
   };
 
+  const headingList = () => [...document.querySelectorAll("h1, h2, h3")];
+  const activeHeadingIndex = () => {
+    const headings = headingList();
+    if (!headings.length) return -1;
+    if (root().scrollTop < 40) return 0;
+    let active = 0;
+    for (let i = 0; i < headings.length; i++) {
+      if (headings[i].getBoundingClientRect().top <= 96) active = i;
+      else break;
+    }
+    return active;
+  };
+  const postHeadings = () => {
+    const items = headingList()
+      .map((h, index) => ({ index, level: Number(h.localName[1]), title: (h.textContent || "").replace(/\s+/g, " ").trim() }))
+      .filter((item) => item.title);
+    post({ paperHtml: "headings", items });
+  };
+
+  const HIT_ATTR = "data-paper-hit";
+  const ensureHitStyles = () => {
+    if (document.querySelector("style[data-paper-bridge-style]")) return;
+    const style = document.createElement("style");
+    style.setAttribute("data-paper-bridge-style", "");
+    style.textContent =
+      "mark[" + HIT_ATTR + "]{background:#ffe564!important;color:#111!important;border-radius:2px;padding:0 1px;}" +
+      "mark[" + HIT_ATTR + "].paper-hit-active{background:#ff9632!important;color:#111!important;outline:2px solid #ff9632!important;}";
+    (document.head || document.documentElement).appendChild(style);
+  };
+  const clearHits = () => {
+    const marks = document.querySelectorAll("mark[" + HIT_ATTR + "]");
+    if (!marks.length) return;
+    suppressThemeWatch++;
+    const parents = new Set();
+    for (let i = 0; i < marks.length; i++) {
+      const mark = marks[i];
+      const parent = mark.parentNode;
+      if (!parent) continue;
+      parents.add(parent);
+      parent.replaceChild(document.createTextNode(mark.textContent || ""), mark);
+    }
+    parents.forEach((p) => p.normalize());
+    queueMicrotask(() => {
+      suppressThemeWatch = Math.max(0, suppressThemeWatch - 1);
+    });
+  };
+  const setActiveHit = (idx) => {
+    const prev = document.querySelector("mark[" + HIT_ATTR + "].paper-hit-active");
+    if (prev) prev.classList.remove("paper-hit-active");
+    const next = document.querySelector("mark[" + HIT_ATTR + '="' + idx + '"]');
+    if (!next) return;
+    next.classList.add("paper-hit-active");
+    next.scrollIntoView({ behavior: "smooth", block: "center" });
+  };
+  const runFind = (source, flags, token, active) => {
+    clearHits();
+    let re;
+    try {
+      re = new RegExp(source, flags.includes("g") ? flags : flags + "g");
+    } catch {
+      post({ paperHtml: "findResult", token, matches: [], active: -1 });
+      return;
+    }
+    const body = document.body || document.documentElement;
+    if (!body) {
+      post({ paperHtml: "findResult", token, matches: [], active: -1 });
+      return;
+    }
+    const SKIP = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEXTAREA", "INPUT", "SELECT", "SVG", "TEMPLATE"]);
+    const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT, {
+      acceptNode(node) {
+        if (!node.data) return NodeFilter.FILTER_REJECT;
+        for (let p = node.parentElement; p; p = p.parentElement) {
+          if (SKIP.has(p.tagName) || p.hidden) return NodeFilter.FILTER_REJECT;
+        }
+        return NodeFilter.FILTER_ACCEPT;
+      },
+    });
+    const plans = [];
+    let total = 0;
+    const LIMIT = 2000;
+    for (let node = walker.nextNode(); node && total < LIMIT; node = walker.nextNode()) {
+      const text = node.data;
+      re.lastIndex = 0;
+      const ranges = [];
+      let m;
+      while ((m = re.exec(text)) && total < LIMIT) {
+        if (m.index === re.lastIndex) re.lastIndex++;
+        if (!m[0]) continue;
+        const at = m.index;
+        const end = at + m[0].length;
+        const parentText = node.parentElement?.textContent || text;
+        const offset = parentText.indexOf(text);
+        const base = offset >= 0 ? parentText : text;
+        const pos = offset >= 0 ? offset + at : at;
+        const snippet = base.slice(Math.max(0, pos - 42), pos + m[0].length + 72).replace(/\s+/g, " ").trim();
+        ranges.push([at, end, total, snippet]);
+        total++;
+      }
+      if (ranges.length) plans.push([node, ranges]);
+    }
+    const matches = [];
+    if (plans.length) {
+      ensureHitStyles();
+      suppressThemeWatch++;
+      for (let i = 0; i < plans.length; i++) {
+        const [node, ranges] = plans[i];
+        const text = node.data;
+        const frag = document.createDocumentFragment();
+        let cursor = 0;
+        for (let j = 0; j < ranges.length; j++) {
+          const [start, end, idx, snippet] = ranges[j];
+          if (start > cursor) frag.appendChild(document.createTextNode(text.slice(cursor, start)));
+          const mark = document.createElement("mark");
+          mark.setAttribute(HIT_ATTR, String(idx));
+          mark.textContent = text.slice(start, end);
+          frag.appendChild(mark);
+          matches.push({ index: idx, snippet });
+          cursor = end;
+        }
+        if (cursor < text.length) frag.appendChild(document.createTextNode(text.slice(cursor)));
+        node.parentNode?.replaceChild(frag, node);
+      }
+      queueMicrotask(() => {
+        suppressThemeWatch = Math.max(0, suppressThemeWatch - 1);
+      });
+    }
+    const clamped = matches.length ? Math.max(0, Math.min(matches.length - 1, Number(active) || 0)) : -1;
+    if (clamped >= 0) setActiveHit(clamped);
+    post({ paperHtml: "findResult", token, matches, active: clamped });
+  };
+
   let timer = 0;
   addEventListener(
     "scroll",
     () => {
       clearTimeout(timer);
-      timer = setTimeout(() => post({ paperHtml: "scroll", ratio: ratio() }), 120);
+      timer = setTimeout(() => post({ paperHtml: "scroll", ratio: ratio(), headingIndex: activeHeadingIndex() }), 120);
     },
     { passive: true },
   );
@@ -234,6 +390,21 @@ function bridgeScript() {
   addEventListener("message", (event) => {
     if (event.source !== parent) return;
     const data = event.data || {};
+    if (data.paperHtml === "findClear") {
+      clearHits();
+      return;
+    } else if (data.paperHtml === "print") {
+      window.print();
+      return;
+    } else if (data.paperHtml === "find") {
+      restoreRun++;
+      runFind(data.source || "", data.flags || "gi", data.token, data.active);
+      return;
+    } else if (data.paperHtml === "findGo") {
+      restoreRun++;
+      setActiveHit(Number(data.index) || 0);
+      return;
+    }
     // Cualquier orden nueva (ir a una sección, zoom, otra posición) cancela
     // los reintentos de la posición anterior.
     restoreRun++;
@@ -261,6 +432,41 @@ function bridgeScript() {
       el.scrollTop = (el.scrollHeight - innerHeight) * before;
     }
   });
+  addEventListener("keydown", (event) => {
+    const cmd = event.ctrlKey || event.metaKey;
+    if (cmd && !event.altKey) {
+      const k = event.key.toLowerCase();
+      if (k === "f") {
+        event.preventDefault();
+        post({ paperHtml: "shortcut", action: "search" });
+      } else if (k === "k") {
+        event.preventDefault();
+        post({ paperHtml: "shortcut", action: "palette" });
+      } else if (k === "+" || k === "=") {
+        event.preventDefault();
+        post({ paperHtml: "shortcut", action: "zoomIn" });
+      } else if (k === "-" || k === "_") {
+        event.preventDefault();
+        post({ paperHtml: "shortcut", action: "zoomOut" });
+      } else if (k === "0") {
+        event.preventDefault();
+        post({ paperHtml: "shortcut", action: "zoomReset" });
+      }
+      return;
+    }
+    if (event.key === "Escape" && !/^(INPUT|TEXTAREA|SELECT)$/.test(event.target?.tagName || "") && !event.target?.isContentEditable) {
+      post({ paperHtml: "shortcut", action: "escape" });
+    }
+  });
+  addEventListener(
+    "wheel",
+    (event) => {
+      if (!(event.ctrlKey || event.metaKey)) return;
+      event.preventDefault();
+      post({ paperHtml: "shortcut", action: event.deltaY < 0 ? "zoomIn" : "zoomOut" });
+    },
+    { passive: false },
+  );
   // El documento vive en un marco «srcdoc»: sus direcciones relativas se
   // resuelven contra la del lector, no contra la del archivo. Un enlace
   // «#sección» llevaba al marco a cargar el propio lector (se veía la portada
@@ -322,7 +528,8 @@ function bridgeScript() {
   addEventListener("load", () => {
     post({ paperHtml: "ready" });
     scheduleContrast(30);
-    setTimeout(() => scheduleContrast(0), 1200);
+    postHeadings();
+    if (!headingList().length) setTimeout(postHeadings, 500);
   });
 }
 const BRIDGE = `(${bridgeScript.toString()})();`;

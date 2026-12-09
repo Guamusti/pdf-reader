@@ -252,3 +252,74 @@ ${"<p>relleno largo de prueba para el documento</p>".repeat(300)}<h2 id="fin">Fi
     await expect(f.locator("body")).not.toContainText("Lee. Piensa.");
   });
 });
+
+test.describe("búsqueda, índice vivo y atajos en HTML", () => {
+  test.use({ viewport: { width: 1300, height: 900 } });
+
+  test("busca y resalta en Original y en Lectura, sincroniza el índice al desplazar y reenvía atajos", async ({ page }) => {
+    const body = `<!doctype html><html><head><meta charset="utf-8"><title>Documento de prueba</title></head><body>
+<input id="foco" value="texto" aria-label="Campo">
+<h1>Inicio</h1>${filler(8)}
+<h2>Desarrollo</h2><p>Aquí aparece la palabra clave <b>esmeralda</b> por primera vez.</p>${filler(12)}
+<h2 id="final">Desenlace</h2><p>Aquí reaparece esmeralda al final.</p>${filler(10)}
+</body></html>`;
+    await openHtml(page, { name: "busqueda.html", body });
+    await expect(page.locator("#loader")).toBeHidden();
+    const f = frame(page);
+
+    // El índice lateral sigue la sección visible al desplazar.
+    await f.locator("#final").scrollIntoViewIfNeeded();
+    await f.locator("body").evaluate(() => {
+      document.getElementById("final").scrollIntoView({ behavior: "auto", block: "start" });
+      window.dispatchEvent(new Event("scroll"));
+    });
+    await expect(page.locator('#outlineList .outline-item.active .outline-name')).toHaveText("Desenlace");
+
+    // Atajos de teclado con el foco dentro del marco (zoom y paleta de búsqueda).
+    await f.locator("#foco").scrollIntoViewIfNeeded();
+    await f.locator("#foco").click();
+    await page.keyboard.press("Control+=");
+    await expect(page.locator("#zoomLabel")).toHaveText("115%");
+    await page.keyboard.press("Control+0");
+    await expect(page.locator("#zoomLabel")).toHaveText("100%");
+    await page.keyboard.press("Control+f");
+    await expect(page.locator("#palette")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.locator("#palette")).toBeHidden();
+
+    // Búsqueda en Original desde la paleta.
+    await page.click("#paletteBtn");
+    await page.fill("#paletteInput", "esmeralda");
+    await expect(page.locator("#paletteList")).toContainText("Coincidencia 1");
+    await page.keyboard.press("Enter");
+    await expect(f.locator("mark[data-paper-hit]")).toHaveCount(2);
+    await expect(page.locator("#searchCounter")).toHaveText("1 / 2");
+    await expect(f.locator('mark[data-paper-hit="0"]')).toHaveClass(/paper-hit-active/);
+    await page.click("#searchNext");
+    await expect(page.locator("#searchCounter")).toHaveText("2 / 2");
+    await expect(f.locator('mark[data-paper-hit="1"]')).toHaveClass(/paper-hit-active/);
+
+    // Al cambiar a Lectura conserva los resultados y resalta allí.
+    await page.click("#appearanceBtn");
+    await page.click('#appearancePopover [data-reading-mode="reflow"]');
+    await page.keyboard.press("Escape");
+    await expect(page.locator("#reflowReader.is-html mark.search-hit")).toHaveCount(2);
+    await expect(page.locator('#reflowReader.is-html mark.search-hit[data-hit-index="0"]')).toHaveClass(/active/);
+    await page.click("#searchNext");
+    await expect(page.locator("#searchCounter")).toHaveText("2 / 2");
+    await expect(page.locator('#reflowReader.is-html mark.search-hit[data-hit-index="1"]')).toHaveClass(/active/);
+    await page.click("#searchPrev");
+    await expect(page.locator('#reflowReader.is-html mark.search-hit[data-hit-index="0"]')).toHaveClass(/active/);
+    await expect(page.locator("#searchCounter")).toHaveText("1 / 2");
+  });
+
+  test("descubre encabezados creados con JavaScript cuando el HTML estático no tiene", async ({ page }) => {
+    const body = `<!doctype html><html><head><meta charset="utf-8"><title>Generada con JS</title></head><body>
+<main id="app"></main>
+<script>
+  document.getElementById("app").innerHTML = "<h1>Sección dinámica</h1><p>Contenido.</p><h2>Subsección dinámica</h2><p>Más texto.</p>";
+</script></body></html>`;
+    await openHtml(page, { name: "dinamica.html", body });
+    await expect(page.locator("#outlineList .outline-name")).toHaveText(["Sección dinámica", "Subsección dinámica"]);
+  });
+});

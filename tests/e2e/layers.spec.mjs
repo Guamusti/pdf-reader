@@ -200,3 +200,45 @@ test("scroll continuo rápido: las páginas por las que solo se pasa no se termi
   }, null, { timeout: 30000 });
   await expect(page.locator("#toolbarPage")).toHaveValue("4");
 });
+
+test("reabrir un PDF en scroll continuo dibuja la página una sola vez y no reescribe el archivo en IndexedDB", async ({ page, context }) => {
+  await countFullRenders(context);
+  await openDoc(page, "refs.pdf");
+  await page.evaluate(() => document.querySelector('[data-view-mode="continuous"]').click());
+  await page.waitForFunction(() => document.querySelector('#continuousView .cont-page[data-page="1"] canvas')?.width > 0);
+  await expect.poll(() => page.evaluate(() => new Promise((resolve) => {
+    const req = indexedDB.open("paper-reader-db");
+    req.onsuccess = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains("pdfs")) {
+        db.close();
+        return resolve(false);
+      }
+      const getAll = db.transaction("pdfs", "readonly").objectStore("pdfs").getAll();
+      getAll.onsuccess = () => {
+        const ready = (getAll.result || []).some((book) => Boolean(book?.cover) && Boolean(book?.pages));
+        db.close();
+        resolve(ready);
+      };
+      getAll.onerror = () => {
+        db.close();
+        resolve(false);
+      };
+    };
+    req.onerror = () => resolve(false);
+  }))).toBe(true);
+  await page.addInitScript(() => {
+    window.__pdfPuts = 0;
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (...args) {
+      if (this.name === "pdfs") window.__pdfPuts++;
+      return put.apply(this, args);
+    };
+  });
+  await page.evaluate(() => { window.__fullRenders = {}; });
+  await page.reload();
+  await page.waitForFunction(() => document.querySelector('#continuousView .cont-page[data-page="1"] canvas')?.width > 0);
+  await page.waitForTimeout(1700);
+  expect(await page.evaluate(() => window.__fullRenders[1] || 0)).toBe(1);
+  expect(await page.evaluate(() => window.__pdfPuts)).toBe(0);
+});

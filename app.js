@@ -1,4 +1,4 @@
-import { pdfjsLib, openPdfBlob, PdfPasswordCancelled } from "./pdf-engine.js?v=5";
+import { pdfjsLib, loadPdfEngine, openPdfBlob, PdfPasswordCancelled } from "./pdf-engine.js?v=6";
 
 import {
   openDatabase,
@@ -16,7 +16,7 @@ import {
 } from "./storage.js?v=2";
 import { folderSyncSupported, openSyncFolder, syncFolder } from "./sync.js?v=3";
 import { openEpub, cleanChapter, chapterAnchor, resolvePath, mediaTypeFor } from "./epub.js?v=2";
-import { isHtmlFile, decodeHtml, htmlTitle, originalHtmlDocument, looksScriptRendered, FRAME_SANDBOX, validHtmlStorage } from "./html-doc.js?v=4";
+import { isHtmlFile, decodeHtml, htmlTitle, originalHtmlDocument, looksScriptRendered, FRAME_SANDBOX, validHtmlStorage } from "./html-doc.js?v=5";
 import {
   buildLines,
   extractReferences,
@@ -250,6 +250,16 @@ async function documentIdFor(buffer, file) {
 function documentKeys(id) {
   return kv.keys(`paper.${id}.`);
 }
+function bookOpenedAt(book) {
+  if (!book) return 0;
+  return Math.max(Number(book.openedAt) || 0, Number(kv.getItem(key(book.id, "opened-at"))) || 0);
+}
+function touchBookOpened(rec) {
+  const now = Date.now();
+  rec.openedAt = now;
+  kv.setItem(key(rec.id, "opened-at"), String(now));
+  return now;
+}
 
 function getReadingStats(id) {
   return getJSON(key(id, "reading-stats"), {
@@ -338,13 +348,21 @@ function readingEstimate(book) {
   const averagePageMs = pageTimes.length
     ? Math.max(30_000, Math.min(600_000, observedMs / pageTimes.length))
     : DEFAULT_PAGE_READING_MS;
-  let remainingMs = 0;
   const totalPages = Number(book.pages || 1);
-  for (let p = page + 1; p <= totalPages; p++) {
-    const chars = Number(stats.pageChars?.[p] || averageChars);
+  const unreadTotal = Math.max(0, totalPages - page);
+  const defaultDensity = averageChars * msPerChar;
+  const defaultPageEstimate = pageTimes.length ? Math.max(averagePageMs * 0.45, Math.min(averagePageMs * 2.2, defaultDensity)) : defaultDensity;
+  let remainingMs = 0;
+  let knownUnread = 0;
+  for (const [pStr, rawChars] of Object.entries(stats.pageChars || {})) {
+    const p = Number(pStr);
+    const chars = Number(rawChars);
+    if (!Number.isInteger(p) || p <= page || p > totalPages || !(chars > 0)) continue;
+    knownUnread++;
     const densityEstimate = chars * msPerChar;
     remainingMs += pageTimes.length ? Math.max(averagePageMs * 0.45, Math.min(averagePageMs * 2.2, densityEstimate)) : densityEstimate;
   }
+  remainingMs += Math.max(0, unreadTotal - knownUnread) * defaultPageEstimate;
   if (page < totalPages) remainingMs += averagePageMs * 0.45;
   return {
     ...stats,
@@ -401,6 +419,7 @@ function withBlob(record) {
   }
   return record;
 }
+const pendingDbPuts = new Map();
 async function dbPut(record) {
   if (blobStorageWorks) {
     try {
@@ -413,14 +432,16 @@ async function dbPut(record) {
   }
   return putRecord(await asBytesRecord(record));
 }
-function dbGet(id) {
+async function dbGet(id) {
+  if (pendingDbPuts.has(id)) await pendingDbPuts.get(id).catch(() => {});
   return new Promise((resolve, reject) => {
     const r = db.transaction(STORE).objectStore(STORE).get(id);
     r.onsuccess = () => resolve(withBlob(r.result));
     r.onerror = () => reject(r.error);
   });
 }
-function dbAll() {
+async function dbAll() {
+  if (pendingDbPuts.size) await Promise.allSettled(pendingDbPuts.values());
   return new Promise((resolve, reject) => {
     const r = db.transaction(STORE).objectStore(STORE).getAll();
     r.onsuccess = () => resolve((r.result || []).map(withBlob));
@@ -507,7 +528,7 @@ function markRenderBusy(ms = 700) {
   renderBusyUntil = Math.max(renderBusyUntil, performance.now() + ms);
 }
 function renderIsBusy() {
-  return Boolean(renderTask || pageRenderPending || contActive.size || contPending.size) || performance.now() < renderBusyUntil;
+  return Boolean(renderTask || pageRenderPending || contActive.size || contPending.size || detailTasks.size || thumbRenderTasks.size || pinchGesture) || performance.now() < renderBusyUntil;
 }
 function whenRenderIdle() {
   return new Promise((resolve) => {
@@ -519,26 +540,71 @@ function whenRenderIdle() {
 function buildDocText(state = docText) {
   if (!state.checked || state.started || !state.doc) return;
   state.started = true;
+  const doc = state.doc;
+  const structureLimit = Math.min(doc.numPages, 500);
+  const wantStructure = structureState.id === state.id && !structureState.data && !hasStoredStructure(state.id, doc.numPages);
+  let resolveStructure = null;
+  if (wantStructure) {
+    state.structurePromise = new Promise((resolve) => {
+      resolveStructure = resolve;
+    });
+  }
+  const finishStructure = (structurePages) => {
+    if (!resolveStructure) return;
+    const finish = resolveStructure;
+    resolveStructure = null;
+    if (!structurePages) return finish(null);
+    const data = extractStructure(structurePages);
+    if (structureState.id === state.id) structureState.data = data;
+    setJSON(key(state.id, "structure"), { v: STRUCTURE_VERSION, pages: doc.numPages, ocr: ocrPageCount(state.id), data });
+    finish(data);
+  };
   (async () => {
-    const doc = state.doc;
-    for (let i = 1; i <= doc.numPages; i++) {
-      if (docText !== state || pdfDoc !== doc) return;
-      // Si la paleta espera resultados se indexa sin pausas.
-      if ($("palette").hidden) await whenRenderIdle();
-      if (docText !== state || pdfDoc !== doc) return;
-      try {
-        const content = await pageTextContent(doc, i);
-        const native = content.items.map((item) => item.str).join(" ");
-        state.pages[i - 1] = native.trim() ? native : (getJSON(key(state.id, `ocr-${i}`), null)?.text || "").replace(/\n/g, " ");
-      } catch {
-        state.pages[i - 1] = "";
+    const structurePages = wantStructure ? [] : null;
+    try {
+      for (let i = 1; i <= doc.numPages; i++) {
+        if (docText !== state || pdfDoc !== doc) {
+          finishStructure(null);
+          return;
+        }
+        // Si la paleta espera resultados se indexa sin pausas.
+        if ($("palette").hidden) await whenRenderIdle();
+        if (docText !== state || pdfDoc !== doc) {
+          finishStructure(null);
+          return;
+        }
+        const needLines = Boolean(structurePages && i <= structureLimit);
+        try {
+          if (state.pages[i - 1] !== null && !needLines) {
+            state.done = i;
+            if (i % 12 === 0 || i === doc.numPages) schedulePaletteRender();
+            continue;
+          }
+          const { content, lines } = await backgroundPageText(doc, i, { withLines: needLines });
+          if (state.pages[i - 1] === null) {
+            const native = content.items.map((item) => item.str).join(" ");
+            state.pages[i - 1] = native.trim() ? native : (getJSON(key(state.id, `ocr-${i}`), null)?.text || "").replace(/\n/g, " ");
+          }
+          if (needLines) {
+            let pageLineList = lines || [];
+            if (!pageLineList.length) pageLineList = (pageOcr(i, state.id)?.lines || []).map((words) => ({ text: words.map((word) => word[0]).join(" "), y: 0, size: 10 }));
+            structurePages.push({ page: i, lines: pageLineList });
+          }
+        } catch {
+          if (state.pages[i - 1] === null) state.pages[i - 1] = "";
+          if (needLines) structurePages.push({ page: i, lines: [] });
+        }
+        state.done = i;
+        if (needLines && i === structureLimit) finishStructure(structurePages);
+        if (i % 12 === 0 || i === doc.numPages) schedulePaletteRender();
+        if (i % 8 === 0) await new Promise((resolve) => setTimeout(resolve, 0));
       }
-      state.done = i;
-      if (i % 12 === 0 || i === doc.numPages) schedulePaletteRender();
-      if (i % 8 === 0) await new Promise((resolve) => setTimeout(resolve, 0));
+      finishStructure(structurePages);
+      state.complete = true;
+      await putTextIndex(state.id, state.pages).catch((error) => console.warn("No se pudo guardar el índice de texto", error));
+    } catch {
+      finishStructure(null);
     }
-    state.complete = true;
-    await putTextIndex(state.id, state.pages).catch((error) => console.warn("No se pudo guardar el índice de texto", error));
   })();
 }
 
@@ -807,8 +873,8 @@ async function runRestore(file) {
     await renderLibrary();
     if (currentBook) await openStored(currentBook.id);
     else {
-      const [latest] = (await dbAll()).sort((a, b) => (b.openedAt || 0) - (a.openedAt || 0));
-      if (latest) await openStored(latest.id);
+      const [latest] = (await dbAll()).sort((a, b) => bookOpenedAt(b) - bookOpenedAt(a));
+      if (latest) await openStored(latest.id, { record: latest });
     }
   } catch (error) {
     if (error.code === "needs-passphrase") {
@@ -1133,6 +1199,29 @@ function libraryStatus(book, stats) {
   return "reading";
 }
 // Portada real: la primera página del PDF, guardada con el documento.
+function canvasToCoverBlob(sourceCanvas) {
+  if (!sourceCanvas?.width || !sourceCanvas.height) return Promise.resolve(null);
+  const width = Math.min(360, sourceCanvas.width);
+  const height = Math.max(1, Math.round((sourceCanvas.height / sourceCanvas.width) * width));
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const context = canvas.getContext("2d");
+  context.fillStyle = "#fff";
+  context.fillRect(0, 0, width, height);
+  context.drawImage(sourceCanvas, 0, 0, width, height);
+  return new Promise((resolve) =>
+    canvas.toBlob(
+      (blob) => {
+        canvas.width = 0;
+        canvas.height = 0;
+        resolve(blob);
+      },
+      "image/jpeg",
+      0.82,
+    ),
+  );
+}
 async function renderPdfCover(doc) {
   const page = await doc.getPage(1);
   const base = page.getViewport({ scale: 1 });
@@ -1144,7 +1233,17 @@ async function renderPdfCover(doc) {
   context.fillStyle = "#fff";
   context.fillRect(0, 0, canvas.width, canvas.height);
   await page.render({ canvasContext: context, viewport }).promise;
-  return new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.82));
+  return new Promise((resolve) =>
+    canvas.toBlob(
+      (blob) => {
+        canvas.width = 0;
+        canvas.height = 0;
+        resolve(blob);
+      },
+      "image/jpeg",
+      0.82,
+    ),
+  );
 }
 async function ensureBookCover(rec, doc = null) {
   if (!rec || rec.kind === "markdown" || rec.kind === "html" || rec.cover || libraryCoverPending.has(rec.id)) return;
@@ -1163,7 +1262,19 @@ async function ensureBookCover(rec, doc = null) {
         await dbPut(fresh);
         return;
       }
-      const cover = await renderPdfCover(source);
+      let cover = null;
+      if (doc === pdfDoc && currentBook?.id === rec.id) {
+        const singleCanvas = $("pdfCanvas");
+        const contCanvas = $("continuousView")?.children[0]?.querySelector("canvas");
+        const existingCanvas =
+          singleCanvas?.dataset.page === `${rec.id}:1` && singleCanvas.width > 0
+            ? singleCanvas
+            : contCanvas?.width > 0 && !$("continuousView").hidden && !contCanvas.closest(".cont-page")?.dataset.stale
+              ? contCanvas
+              : null;
+        if (existingCanvas) cover = await canvasToCoverBlob(existingCanvas);
+      }
+      if (!cover) cover = await renderPdfCover(source);
       if (!cover) return;
       const fresh = (await dbGet(rec.id)) || rec;
       fresh.cover = cover;
@@ -1505,8 +1616,8 @@ async function renderLibrary() {
       if (sort === "name") return libraryDisplayName(a.name).localeCompare(libraryDisplayName(b.name), "es", { sensitivity: "base", numeric: true });
       if (sort === "progress") return estimates.get(b.id).progress - estimates.get(a.id).progress;
       if (sort === "remaining") return estimates.get(a.id).remainingMs - estimates.get(b.id).remainingMs;
-      if (sort === "added") return (b.addedAt || b.openedAt || 0) - (a.addedAt || a.openedAt || 0);
-      return (b.openedAt || 0) - (a.openedAt || 0);
+      if (sort === "added") return (b.addedAt || bookOpenedAt(b)) - (a.addedAt || bookOpenedAt(a));
+      return bookOpenedAt(b) - bookOpenedAt(a);
     });
   const totalMs = [...estimates.values()].reduce((sum, stats) => sum + Number(stats.totalMs || 0), 0);
   const remainingMs = books.reduce((sum, book) => sum + (status.get(book.id) === "done" ? 0 : Number(estimates.get(book.id).remainingMs || 0)), 0);
@@ -1514,12 +1625,12 @@ async function renderLibrary() {
     ? [`${books.length} documento${books.length === 1 ? "" : "s"}`, totalMs >= 60000 ? `${formatReadingDuration(totalMs, true)} leídos` : "", remainingMs >= 60000 ? `≈ ${formatReadingDuration(remainingMs, true)} por leer` : ""].filter(Boolean).join(" · ")
     : "Tus PDFs, privados y siempre a mano";
   // Continuar leyendo: el documento en curso más reciente.
-  const resume = !query && libraryFilter === "all" && !folder ? [...books].filter((book) => status.get(book.id) === "reading").sort((a, b) => (b.openedAt || 0) - (a.openedAt || 0))[0] : null;
+  const resume = !query && libraryFilter === "all" && !folder ? [...books].filter((book) => status.get(book.id) === "reading").sort((a, b) => bookOpenedAt(b) - bookOpenedAt(a))[0] : null;
   const continueBox = $("libraryContinue");
   if (resume) {
     const stats = estimates.get(resume.id);
     continueBox.hidden = false;
-    setHtml(continueBox, `<button class="lib-hero" data-id="${encodeURIComponent(resume.id)}">${libraryCoverHtml(resume, coverUrl(resume), true)}<span class="lib-hero-copy"><small>${currentBook?.id === resume.id ? "Abierto ahora" : `Continuar leyendo · ${relativeTime(resume.openedAt)}`}</small><strong title="${escapeHtml(resume.name)}">${escapeHtml(libraryDisplayName(resume.name))}</strong><span>Página ${stats.page} de ${resume.pages || "—"} · ${stats.progress}% · ≈ ${formatReadingDuration(stats.remainingMs, true)} para terminar</span><i class="lib-progress"><b style="width:${stats.progress}%"></b></i><em class="lib-hero-cta">${currentBook?.id === resume.id ? "Volver a la lectura" : "Continuar"} ${iconSvg("chevronRight")}</em></span></button>`);
+    setHtml(continueBox, `<button class="lib-hero" data-id="${encodeURIComponent(resume.id)}">${libraryCoverHtml(resume, coverUrl(resume), true)}<span class="lib-hero-copy"><small>${currentBook?.id === resume.id ? "Abierto ahora" : `Continuar leyendo · ${relativeTime(bookOpenedAt(resume))}`}</small><strong title="${escapeHtml(resume.name)}">${escapeHtml(libraryDisplayName(resume.name))}</strong><span>Página ${stats.page} de ${resume.pages || "—"} · ${stats.progress}% · ≈ ${formatReadingDuration(stats.remainingMs, true)} para terminar</span><i class="lib-progress"><b style="width:${stats.progress}%"></b></i><em class="lib-hero-cta">${currentBook?.id === resume.id ? "Volver a la lectura" : "Continuar"} ${iconSvg("chevronRight")}</em></span></button>`);
   } else {
     continueBox.hidden = true;
     setHtml(continueBox, "");
@@ -1559,7 +1670,7 @@ async function renderLibrary() {
           const detail = state === "done" ? "Terminado" : state === "new" ? `Sin empezar · ≈ ${formatReadingDuration(stats.remainingMs, true)}` : `≈ ${formatReadingDuration(stats.remainingMs, true)} restantes`;
           // Al buscar o filtrar se mezclan carpetas: se indica dónde está cada uno.
           const where = !browsing && bookFolder(book.id) && bookFolder(book.id) !== folder ? `<span class="lib-where">${iconSvg("folder")}${escapeHtml(folderPath(bookFolder(book.id), folders).map((item) => item.name).join(" › "))}</span>` : "";
-          return `<article class="lib-book${isCurrent ? " is-current" : ""} is-${state}" draggable="true" data-book-drag="${encodeURIComponent(book.id)}"><button class="lib-open" data-id="${encodeURIComponent(book.id)}" title="${escapeHtml(book.name)}">${libraryCoverHtml(book, coverUrl(book))}<span class="lib-info"><strong class="lib-name">${escapeHtml(libraryDisplayName(book.title || book.name))}</strong>${where}<span class="lib-meta">${pageInfo}${state === "reading" ? ` · ${stats.progress}%` : ""}</span><span class="lib-detail">${isCurrent ? "Abierto ahora" : detail}</span><span class="lib-when">${relativeTime(book.openedAt)}</span><i class="lib-progress"><b style="width:${stats.progress}%"></b></i></span></button><button class="lib-move" data-move-book="${encodeURIComponent(book.id)}" aria-label="Opciones de ${escapeHtml(book.name)}" title="Abrir al lado o mover a una carpeta">${iconSvg("more")}</button><button class="lib-remove" data-remove-book="${encodeURIComponent(book.id)}" aria-label="Eliminar ${escapeHtml(book.name)}" title="Eliminar de la biblioteca">${iconSvg("trash")}</button></article>`;
+          return `<article class="lib-book${isCurrent ? " is-current" : ""} is-${state}" draggable="true" data-book-drag="${encodeURIComponent(book.id)}"><button class="lib-open" data-id="${encodeURIComponent(book.id)}" title="${escapeHtml(book.name)}">${libraryCoverHtml(book, coverUrl(book))}<span class="lib-info"><strong class="lib-name">${escapeHtml(libraryDisplayName(book.title || book.name))}</strong>${where}<span class="lib-meta">${pageInfo}${state === "reading" ? ` · ${stats.progress}%` : ""}</span><span class="lib-detail">${isCurrent ? "Abierto ahora" : detail}</span><span class="lib-when">${relativeTime(bookOpenedAt(book))}</span><i class="lib-progress"><b style="width:${stats.progress}%"></b></i></span></button><button class="lib-move" data-move-book="${encodeURIComponent(book.id)}" aria-label="Opciones de ${escapeHtml(book.name)}" title="Abrir al lado o mover a una carpeta">${iconSvg("more")}</button><button class="lib-remove" data-remove-book="${encodeURIComponent(book.id)}" aria-label="Eliminar ${escapeHtml(book.name)}" title="Eliminar de la biblioteca">${iconSvg("trash")}</button></article>`;
         })
         .join("")
     : folder && browsing
@@ -1719,10 +1830,9 @@ function bindLibrary() {
     addFiles(event.dataTransfer.files);
   });
 }
+const HTML_ESCAPE = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
 function escapeHtml(s) {
-  const d = document.createElement("div");
-  d.textContent = s;
-  return d.innerHTML;
+  return String(s ?? "").replace(/[&<>"']/g, (ch) => HTML_ESCAPE[ch]);
 }
 
 async function addFile(file, open = true, { pages = null } = {}) {
@@ -1740,27 +1850,52 @@ async function addFile(file, open = true, { pages = null } = {}) {
     )
   )
     return toast("Selecciona un PDF, un EPUB, un HTML o un Markdown");
+  if (!isMarkdown && !isEpub && !isHtml) loadPdfEngine().catch(() => {});
   showLoader(true, `Guardando ${isEpub ? "libro" : isMarkdown ? "Markdown" : isHtml ? "HTML" : "PDF"}…`, "Se queda solo en este dispositivo");
   try {
-    const buffer = await file.arrayBuffer();
-    const id = await documentIdFor(buffer, file);
+    const id = await (async () => {
+      const buffer = await file.arrayBuffer();
+      return documentIdFor(buffer, file);
+    })();
     const existing = await dbGet(id);
-    const record = {
-      ...existing,
-      id,
-      name: file.name,
-      kind: isEpub ? "epub" : isMarkdown ? "markdown" : isHtml ? "html" : "pdf",
-      blob: new Blob([buffer], { type: isEpub ? "application/epub+zip" : isMarkdown ? "text/markdown" : isHtml ? "text/html" : "application/pdf" }),
-      size: buffer.byteLength,
-      addedAt: existing?.addedAt || Date.now(),
-      openedAt: Date.now(),
-      pages: isMarkdown || isHtml ? 1 : existing?.pages || pages || null,
-    };
-    await dbPut(record);
+    const kind = isEpub ? "epub" : isMarkdown ? "markdown" : isHtml ? "html" : "pdf";
+    const resolvedPages = isMarkdown || isHtml ? 1 : existing?.pages || pages || null;
+    const reuseExisting = Boolean(existing?.blob && existing.name === file.name && existing.pages === resolvedPages);
+    const record = reuseExisting
+      ? existing
+      : {
+          ...existing,
+          id,
+          name: file.name,
+          kind,
+          blob: existing?.blob && existing.size === file.size ? existing.blob : file,
+          size: file.size,
+          addedAt: existing?.addedAt || Date.now(),
+          openedAt: Date.now(),
+          pages: resolvedPages,
+        };
+    touchBookOpened(record);
+    let savePromise = null;
+    if (!reuseExisting) {
+      if (open && file.size >= 3 * 1024 * 1024) {
+        savePromise = dbPut(record).catch((error) => {
+          console.error("No se pudo guardar el documento", error);
+          toast("No se pudo guardar el documento");
+          throw error;
+        });
+        pendingDbPuts.set(id, savePromise);
+        savePromise.finally(() => {
+          if (pendingDbPuts.get(id) === savePromise) pendingDbPuts.delete(id);
+        });
+        savePromise.catch(() => {});
+      } else {
+        await dbPut(record);
+      }
+    }
     if (!existing && !$("libraryPanel").hidden && currentLibraryFolder()) setBookFolder(id, currentLibraryFolder());
     if (existing) toast(existing.name === file.name ? "Ya estaba en tu biblioteca: se conservan sus notas" : `Es el mismo documento que «${libraryDisplayName(existing.name)}»: se conservan sus notas`, 3200);
     requestPersistentStorage();
-    if (open) await openStored(id);
+    if (open) await openStored(id, { record, savePromise });
     else {
       ensureBookCover(record);
       if (!$("libraryPanel").hidden) renderLibrary();
@@ -1807,9 +1942,10 @@ async function openMarkdownStored(rec, superseded = () => false) {
   setStickyPlacement(false);
   if (activeStickyId) closeStickyEditor();
   const text = await rec.blob.text();
-  rec.openedAt = Date.now();
+  const changedMeta = rec.pages !== 1;
+  touchBookOpened(rec);
   rec.pages = 1;
-  if (!superseded()) await dbPut(rec);
+  if (changedMeta && !superseded()) await dbPut(rec);
   if (superseded()) return;
   markdownContent = text;
   resetRenderEngine();
@@ -2039,11 +2175,12 @@ async function openEpubStored(rec, superseded = () => false) {
     sections.push(section);
   }
   saveReadingStats(rec.id, stats);
-  rec.openedAt = Date.now();
+  const changedMeta = rec.pages !== book.chapters.length || (book.title && rec.title !== book.title) || (book.author && rec.author !== book.author);
+  touchBookOpened(rec);
   rec.pages = book.chapters.length;
   if (book.title) rec.title = book.title;
   if (book.author) rec.author = book.author;
-  if (!superseded()) await dbPut(rec);
+  if (changedMeta && !superseded()) await dbPut(rec);
   if (superseded()) return closeEpubResources();
   markdownContent = texts.join("\n\n");
   resetRenderEngine();
@@ -2157,7 +2294,7 @@ document.addEventListener("visibilitychange", () => document.visibilityState ===
 // aislado, y «Lectura», su texto limpio en el lector adaptable (temas,
 // tipografía, búsqueda, voz, asistente). El índice sale de los encabezados y
 // la posición (proporción recorrida) se recuerda y se comparte entre vistas.
-const htmlState = { frame: null, view: "original", headings: [], source: "", title: "", ratio: 0, zoom: 1, pendingRestore: null, saveTimer: 0 };
+const htmlState = { frame: null, view: "original", headings: [], source: "", title: "", ratio: 0, zoom: 1, pendingRestore: null, saveTimer: 0, readableReady: false, frameReady: false, findToken: 0, pendingFind: null, pendingSearchJump: null, activeHeading: -1 };
 // localStorage de las páginas HTML (ver el puente en html-doc.js): uno para
 // todos los documentos, como los archivos abiertos en el navegador.
 const HTML_STORAGE_KEY = "paper.html-storage";
@@ -2165,20 +2302,26 @@ const HTML_ZOOM_MIN = 0.5;
 const HTML_ZOOM_MAX = 2.5;
 function closeHtmlView() {
   saveHtmlPosition();
-  htmlState.frame?.remove();
+  if (htmlState.frame) {
+    htmlState.frame.srcdoc = "";
+    htmlState.frame.remove();
+  }
   htmlState.frame = null;
   htmlState.headings = [];
   htmlState.source = "";
   htmlState.pendingRestore = null;
   htmlState.zoom = 1;
+  htmlState.readableReady = false;
+  htmlState.frameReady = false;
+  htmlState.findToken++;
+  htmlState.pendingFind = null;
+  htmlState.pendingSearchJump = null;
+  htmlState.activeHeading = -1;
   $("toolbarPage").hidden = false;
   document.body.classList.remove("html-original");
   $("reflowReader").classList.remove("is-html");
 }
-// Texto limpio para «Lectura» y para buscar: sin scripts, estilos ni eventos.
-// Solo se conservan las imágenes incrustadas (data:) o seguras (https:); las
-// rutas relativas apuntan a archivos que no están en la biblioteca.
-function htmlReadable(source) {
+function htmlExtractMeta(source) {
   const doc = new DOMParser().parseFromString(source, "text/html");
   const headings = [...(doc.body?.querySelectorAll("h1, h2, h3") || [])]
     .map((heading, index) => {
@@ -2186,6 +2329,14 @@ function htmlReadable(source) {
       return { index, level: Number(heading.localName[1]), title: heading.textContent.replace(/\s+/g, " ").trim(), anchor: chapterAnchor(0, heading.id) };
     })
     .filter((heading) => heading.title);
+  const lang = doc.documentElement?.getAttribute("lang") || source.match(/<html[^>]*\blang\s*=\s*["']?([\w-]+)/i)?.[1] || "";
+  return { doc, headings, lang };
+}
+// Texto limpio para «Lectura» y para buscar: sin scripts, estilos ni eventos.
+// Solo se conservan las imágenes incrustadas (data:) o seguras (https:); las
+// rutas relativas apuntan a archivos que no están en la biblioteca.
+function htmlReadable(source, meta = null) {
+  const { doc, headings, lang } = meta || htmlExtractMeta(source);
   const fragment = cleanChapter(doc, {
     chapterIndex: 0,
     chapterHref: "documento.html",
@@ -2194,7 +2345,28 @@ function htmlReadable(source) {
   });
   const holder = document.createElement("div");
   holder.append(fragment);
-  return { holder, text: holder.textContent.replace(/\s+/g, " ").trim(), headings };
+  return { holder, text: holder.textContent.replace(/\s+/g, " ").trim(), headings, lang };
+}
+function ensureHtmlReadable(meta = null) {
+  if (htmlState.readableReady || currentBook?.kind !== "html" || !htmlState.source) return;
+  const { holder, text, lang } = htmlReadable(htmlState.source, meta);
+  markdownContent = text;
+  const stats = getReadingStats(currentBook.id);
+  if (stats.pageChars[1] !== text.length) {
+    stats.pageChars[1] = text.length;
+    saveReadingStats(currentBook.id, stats);
+  }
+  const reader = $("reflowReader");
+  reader.replaceChildren(...holder.childNodes);
+  if (looksScriptRendered(htmlState.source, text)) {
+    const note = document.createElement("p");
+    note.className = "html-script-note";
+    note.textContent = "Esta página se construye con JavaScript: su contenido completo está en la vista «Original» (menú Vista).";
+    reader.prepend(note);
+  }
+  reader.classList.add("is-html");
+  reader.lang = lang;
+  htmlState.readableReady = true;
 }
 async function htmlPlainPages(rec) {
   return [htmlReadable(decodeHtml(await rec.blob.arrayBuffer())).text];
@@ -2213,6 +2385,35 @@ function htmlOutline(headings) {
   });
   return roots;
 }
+function syncHtmlOutlineSelection(headingIndex) {
+  if (currentBook?.kind !== "html" || !outlineTree.length || !Number.isInteger(headingIndex) || headingIndex < 0) return;
+  if (headingIndex === htmlState.activeHeading) return;
+  htmlState.activeHeading = headingIndex;
+  let best = null;
+  for (const node of flattenOutline()) {
+    if (node.headingIndex <= headingIndex) best = node;
+    else break;
+  }
+  const nextId = best?.id || "";
+  if (nextId === activeOutlineId) return;
+  activeOutlineId = nextId;
+  outlineAncestors(nextId).forEach((id) => outlineExpanded.add(id));
+  renderOutlineTree();
+  const row = $("outlineList").querySelector(".outline-item.active");
+  const sidebarVisible = document.body.classList.contains("sidebar-open") || (!isDrawerLayout() && !document.body.classList.contains("sidebar-collapsed"));
+  if (row && sidebarVisible && !$("sidebarContentsPanel").hidden) row.scrollIntoView({ block: "nearest" });
+}
+function applyHtmlOutline(headings) {
+  outlineTree = headings.length ? htmlOutline(headings) : [];
+  outlineExpanded.clear();
+  activeOutlineId = "";
+  htmlState.activeHeading = -1;
+  $("outlineTools").hidden = !flattenOutline().some((node) => node.children.length);
+  $("outlineFilterWrap").hidden = flattenOutline().length < 12;
+  if (flattenOutline().length <= 24) flattenOutline().forEach((node) => node.children.length && outlineExpanded.add(node.id));
+  if (outlineTree.length) renderOutlineTree();
+  else $("outlineList").innerHTML = '<span class="outline-empty">Este documento no tiene secciones.</span>';
+}
 async function openHtmlStored(rec, superseded = () => false) {
   flushReadingSession(true);
   flushNotebook();
@@ -2220,18 +2421,16 @@ async function openHtmlStored(rec, superseded = () => false) {
   if (activeStickyId) closeStickyEditor();
   const source = decodeHtml(await rec.blob.arrayBuffer());
   if (superseded()) return;
-  const { holder, text, headings } = htmlReadable(source);
+  const meta = htmlExtractMeta(source);
   const title = htmlTitle(source);
-  rec.openedAt = Date.now();
+  const changedMeta = rec.pages !== 1 || (title && rec.title !== title);
+  touchBookOpened(rec);
   rec.pages = 1;
   if (title) rec.title = title;
-  if (!superseded()) await dbPut(rec);
+  if (changedMeta && !superseded()) await dbPut(rec);
   if (superseded()) return;
   closeHtmlView();
-  markdownContent = text;
-  const stats = getReadingStats(rec.id);
-  stats.pageChars[1] = text.length;
-  saveReadingStats(rec.id, stats);
+  markdownContent = "";
   resetRenderEngine();
   teardownContinuous();
   viewMode = "single";
@@ -2250,19 +2449,9 @@ async function openHtmlStored(rec, superseded = () => false) {
   $("emptyState").hidden = true;
   $("canvasWrap").hidden = true;
   document.body.classList.add("has-doc");
-  const reader = $("reflowReader");
-  reader.replaceChildren(...holder.childNodes);
-  if (looksScriptRendered(source, text)) {
-    const note = document.createElement("p");
-    note.className = "html-script-note";
-    note.textContent = "Esta página se construye con JavaScript: su contenido completo está en la vista «Original» (menú Vista).";
-    reader.prepend(note);
-  }
-  reader.classList.add("is-html");
-  reader.lang = source.match(/<html[^>]*\blang\s*=\s*["']?([\w-]+)/i)?.[1] || "";
   htmlState.source = source;
   htmlState.title = title || libraryDisplayName(rec.name);
-  htmlState.headings = headings;
+  htmlState.headings = meta.headings;
   htmlState.ratio = Math.min(1, Math.max(0, Number(getJSON(key(rec.id, "html-position"), null)?.ratio) || 0));
   htmlState.zoom = Math.min(HTML_ZOOM_MAX, Math.max(HTML_ZOOM_MIN, Number(kv.getItem(key(rec.id, "html-zoom"))) || 1));
   $("docTitle").textContent = htmlState.title;
@@ -2278,16 +2467,16 @@ async function openHtmlStored(rec, superseded = () => false) {
   $("toolbarNext").disabled = true;
   $("pageScrubber").disabled = true;
   // Índice: los encabezados h1–h3 de la página.
-  outlineTree = headings.length ? htmlOutline(headings) : [];
-  outlineExpanded.clear();
-  activeOutlineId = "";
-  $("outlineTools").hidden = !flattenOutline().some((node) => node.children.length);
-  $("outlineFilterWrap").hidden = flattenOutline().length < 12;
-  if (flattenOutline().length <= 24) flattenOutline().forEach((node) => node.children.length && outlineExpanded.add(node.id));
-  if (outlineTree.length) renderOutlineTree();
-  else $("outlineList").innerHTML = '<span class="outline-empty">Este documento no tiene secciones.</span>';
+  applyHtmlOutline(meta.headings);
+  const initialView = kv.getItem(key(rec.id, "html-view")) === "reflow" ? "reflow" : "original";
+  if (initialView === "reflow") ensureHtmlReadable(meta);
+  else {
+    const prepareIdle = () => currentBook?.id === rec.id && ensureHtmlReadable();
+    if ("requestIdleCallback" in window) requestIdleCallback(prepareIdle, { timeout: 2000 });
+    else setTimeout(prepareIdle, 400);
+  }
   applyReflowPreferences();
-  setHtmlView(kv.getItem(key(rec.id, "html-view")) === "reflow" ? "reflow" : "original");
+  setHtmlView(initialView);
   renderBookmarks();
   renderAnnotationList();
   await renderLibrary();
@@ -2314,6 +2503,7 @@ function setHtmlView(mode) {
       frame.setAttribute("sandbox", FRAME_SANDBOX);
       frame.referrerPolicy = "no-referrer";
       frame.title = htmlState.title;
+      htmlState.frameReady = false;
       frame.srcdoc = originalHtmlDocument(htmlState.source, { storage: getJSON(HTML_STORAGE_KEY, {}), zoom: htmlState.zoom });
       // Red de seguridad: si un script de la página navega el marco a otra
       // dirección (relativa, que acabaría cargando el lector dentro), se
@@ -2323,6 +2513,7 @@ function setHtmlView(mode) {
         loads++;
         if (loads > 1 && !frame.dataset.resetting) {
           frame.dataset.resetting = "1";
+          htmlState.frameReady = false;
           htmlState.pendingRestore = htmlState.ratio;
           frame.srcdoc = originalHtmlDocument(htmlState.source, { storage: getJSON(HTML_STORAGE_KEY, {}), zoom: htmlState.zoom });
           toast("La página intentó abrir otra dirección; se ha vuelto al documento");
@@ -2341,6 +2532,7 @@ function setHtmlView(mode) {
     $("viewer").scrollTop = 0;
     updateHtmlZoomLabel();
   } else {
+    ensureHtmlReadable();
     if (htmlState.frame) htmlState.frame.hidden = true;
     applyReflowPreferences();
     const size = Number(kv.getItem("paper.reflow-size") || 20);
@@ -2352,6 +2544,10 @@ function setHtmlView(mode) {
     });
   }
   updateHtmlProgress();
+  if (searchRawQuery && searchRegex && searchScope === "document") {
+    searchSignature = "";
+    search(searchRawQuery);
+  }
 }
 function updateHtmlProgress() {
   const percent = Math.round(htmlState.ratio * 100);
@@ -2393,15 +2589,71 @@ function goToHtmlSection(node) {
   else scrollEpubTo(node.anchor, { smooth: true });
 }
 // Mensajes del marco «Original»: solo del marco de este documento y solo los
-// que el puente envía (avance y «listo»).
+// que el puente envía (avance, búsqueda, encabezados, atajos y «listo»).
 window.addEventListener("message", (event) => {
   const frame = htmlState.frame;
   if (!frame || event.source !== frame.contentWindow || !event.data || typeof event.data !== "object") return;
-  if (event.data.paperHtml === "ready" && htmlState.pendingRestore !== null) {
-    frame.contentWindow.postMessage({ paperHtml: "restore", ratio: htmlState.pendingRestore }, "*");
-    htmlState.pendingRestore = null;
-  } else if (event.data.paperHtml === "scroll" && htmlState.view === "original") noteHtmlScroll(Number(event.data.ratio));
-  else if (event.data.paperHtml === "deadlink") toast("Ese enlace apunta a otro archivo que no viene dentro de este HTML");
+  if (event.data.paperHtml === "ready") {
+    htmlState.frameReady = true;
+    if (htmlState.pendingRestore !== null) {
+      frame.contentWindow.postMessage({ paperHtml: "restore", ratio: htmlState.pendingRestore }, "*");
+      htmlState.pendingRestore = null;
+    }
+    if (htmlState.pendingFind) {
+      const pending = htmlState.pendingFind;
+      htmlState.pendingFind = null;
+      frame.contentWindow.postMessage(pending, "*");
+    }
+  } else if (event.data.paperHtml === "scroll" && htmlState.view === "original") {
+    noteHtmlScroll(Number(event.data.ratio));
+    if (typeof event.data.headingIndex === "number") syncHtmlOutlineSelection(event.data.headingIndex);
+  } else if (event.data.paperHtml === "headings" && Array.isArray(event.data.items)) {
+    if (!htmlState.headings.length && event.data.items.length) {
+      htmlState.headings = event.data.items
+        .filter((item) => item && typeof item.index === "number" && item.title)
+        .map((item) => ({
+          index: item.index,
+          level: Math.max(1, Math.min(3, Number(item.level) || 1)),
+          title: String(item.title),
+          anchor: chapterAnchor(0, `paper-h-${item.index}`),
+        }));
+      if (htmlState.headings.length) applyHtmlOutline(htmlState.headings);
+    }
+  } else if (event.data.paperHtml === "findResult") {
+    if (event.data.token !== htmlState.findToken || currentBook?.kind !== "html") return;
+    const rawMatches = Array.isArray(event.data.matches) ? event.data.matches : [];
+    searchMatches = rawMatches.map((match) => ({ kind: "html", page: 1, hitIndex: Number(match.index) || 0, snippet: String(match.snippet || "") }));
+    const requestedJump = htmlState.pendingSearchJump;
+    htmlState.pendingSearchJump = null;
+    if (!searchMatches.length) {
+      searchIndex = -1;
+      renderSearchResults();
+      toast("Sin coincidencias");
+      return;
+    }
+    searchIndex = requestedJump !== null ? Math.max(0, Math.min(searchMatches.length - 1, requestedJump)) : Math.max(0, Math.min(searchMatches.length - 1, Number(event.data.active) || 0));
+    renderSearchResults();
+    if (requestedJump !== null && searchIndex !== Number(event.data.active)) {
+      frame.contentWindow.postMessage({ paperHtml: "findGo", index: searchMatches[searchIndex].hitIndex }, "*");
+    }
+    toast(`${searchMatches.length} coincidencia${searchMatches.length > 1 ? "s" : ""}`);
+  } else if (event.data.paperHtml === "shortcut") {
+    const action = event.data.action;
+    if (action === "search") {
+      window.focus();
+      openPalette("", "search");
+    } else if (action === "palette") {
+      window.focus();
+      togglePalette("", "actions");
+    } else if (action === "zoomIn") changeReaderZoom(ZOOM_STEP);
+    else if (action === "zoomOut") changeReaderZoom(-ZOOM_STEP);
+    else if (action === "zoomReset") setHtmlZoom(1);
+    else if (action === "escape") {
+      if (!$("palette").hidden) closePalette();
+      else if (!$("shortcutsPanel").hidden) closeShortcuts();
+      else closeViewMenu();
+    }
+  } else if (event.data.paperHtml === "deadlink") toast("Ese enlace apunta a otro archivo que no viene dentro de este HTML");
   else if (event.data.paperHtml === "storage") {
     const data = validHtmlStorage(event.data.data);
     if (data) setJSON(HTML_STORAGE_KEY, data);
@@ -2413,6 +2665,16 @@ $("viewer").addEventListener("scroll", () => {
   const viewer = $("viewer");
   const max = viewer.scrollHeight - viewer.clientHeight;
   noteHtmlScroll(max > 0 ? viewer.scrollTop / max : 0);
+  if (htmlState.headings.length) {
+    const top = viewer.getBoundingClientRect().top + 96;
+    const headings = $("reflowReader").querySelectorAll("h1, h2, h3");
+    let active = 0;
+    for (let i = 0; i < headings.length; i++) {
+      if (headings[i].getBoundingClientRect().top <= top) active = i;
+      else break;
+    }
+    syncHtmlOutlineSelection(active);
+  }
 }, { passive: true });
 window.addEventListener("pagehide", saveHtmlPosition);
 // Si se abre otro documento mientras este aún se prepara, la apertura antigua
@@ -2427,7 +2689,7 @@ function openDocument(id) {
   if (id && id === requestedDocId && currentBook?.id === id) return Promise.resolve();
   return openStored(id);
 }
-async function openStored(id) {
+async function openStored(id, { record = null, savePromise = null } = {}) {
   const openToken = ++openStoredToken;
   const superseded = () => openToken !== openStoredToken;
   requestedDocId = id;
@@ -2439,7 +2701,7 @@ async function openStored(id) {
     setStickyPlacement(false);
     if (activeStickyId) closeStickyEditor();
     if (currentBook?.id !== id) setAutoScroll(false);
-    const rec = await dbGet(id);
+    const rec = record || (await dbGet(id));
     if (superseded()) return;
     if (!rec) throw new Error("Documento no encontrado");
     if (isTextBook(rec)) {
@@ -2477,19 +2739,38 @@ async function openStored(id) {
     // Mientras el motor abre el archivo se enseña la última página leída tal
     // como quedó (una imagen guardada): el documento «aparece» al instante.
     if (currentBook?.id !== id) showSnapshot(id, superseded);
-    const loadedDoc = await openPdfBlob(rec.blob, { askPassword: (retry) => askPdfPassword(rec, retry), readAll: true });
+    const loadedDoc = await openPdfBlob(rec.blob, { askPassword: (retry) => askPdfPassword(rec, retry), readAll: true, shouldPause: renderIsBusy });
+    const prevPages = rec.pages;
     rec.pages = loadedDoc.numPages;
-    rec.openedAt = Date.now();
+    touchBookOpened(rec);
     if (superseded()) {
       loadedDoc.destroy?.();
       return;
     }
-    // La ficha (fecha de apertura, páginas) se guarda después del primer
-    // dibujo: escribirla antes obligaba a esperar a que el navegador copiase
-    // el archivo entero.
-    setTimeout(() => dbPut(rec).catch((error) => console.warn("No se pudo actualizar la ficha del documento", error)), 1500);
-    // Formulario y capas se consultan a la vez; hacen falta antes de dibujar.
-    const [, layers] = await Promise.all([detectFormDocument(loadedDoc), readLayerConfig(loadedDoc, rec.id)]);
+    // Solo se reescribe la ficha en IndexedDB si cambió su estructura (páginas);
+    // la hora de apertura vive en kv para no copiar archivos enormes al reabrir.
+    if (prevPages !== rec.pages) {
+      setTimeout(async () => {
+        try {
+          if (savePromise) await savePromise.catch(() => {});
+          const fresh = (await dbGet(rec.id)) || rec;
+          if (fresh.pages !== rec.pages) {
+            fresh.pages = rec.pages;
+            fresh.openedAt = rec.openedAt;
+            await dbPut(fresh);
+          }
+        } catch (error) {
+          console.warn("No se pudo actualizar la ficha del documento", error);
+        }
+      }, 1500);
+    }
+    const targetPage = Math.min(Number(kv.getItem(key(id, "page")) || 1), loadedDoc.numPages);
+    // Formulario, capas y la página inicial se piden a la vez antes de dibujar.
+    const [, layers, initialPage] = await Promise.all([
+      detectFormDocument(loadedDoc),
+      readLayerConfig(loadedDoc, rec.id),
+      loadedDoc.getPage(targetPage).catch(() => null),
+    ]);
     if (superseded()) {
       loadedDoc.destroy?.();
       return;
@@ -2498,14 +2779,15 @@ async function openStored(id) {
     // Portada antigua de un formulario XFA: era la página «Please wait…».
     if (isXfaDocument(loadedDoc) && !rec.xfa) {
       Object.assign(rec, { xfa: true, cover: null, coverChecked: true });
+      if (savePromise) await savePromise.catch(() => {});
       await dbPut(rec);
     }
     releasePdfDocument(pdfDoc, loadedDoc);
     pdfDoc = loadedDoc;
     currentBook = rec;
+    if (initialPage) touchCache(pageProxyCache, targetPage, Promise.resolve(initialPage), PAGE_CACHE_LIMIT);
     layerConfig = layers;
     renderLayerList();
-    if (!rec.cover) ensureBookCover(rec, pdfDoc);
     loadCurrentDocText(rec, pdfDoc);
     assistantLoadDocument();
     boardLoadDocument();
@@ -2513,12 +2795,17 @@ async function openStored(id) {
     migrateLegacyPageNotes();
     teardownReflowDocument();
     resetNavHistory();
-    // Empezar siempre desde una vista limpia; el modo guardado se aplica al final.
     teardownContinuous();
-    viewMode = "single";
-    $("continuousView").hidden = true;
-    $("facingWrap").hidden = true;
-    $("viewer").classList.remove("double-mode");
+    const storedViewMode = kv.getItem("paper.view-mode") || "single";
+    viewMode = reflowMode ? "single" : ["single", "double", "continuous"].includes(storedViewMode) ? storedViewMode : "single";
+    $("viewer").classList.toggle("double-mode", viewMode === "double");
+    $("continuousView").hidden = viewMode !== "continuous";
+    $("canvasWrap").hidden = viewMode === "continuous" || reflowMode;
+    if (viewMode === "continuous") $("canvasWrap").classList.remove("is-snapshot");
+    if (viewMode !== "double") $("facingWrap").hidden = true;
+    document.querySelectorAll("[data-view-mode]").forEach((button) =>
+      button.classList.toggle("active", button.dataset.viewMode === viewMode),
+    );
     resetThumbnails();
     // Al abrir desde un resultado de búsqueda en la biblioteca conservamos las
     // coincidencias para poder seguir navegando entre documentos.
@@ -2533,15 +2820,11 @@ async function openStored(id) {
       searchIndex = -1;
       renderSearchResults();
     }
-    currentPage = Math.min(
-      Number(kv.getItem(key(id, "page")) || 1),
-      pdfDoc.numPages,
-    );
+    currentPage = targetPage;
     const storedScale = Number(kv.getItem(key(id, "scale")));
     scale = storedScale > 0 ? storedScale : 1.25;
     rotation = Number(kv.getItem(key(id, "rotation")) || 0) % 360;
     $("emptyState").hidden = true;
-    $("canvasWrap").hidden = false;
     document.body.classList.add("has-doc");
     // El zoom se decide por modo: los documentos sin modo guardado (o con un
     // zoom manual sin escala) abren en «Automático», que siempre cabe bien.
@@ -2552,18 +2835,28 @@ async function openStored(id) {
     $("docTitle").textContent = rec.name;
     $("docMeta").textContent =
       `${pdfDoc.numPages} páginas · guardado localmente`;
-    await renderPage(currentPage);
+    if (viewMode === "continuous" && !reflowMode) {
+      updatePageColor();
+      updateZoomLabel();
+      kv.setItem(key(currentBook.id, "page"), String(currentPage));
+      kv.setItem(key(currentBook.id, "scale"), String(scale));
+      kv.setItem(key(currentBook.id, "rotation"), String(rotation));
+      await buildContinuousView(currentPage);
+      if (superseded()) return;
+      scrollToContinuousPage(currentPage, { smooth: false });
+      renderStickyNotes();
+      renderAreaMarks();
+      renderBoardLinks();
+    } else {
+      await renderPage(currentPage);
+    }
     if (superseded()) return;
-    const storedViewMode = kv.getItem("paper.view-mode") || "single";
-    if (!reflowMode && storedViewMode !== "single") await setViewMode(storedViewMode, { silent: true });
-    if (superseded()) return;
-    else document.querySelectorAll("[data-view-mode]").forEach((button) =>
-      button.classList.toggle("active", button.dataset.viewMode === viewMode),
-    );
+    showLoader(false);
+    if (!rec.cover) ensureBookCover(rec, pdfDoc);
     renderBookmarks();
     renderAnnotationList();
     if (!$("sidebarRefsPanel").hidden) renderReferencesPanel();
-    await renderOutline();
+    renderOutline().catch((error) => console.warn("No se pudo leer el índice", error));
     scheduleStructure();
     renderLibrary();
     if (!$("notebookPanel").hidden) renderNotebook();
@@ -2619,19 +2912,54 @@ function touchCache(cache, cacheKey, value, limit) {
   trimLruCache(cache, limit);
   return value;
 }
+const annotationsCache = new Map();
+const ANNOTATIONS_CACHE_LIMIT = 12;
+function isPageInUse(pageNumber) {
+  if (pageNumber === currentPage) return true;
+  if (viewMode === "double" && pageNumber === currentPage + 1) return true;
+  if (continuousRendered.has(pageNumber)) return true;
+  for (const slot of contActive.keys()) {
+    if (Number(slot.dataset.page) === pageNumber) return true;
+  }
+  return false;
+}
+function trimPageProxyCache() {
+  while (pageProxyCache.size > PAGE_CACHE_LIMIT) {
+    const oldestKey = pageProxyCache.keys().next().value;
+    const oldestReq = pageProxyCache.get(oldestKey);
+    pageProxyCache.delete(oldestKey);
+    if (!isPageInUse(oldestKey)) {
+      oldestReq?.then((page) => page?.cleanup?.()).catch(() => {});
+    }
+  }
+}
 function getCachedPage(pageNumber) {
   if (!pdfDoc) return Promise.reject(new Error("No hay PDF abierto"));
   if (pageProxyCache.has(pageNumber)) {
     const cached = pageProxyCache.get(pageNumber);
-    return touchCache(pageProxyCache, pageNumber, cached, PAGE_CACHE_LIMIT);
+    pageProxyCache.delete(pageNumber);
+    pageProxyCache.set(pageNumber, cached);
+    return cached;
   }
   const documentRef = pdfDoc;
   const request = documentRef.getPage(pageNumber).catch((error) => {
     if (pageProxyCache.get(pageNumber) === request) pageProxyCache.delete(pageNumber);
     throw error;
   });
-  touchCache(pageProxyCache, pageNumber, request, PAGE_CACHE_LIMIT);
+  pageProxyCache.set(pageNumber, request);
+  trimPageProxyCache();
   return request;
+}
+function getCachedAnnotations(page) {
+  const pageNumber = page.pageNumber;
+  if (annotationsCache.has(pageNumber)) {
+    return touchCache(annotationsCache, pageNumber, annotationsCache.get(pageNumber), ANNOTATIONS_CACHE_LIMIT);
+  }
+  const request = page.getAnnotations({ intent: "display" }).catch((error) => {
+    if (annotationsCache.get(pageNumber) === request) annotationsCache.delete(pageNumber);
+    throw error;
+  });
+  return touchCache(annotationsCache, pageNumber, request, ANNOTATIONS_CACHE_LIMIT);
 }
 function getCachedTextContent(page) {
   const pageNumber = page.pageNumber;
@@ -2663,8 +2991,31 @@ function pageTextContent(doc, pageNumber) {
   });
   return touchCache(backgroundTextCache, pageNumber, request, TEXT_CACHE_LIMIT);
 }
+async function backgroundPageText(doc, pageNumber, { withLines = false } = {}) {
+  const isCurrent = doc === pdfDoc;
+  if (isCurrent && textContentCache.has(pageNumber)) {
+    const content = await textContentCache.get(pageNumber);
+    if (!withLines) return { content, lines: null };
+    const page = await getCachedPage(pageNumber);
+    return { content, lines: contentToLines(page, content) };
+  }
+  if (isCurrent && pageProxyCache.has(pageNumber)) {
+    const page = await pageProxyCache.get(pageNumber);
+    const content = await page.getTextContent();
+    return { content, lines: withLines ? contentToLines(page, content) : null };
+  }
+  const page = await doc.getPage(pageNumber);
+  try {
+    const content = await page.getTextContent();
+    const lines = withLines ? contentToLines(page, content) : null;
+    return { content, lines };
+  } finally {
+    if (!(isCurrent && pageProxyCache.has(pageNumber))) page.cleanup?.();
+  }
+}
 function resetRenderEngine() {
   pageRenderRequestId++;
+  outlineGeneration++;
   cancelScheduledPrefetch();
   cancelThumbnailWork();
   if (renderTask) {
@@ -2676,6 +3027,7 @@ function resetRenderEngine() {
   pageProxyCache.clear();
   textContentCache.clear();
   backgroundTextCache.clear();
+  annotationsCache.clear();
   clearPageRasters();
   clearHeavyRasters();
   cancelDetailWork();
@@ -2876,7 +3228,7 @@ async function renderFormLayer(host, page, viewport) {
   }
   const doc = pdfDoc;
   ensureFormStyles();
-  const widgets = (await page.getAnnotations({ intent: "display" })).filter((annotation) => annotation.subtype === "Widget" && !annotation.hidden);
+  const widgets = (await getCachedAnnotations(page)).filter((annotation) => annotation.subtype === "Widget" && !annotation.hidden);
   if (doc !== pdfDoc) return;
   if (!widgets.length) {
     layer?.remove();
@@ -3126,7 +3478,7 @@ async function showSnapshot(id, superseded) {
 function mirrorSlowRaster(raster, target, viewport, onFirst) {
   let started = false;
   const copy = () => {
-    if (raster.done || !raster.canvas.width) return;
+    if (raster.done || !raster.canvas?.width) return;
     if (!started) {
       started = true;
       target.width = raster.canvas.width;
@@ -3213,14 +3565,10 @@ function heavyRaster(cacheKey) {
   // Lo más reciente, al final: es lo último que se descarta.
   heavyRasterCache.delete(cacheKey);
   heavyRasterCache.set(cacheKey, entry);
-  const canvas = document.createElement("canvas");
-  canvas.width = entry.bitmap.width;
-  canvas.height = entry.bitmap.height;
-  canvas.getContext("2d").drawImage(entry.bitmap, 0, 0);
   // startedAt conserva lo que costó dibujarla: el resto del lector sigue
   // tratándola como la página pesada que es (p. ej., al decidir si se
   // pre-dibuja la siguiente o cuánto esperar para afinar el detalle).
-  return { canvas, task: { cancel() {} }, promise: Promise.resolve(), done: true, startedAt: performance.now() - entry.ms };
+  return { bitmap: entry.bitmap, canvas: null, task: { cancel() {} }, promise: Promise.resolve(), done: true, startedAt: performance.now() - entry.ms };
 }
 function startPageRaster(page, viewport, dpr) {
   const cacheKey = rasterKey(page.pageNumber, viewport, dpr);
@@ -3251,8 +3599,10 @@ function releaseRaster(raster) {
   if (!raster.done) {
     try { raster.task.cancel(); } catch {}
   }
-  raster.canvas.width = 0;
-  raster.canvas.height = 0;
+  if (raster.canvas) {
+    raster.canvas.width = 0;
+    raster.canvas.height = 0;
+  }
 }
 function clearPageRasters(keep = "") {
   for (const [cacheKey, raster] of pageRasterCache) {
@@ -3274,13 +3624,16 @@ function takePageRaster(page, viewport, dpr) {
   return startPageRaster(page, viewport, dpr);
 }
 function commitRaster(target, raster, viewport) {
-  target.width = raster.canvas.width;
-  target.height = raster.canvas.height;
+  const source = raster.bitmap || raster.canvas;
+  target.width = source.width;
+  target.height = source.height;
   target.style.width = `${viewport.width}px`;
   target.style.height = `${viewport.height}px`;
-  if (raster.canvas.width && raster.canvas.height) target.getContext("2d").drawImage(raster.canvas, 0, 0);
-  raster.canvas.width = 0;
-  raster.canvas.height = 0;
+  if (source.width && source.height) target.getContext("2d").drawImage(source, 0, 0);
+  if (raster.canvas) {
+    raster.canvas.width = 0;
+    raster.canvas.height = 0;
+  }
 }
 async function prerenderPage(pageNumber) {
   if (!pdfDoc || viewMode !== "single" || reflowMode || presentationMode || lastRenderMs > 900) return;
@@ -3430,7 +3783,7 @@ async function renderPageGraphics(pageNumber, targets, token) {
     return null;
   }
   // La página pudo salir de la vista (o cambiar el zoom) mientras se dibujaba.
-  if (viewport.scale !== scale) {
+  if (control?.cancelled || viewport.scale !== scale) {
     releaseRaster(raster);
     return null;
   }
@@ -3443,7 +3796,9 @@ async function renderPageGraphics(pageNumber, targets, token) {
     sizeTarget.style.height = `${viewport.height}px`;
   }
   await renderXfaLayer(sizeTarget || canvas.parentElement, page, viewport);
+  if (control?.cancelled) return null;
   await renderFormLayer(sizeTarget || canvas.parentElement, page, viewport);
+  if (control?.cancelled) return null;
   if (textLayer && isXfaDocument()) textLayer.replaceChildren();
   else if (textLayer) {
     textLayer.replaceChildren();
@@ -3452,13 +3807,15 @@ async function renderPageGraphics(pageNumber, targets, token) {
     textLayer.style.setProperty("--scale-factor", String(viewport.scale));
     try {
       const content = await getCachedTextContent(page);
+      if (control?.cancelled) return null;
       const layer = new pdfjsLib.TextLayer({ textContentSource: content, container: textLayer, viewport });
       await layer.render();
     } catch {}
+    if (control?.cancelled) return null;
     textLayer.classList.remove("ocr-layer");
     if (!textLayer.textContent.trim()) renderOcrLayer(textLayer, pageNumber, viewport);
   }
-  if (linkLayer) renderLinkLayerInto(linkLayer, page, viewport, token);
+  if (linkLayer && !control?.cancelled) renderLinkLayerInto(linkLayer, page, viewport, token);
   return viewport;
 }
 
@@ -3703,14 +4060,16 @@ async function buildContinuousView(targetPage = currentPage) {
   teardownContinuous();
   const first = await getCachedPage(targetPage);
   const baseViewport = first.getViewport({ scale, rotation });
+  const templateSlot = document.createElement("div");
+  templateSlot.className = "cont-page";
+  templateSlot.innerHTML = `<canvas width="0" height="0"></canvas><div class="annotation-layer"></div><div class="live-highlight-layer"></div><div class="textLayer"></div><div class="link-layer"></div><svg class="ink-drawing-layer" viewBox="0 0 1 1" preserveAspectRatio="none"></svg><span class="cont-num"></span>`;
   const fragment = document.createDocumentFragment();
   for (let i = 1; i <= pdfDoc.numPages; i++) {
-    const slot = document.createElement("div");
-    slot.className = "cont-page";
+    const slot = templateSlot.cloneNode(true);
     slot.dataset.page = String(i);
     slot.style.width = `${baseViewport.width}px`;
     slot.style.height = `${baseViewport.height}px`;
-    slot.innerHTML = `<canvas width="0" height="0"></canvas><div class="annotation-layer"></div><div class="live-highlight-layer"></div><div class="textLayer"></div><div class="link-layer"></div><svg class="ink-drawing-layer" viewBox="0 0 1 1" preserveAspectRatio="none"></svg><span class="cont-num">${i}</span>`;
+    slot.lastElementChild.textContent = String(i);
     fragment.append(slot);
   }
   container.append(fragment);
@@ -4253,7 +4612,7 @@ function paletteActions() {
     { icon: "▯▯", title: "Diseño: doble página (libro)", keys: "vista libro spread dos paginas", when: hasPdf, run: () => setViewMode("double") },
     { icon: "↕", title: "Diseño: scroll continuo", keys: "vista desplazamiento vertical", when: hasPdf, run: () => setViewMode("continuous") },
     { icon: "Aa", title: "Temas y ajustes de lectura", keys: "tema fuente letra tamaño interlineado espaciado margen negrita apariencia personalizar libros", when: hasDoc, run: openThemeSheet },
-    { icon: "¶", title: reflowMode ? "Volver al PDF original" : "Modo lectura (texto adaptable)", keys: "reflow lectura maquetado texto fuente", shortcut: ["L"], when: hasPdf, run: () => setReadingMode(reflowMode ? "pdf" : "reflow") },
+    { icon: "¶", title: reflowMode ? (hasPdf ? "Volver al PDF original" : "Ver original") : "Modo lectura (texto adaptable)", keys: "reflow lectura maquetado texto fuente", shortcut: ["L"], when: hasPdf || currentBook?.kind === "html", run: () => setReadingMode(reflowMode ? "pdf" : "reflow") },
     { icon: "▶", title: "Presentación a pantalla completa", keys: "diapositivas slides", shortcut: ["P"], when: hasPdf, run: enterPresentation },
     { icon: "🔊", title: ttsActive ? "Detener lectura en voz alta" : "Leer en voz alta", keys: "tts voz audio escuchar", when: hasPdf && speechSupported, run: toggleReadAloud },
     { icon: "⛶", title: "Modo enfoque / pantalla completa", keys: "inmersivo", shortcut: ["F"], when: hasDoc, run: toggleFocusMode },
@@ -4295,7 +4654,7 @@ function paletteActions() {
     { icon: "⌗", title: "Reconocer texto (OCR) de todo el documento", keys: "ocr escaneado libro reconocer texto todas paginas", when: hasPdf, run: () => runOcr("all") },
     { icon: "◫", title: "Capas del documento (mostrar u ocultar)", keys: "capas layers plano cad ocg contenido opcional", when: hasPdf && Boolean(layerConfig), run: openLayers },
     { icon: "⏱", title: "Diagnóstico: por qué tarda esta página", keys: "lento rendimiento velocidad tarda diagnostico renderizado pesado", when: hasPdf, run: diagnosePage },
-    { icon: "⎙", title: "Imprimir", keys: "imprimir print impresora papel", when: hasPdf, run: printDocument },
+    { icon: "⎙", title: "Imprimir", keys: "imprimir print impresora papel", when: hasPdf || currentBook?.kind === "html", run: printDocument },
     { icon: "✂", title: "Extraer páginas a un PDF nuevo", keys: "extraer dividir separar recortar paginas rango split", when: hasPdf, run: extractPages },
     { icon: "⇩", title: "Guardar PDF con las anotaciones dentro", keys: "exportar descargar pdf anotado acrobat zotero goodnotes compartir", when: hasPdf, run: exportAnnotatedPdf },
     { icon: "↓", title: "Exportar copia de las anotaciones (JSON)", keys: "descargar backup", when: hasDoc, run: exportAnnotations },
@@ -4387,7 +4746,7 @@ function buildPaletteItems(query) {
       .slice(0, 12)
       .map(({ action }) => ({ icon: action.icon, svg: ACTION_GROUP_ICONS[actionGroup(action.title)], title: action.title, subtitle: actionGroup(action.title), shortcut: action.shortcut, run: action.run }));
     push("Acciones", hits);
-    if (pdfDoc && raw.length >= 2 && !pageTarget) push("¿Buscabas texto?", [{ icon: "⌕", title: `Buscar «${raw}» en el documento`, shortcut: ["Tab"], keepOpen: true, run: () => setPaletteMode("search") }]);
+    if ((pdfDoc || currentBook?.kind === "html") && raw.length >= 2 && !pageTarget) push("¿Buscabas texto?", [{ icon: "⌕", title: `Buscar «${raw}» en el documento`, shortcut: ["Tab"], keepOpen: true, run: () => setPaletteMode("search") }]);
     return items;
   }
   // 1) Número de página: "12", "p 12", "pág. 12"
@@ -4397,39 +4756,71 @@ function buildPaletteItems(query) {
     push("Ir a", [{ icon: "#", title: `Ir a la página ${target}`, subtitle: `de ${pdfDoc.numPages}`, run: () => jumpToPage(target) }]);
   }
   // 2) Texto del documento
-  if (pdfDoc && raw.length >= 2 && !pageMatch) {
-    const index = ensurePaletteTextIndex();
-    const regex = buildSearchRegex(raw);
-    if (index && regex) {
-      const hits = [];
-      let total = 0;
-      index.pages.forEach((text, i) => {
-        if (!text) return;
-        const found = collectPageMatches(text, regex, i + 1);
-        total += found.length;
-        found.slice(0, 2).forEach((hit, occurrence) => hits.push({ ...hit, occurrence }));
-      });
-      const pending = index.done < index.pages.length;
-      const entries = hits.slice(0, 7).map((hit) => ({
-        icon: "¶",
-        title: `Página ${hit.page}`,
-        subtitleHtml: paletteHighlight(hit.snippet, regex),
-        meta: [`p. ${hit.page}`],
-        run: () => applyPaletteSearch(raw, hit.page, hit.occurrence),
-      }));
-      if (total) {
-        entries.push({
-          icon: "⌕",
-          title: total === 1 ? "Ver la coincidencia en el panel lateral" : `Ver las ${total} coincidencias en el panel lateral`,
-          subtitle: pending ? `Indexando… ${index.done}/${index.pages.length} páginas` : "Navega entre ellas con ↑ ↓ o Enter en el buscador",
-          run: () => applyPaletteSearch(raw),
+  if (raw.length >= 2 && !pageMatch) {
+    if (pdfDoc) {
+      const index = ensurePaletteTextIndex();
+      const regex = buildSearchRegex(raw);
+      if (index && regex) {
+        const hits = [];
+        let total = 0;
+        index.pages.forEach((text, i) => {
+          if (!text) return;
+          const found = collectPageMatches(text, regex, i + 1);
+          total += found.length;
+          found.slice(0, 2).forEach((hit, occurrence) => hits.push({ ...hit, occurrence }));
         });
-      } else if (pending) {
-        entries.push({ icon: "…", title: "Buscando en el documento…", subtitle: `${index.done}/${index.pages.length} páginas indexadas`, run: () => applyPaletteSearch(raw) });
+        const pending = index.done < index.pages.length;
+        const entries = hits.slice(0, 7).map((hit) => ({
+          icon: "¶",
+          title: `Página ${hit.page}`,
+          subtitleHtml: paletteHighlight(hit.snippet, regex),
+          meta: [`p. ${hit.page}`],
+          run: () => applyPaletteSearch(raw, hit.page, hit.occurrence),
+        }));
+        if (total) {
+          entries.push({
+            icon: "⌕",
+            title: total === 1 ? "Ver la coincidencia en el panel lateral" : `Ver las ${total} coincidencias en el panel lateral`,
+            subtitle: pending ? `Indexando… ${index.done}/${index.pages.length} páginas` : "Navega entre ellas con ↑ ↓ o Enter en el buscador",
+            run: () => applyPaletteSearch(raw),
+          });
+        } else if (pending) {
+          entries.push({ icon: "…", title: "Buscando en el documento…", subtitle: `${index.done}/${index.pages.length} páginas indexadas`, run: () => applyPaletteSearch(raw) });
+        }
+        push("En este documento", entries);
+      } else if (!regex && searchOptions.regex) {
+        push("En este documento", [{ icon: "!", title: "Expresión regular no válida", subtitle: "Revisa el patrón o desactiva .*", run: () => {} }]);
       }
-      push("En este documento", entries);
-    } else if (!regex && searchOptions.regex) {
-      push("En este documento", [{ icon: "!", title: "Expresión regular no válida", subtitle: "Revisa el patrón o desactiva .*", run: () => {} }]);
+    } else if (currentBook?.kind === "html") {
+      ensureHtmlReadable();
+      const regex = buildSearchRegex(raw);
+      if (regex) {
+        const found = collectPageMatches(markdownContent, regex, 1);
+        const entries = found.slice(0, 7).map((hit, occurrence) => ({
+          icon: "¶",
+          title: `Coincidencia ${occurrence + 1}`,
+          subtitleHtml: paletteHighlight(hit.snippet, regex),
+          run: () => applyPaletteSearch(raw, 1, occurrence),
+        }));
+        if (found.length) {
+          entries.push({
+            icon: "⌕",
+            title: found.length === 1 ? "Ver la coincidencia en el panel lateral" : `Ver las ${found.length} coincidencias en el panel lateral`,
+            subtitle: "Navega entre ellas con ↑ ↓ o Enter en el buscador",
+            run: () => applyPaletteSearch(raw),
+          });
+        } else if (htmlState.view === "original") {
+          entries.push({
+            icon: "⌕",
+            title: `Buscar «${raw}» en la página`,
+            subtitle: "Resaltar coincidencias en la vista Original",
+            run: () => applyPaletteSearch(raw),
+          });
+        }
+        push("En este documento", entries);
+      } else if (searchOptions.regex) {
+        push("En este documento", [{ icon: "!", title: "Expresión regular no válida", subtitle: "Revisa el patrón o desactiva .*", run: () => {} }]);
+      }
     }
   }
   // 3) Secciones del índice
@@ -4439,7 +4830,13 @@ function buildPaletteItems(query) {
     .filter((hit) => hit.score > (raw ? 11 : 0))
     .sort((a, b) => b.score - a.score)
     .slice(0, raw ? 6 : 5)
-    .map(({ entry }) => ({ icon: "§", title: entry.title, subtitle: entry.path || "", meta: [`p. ${entry.page}`], run: () => jumpToPage(entry.page) }));
+    .map(({ entry }) => ({
+      icon: "§",
+      title: entry.title,
+      subtitle: entry.path || "",
+      meta: entry.page ? [`p. ${entry.page}`] : [],
+      run: () => (entry.page ? jumpToPage(entry.page) : goToHtmlSection(entry)),
+    }));
   push("Índice", outlineHits);
   // 4) Las acciones tienen su pestaña: aquí solo se avisa de que las hay.
   const actionCount = raw ? paletteActions().filter((action) => paletteScore(raw, `${action.title} ${action.keys || ""}`) >= 40).length : 0;
@@ -4551,12 +4948,23 @@ function togglePalette(initial = "", mode = "search") {
 // lateral, resaltado en la página y navegación ↑/↓) usando el índice ya creado.
 async function applyPaletteSearch(raw, page = 0, occurrence = 0) {
   const regex = buildSearchRegex(raw);
-  if (!regex || !pdfDoc) return;
+  if (!regex || (!pdfDoc && currentBook?.kind !== "html")) return;
   $("searchInput").value = raw;
   searchScope = "document";
   document.querySelectorAll("[data-search-scope]").forEach((button) =>
     button.classList.toggle("active", button.dataset.searchScope === "document"),
   );
+  if (!pdfDoc && currentBook?.kind === "html") {
+    searchSignature = "";
+    htmlState.pendingSearchJump = occurrence;
+    await search(raw);
+    if (htmlState.view === "reflow" && searchMatches.length) {
+      await openSearchMatch(Math.min(searchMatches.length - 1, occurrence));
+    }
+    if (!isDrawerLayout() && document.body.classList.contains("sidebar-collapsed")) toggleSidebar();
+    setSidebarPanel("contents");
+    return;
+  }
   const index = paletteTextIndex?.bookId === currentBook?.id ? paletteTextIndex : null;
   if (!index || index.done < index.pages.length) {
     await search(raw);
@@ -6477,12 +6885,17 @@ function onReflowScroll() {
   reflowScrollFrame = requestAnimationFrame(() => {
     reflowScrollFrame = 0;
     const viewer = $("viewer");
+    const sections = $("reflowReader").children;
+    if (!sections.length) return;
     const probe = viewer.scrollTop + Math.min(120, viewer.clientHeight * 0.2);
-    let page = currentPage;
-    for (const section of $("reflowReader").querySelectorAll(".reflow-page")) {
-      if (section.offsetTop <= probe) page = Number(section.dataset.page);
-      else break;
+    let lo = 0,
+      hi = sections.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (sections[mid].offsetTop <= probe) lo = mid;
+      else hi = mid - 1;
     }
+    const page = sections[lo].offsetTop <= probe ? Number(sections[lo].dataset.page) : currentPage;
     if (page !== currentPage) syncCurrentFromScroll(page);
   });
 }
@@ -6530,6 +6943,10 @@ async function renderTextLayer(page, viewport) {
   try {
     const content = await getCachedTextContent(page);
     recordPageDensity(page.pageNumber, content);
+    if (docText.id === currentBook?.id && !docText.complete && docText.pages[page.pageNumber - 1] === null) {
+      const native = content.items.map((item) => item.str).join(" ");
+      if (native.trim()) docText.pages[page.pageNumber - 1] = native;
+    }
     const textLayer = new pdfjsLib.TextLayer({
       textContentSource: content,
       container: layer,
@@ -6557,7 +6974,7 @@ async function renderLinkLayerInto(layer, page, viewport, token) {
   if (reflowMode) return;
   let annots;
   try {
-    annots = await page.getAnnotations({ intent: "display" });
+    annots = await getCachedAnnotations(page);
   } catch {
     return;
   }
@@ -6895,11 +7312,14 @@ async function destPreview(dest, source = null) {
   };
 }
 // Líneas de una página respetando las columnas (ver references.js).
-async function pageLines(doc, pageNumber) {
-  const [page, content] = await Promise.all([doc === pdfDoc ? getCachedPage(pageNumber) : doc.getPage(pageNumber), pageTextContent(doc, pageNumber)]);
+function contentToLines(page, content) {
   const [x0, y0, x1] = page.view;
   const items = content.items.map((item) => ({ str: item.str, x: item.transform[4] - x0, y: item.transform[5] - y0, w: item.width, h: item.height || Math.abs(item.transform[3]) }));
   return buildLines(items, x1 - x0).map((line) => ({ ...line, y: line.y + y0 }));
+}
+async function pageLines(doc, pageNumber) {
+  const [page, content] = await Promise.all([doc === pdfDoc ? getCachedPage(pageNumber) : doc.getPage(pageNumber), pageTextContent(doc, pageNumber)]);
+  return contentToLines(page, content);
 }
 const captionCache = new Map();
 async function findCaption(kind, number) {
@@ -7070,15 +7490,26 @@ function scheduleStructure() {
 // Se calcula una vez por documento y se guarda: los arranques siguientes no
 // vuelven a recorrer todas las páginas. La versión cambia si cambian las reglas.
 const STRUCTURE_VERSION = 1;
+function hasStoredStructure(id, numPages) {
+  const stored = getJSON(key(id, "structure"), null);
+  return stored?.v === STRUCTURE_VERSION && stored.pages === numPages && stored.ocr === ocrPageCount(id) ? stored.data : null;
+}
 function ensureStructure() {
   if (structureState.data) return Promise.resolve(structureState.data);
   if (structureState.loading) return structureState.loading;
   const doc = pdfDoc,
     id = currentBook.id;
-  const stored = getJSON(key(id, "structure"), null);
-  if (stored?.v === STRUCTURE_VERSION && stored.pages === doc.numPages && stored.ocr === ocrPageCount(id, doc.numPages)) {
-    structureState.data = stored.data;
-    return Promise.resolve(stored.data);
+  const storedData = hasStoredStructure(id, doc.numPages);
+  if (storedData) {
+    structureState.data = storedData;
+    return Promise.resolve(storedData);
+  }
+  if (docText.id === id) {
+    if (docText.checked && !docText.started) buildDocText(docText);
+    if (docText.structurePromise) {
+      structureState.loading = docText.structurePromise;
+      return structureState.loading;
+    }
   }
   structureState.loading = (async () => {
     const pages = [];
@@ -7088,7 +7519,10 @@ function ensureStructure() {
       // Como el índice de texto: espera a que no haya ninguna página dibujándose.
       await whenRenderIdle();
       if (structureState.id !== id || pdfDoc !== doc) return null;
-      let lines = await pageLines(doc, p);
+      let lines = [];
+      try {
+        ({ lines } = await backgroundPageText(doc, p, { withLines: true }));
+      } catch {}
       // Páginas escaneadas: las líneas reconocidas por OCR.
       if (!lines.length) lines = (pageOcr(p, id)?.lines || []).map((words) => ({ text: words.map((word) => word[0]).join(" "), y: 0, size: 10 }));
       pages.push({ page: p, lines });
@@ -7096,16 +7530,14 @@ function ensureStructure() {
     }
     const data = extractStructure(pages);
     if (structureState.id === id) structureState.data = data;
-    setJSON(key(id, "structure"), { v: STRUCTURE_VERSION, pages: doc.numPages, ocr: ocrPageCount(id, doc.numPages), data });
+    setJSON(key(id, "structure"), { v: STRUCTURE_VERSION, pages: doc.numPages, ocr: ocrPageCount(id), data });
     return data;
   })();
   return structureState.loading;
 }
 // Cuántas páginas tienen OCR: si cambia, el índice guardado ya no vale.
-function ocrPageCount(id, total) {
-  let count = 0;
-  for (let p = 1; p <= total; p++) if (kv.getItem(key(id, `ocr-${p}`)) !== null) count++;
-  return count;
+function ocrPageCount(id) {
+  return kv.keys(key(id, "ocr-")).length;
 }
 function structureItemHtml(item, index) {
   const page = `<span class="structure-page">p. ${item.page}</span>`;
@@ -7461,7 +7893,7 @@ async function loadSplitDocument(id, page = 1) {
     const record = await dbGet(id);
     if (!record || isTextBook(record)) return toast("La vista dividida solo admite PDFs");
     try {
-      doc = await openPdfBlob(record.blob, { askPassword: (retry) => askPdfPassword(record, retry), readAll: true });
+      doc = await openPdfBlob(record.blob, { askPassword: (retry) => askPdfPassword(record, retry), readAll: true, shouldPause: renderIsBusy });
     } catch (error) {
       if (token === split.token) toast(error instanceof PdfPasswordCancelled ? "Ese PDF está protegido: hace falta su contraseña" : "No se pudo abrir ese PDF");
       populateSplitSelect();
@@ -8865,29 +9297,93 @@ function toggleBookmark() {
 // en la que estás se despliega y se marca sola, y se puede filtrar por texto.
 let outlineTree = [];
 let activeOutlineId = "";
+let outlineGeneration = 0;
 const outlineExpanded = new Set();
 // Resuelve un destino a número de página. Algunos PDF guardan el índice de
 // página como número en lugar de una referencia al objeto página.
-async function resolveDestPage(dest) {
+async function resolveDestPage(dest, doc = pdfDoc) {
   try {
-    if (typeof dest === "string") dest = await pdfDoc.getDestination(dest);
+    if (!doc) return null;
+    if (typeof dest === "string") dest = await doc.getDestination(dest);
     if (!Array.isArray(dest) || dest[0] === null || dest[0] === undefined) return null;
-    if (typeof dest[0] === "number") return Math.max(1, Math.min(pdfDoc.numPages, dest[0] + 1));
-    return (await pdfDoc.getPageIndex(dest[0])) + 1;
+    if (typeof dest[0] === "number") return Math.max(1, Math.min(doc.numPages, dest[0] + 1));
+    return (await doc.getPageIndex(dest[0])) + 1;
   } catch {
     return null;
   }
 }
-async function buildOutlineTree(items, depth = 0, path = "") {
-  return Promise.all(
-    items.map(async (item, index) => {
-      const id = path ? `${path}.${index}` : String(index);
-      const children = item.items?.length ? await buildOutlineTree(item.items, depth + 1, id) : [];
-      let page = await resolveDestPage(item.dest);
-      if (!page && children.length) page = children.find((child) => child.page)?.page || null;
-      return { id, title: String(item.title || "Sin título").replace(/\s+/g, " ").trim(), page, depth, children };
-    }),
-  );
+function outlineSkeleton(items, depth = 0, path = "") {
+  return items.map((item, index) => {
+    const id = path ? `${path}.${index}` : String(index);
+    const children = item.items?.length ? outlineSkeleton(item.items, depth + 1, id) : [];
+    const directPage = Array.isArray(item.dest) && typeof item.dest[0] === "number"
+      ? Math.max(1, Math.min(pdfDoc?.numPages || item.dest[0] + 1, item.dest[0] + 1))
+      : null;
+    return {
+      id,
+      title: String(item.title || "Sin título").replace(/\s+/g, " ").trim(),
+      page: directPage,
+      rawDest: item.dest || null,
+      depth,
+      children,
+    };
+  });
+}
+function propagateOutlinePages(nodes = outlineTree) {
+  for (const node of nodes) {
+    if (node.children.length) {
+      propagateOutlinePages(node.children);
+      if (!node.page) node.page = node.children.find((child) => child.page)?.page || null;
+    }
+  }
+}
+async function resolveOutlinePages(doc, gen) {
+  const nodes = flattenOutline().filter((node) => !node.page && node.rawDest);
+  if (!nodes.length) return;
+  const refCache = new Map();
+  const resolveNode = async (node) => {
+    try {
+      let dest = node.rawDest;
+      if (typeof dest === "string") {
+        if (refCache.has(`s:${dest}`)) {
+          node.page = refCache.get(`s:${dest}`);
+          return;
+        }
+        dest = await doc.getDestination(dest);
+      }
+      if (!Array.isArray(dest) || dest[0] === null || dest[0] === undefined) return;
+      if (typeof dest[0] === "number") {
+        node.page = Math.max(1, Math.min(doc.numPages, dest[0] + 1));
+      } else {
+        const ref = dest[0];
+        const refKey = ref && typeof ref === "object" && ref.num !== undefined ? `r:${ref.num}:${ref.gen}` : null;
+        if (refKey && refCache.has(refKey)) {
+          node.page = refCache.get(refKey);
+        } else {
+          const page = (await doc.getPageIndex(ref)) + 1;
+          if (refKey) refCache.set(refKey, page);
+          node.page = page;
+        }
+      }
+      if (typeof node.rawDest === "string" && node.page) refCache.set(`s:${node.rawDest}`, node.page);
+    } catch {}
+  };
+  const BATCH = 20;
+  for (let i = 0; i < nodes.length; i += BATCH) {
+    if (gen !== outlineGeneration || pdfDoc !== doc) return;
+    if (nodes.length > 40) await whenRenderIdle();
+    if (gen !== outlineGeneration || pdfDoc !== doc) return;
+    await Promise.all(nodes.slice(i, i + BATCH).map(resolveNode));
+    if (gen !== outlineGeneration || pdfDoc !== doc) return;
+    if ((i + BATCH) % 80 === 0 && i + BATCH < nodes.length) {
+      propagateOutlinePages();
+      updateOutlineSelection(true);
+    }
+    if (i + BATCH < nodes.length) await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  if (gen !== outlineGeneration || pdfDoc !== doc) return;
+  propagateOutlinePages();
+  updateOutlineSelection(true);
 }
 function flattenOutline(nodes = outlineTree, out = []) {
   for (const node of nodes) {
@@ -8899,10 +9395,12 @@ function flattenOutline(nodes = outlineTree, out = []) {
 function outlineEntries() {
   const byId = new Map(flattenOutline().map((node) => [node.id, node]));
   return [...byId.values()]
-    .filter((node) => node.page)
+    .filter((node) => node.page || (currentBook?.kind === "html" && node.headingIndex !== undefined))
     .map((node) => ({
       title: node.title,
       page: node.page,
+      headingIndex: node.headingIndex,
+      anchor: node.anchor,
       depth: node.depth,
       path: outlineAncestors(node.id).map((id) => byId.get(id)?.title).filter(Boolean).join(" › "),
     }));
@@ -8935,6 +9433,8 @@ function renderOutlineTree() {
 }
 async function renderOutline() {
   const root = $("outlineList");
+  const gen = ++outlineGeneration;
+  const doc = pdfDoc;
   root.innerHTML = "";
   outlineTree = [];
   activeOutlineId = "";
@@ -8942,14 +9442,15 @@ async function renderOutline() {
   $("outlineTools").hidden = true;
   $("outlineFilterWrap").hidden = true;
   $("outlineFilter").value = "";
-  if (!pdfDoc) return;
+  if (!doc) return;
   try {
-    const outline = await pdfDoc.getOutline();
+    const outline = await doc.getOutline();
+    if (gen !== outlineGeneration || pdfDoc !== doc) return;
     if (!outline?.length) {
       root.innerHTML = '<span class="outline-empty">Este PDF no incluye índice.</span>';
       return;
     }
-    outlineTree = await buildOutlineTree(outline);
+    outlineTree = outlineSkeleton(outline);
     const all = flattenOutline();
     const hasNesting = all.some((node) => node.children.length);
     $("outlineTools").hidden = !hasNesting;
@@ -8957,8 +9458,11 @@ async function renderOutline() {
     // Índices cortos se muestran enteros; en los largos, sólo el primer nivel
     // (más la rama de la sección actual, que se despliega sola).
     if (all.length <= 24) all.forEach((node) => node.children.length && outlineExpanded.add(node.id));
+    propagateOutlinePages();
     updateOutlineSelection(true);
+    resolveOutlinePages(doc, gen);
   } catch (error) {
+    if (gen !== outlineGeneration || pdfDoc !== doc) return;
     console.error("No se pudo leer el índice", error);
     root.innerHTML = '<span class="outline-empty">No se pudo leer el índice.</span>';
   }
@@ -8984,7 +9488,7 @@ function bindOutline() {
   setIcon("outlineExpandAll", "chevronDown");
   setIcon("outlineCollapseAll", "chevronUp");
   $("outlineFilterWrap").querySelector(".outline-filter-icon").innerHTML = iconSvg("search");
-  $("outlineList").addEventListener("click", (event) => {
+  $("outlineList").addEventListener("click", async (event) => {
     const toggle = event.target.closest("[data-outline-toggle]")?.dataset.outlineToggle;
     if (toggle) {
       outlineExpanded.has(toggle) ? outlineExpanded.delete(toggle) : outlineExpanded.add(toggle);
@@ -8993,7 +9497,7 @@ function bindOutline() {
     }
     const item = event.target.closest(".outline-item");
     if (!item) return;
-    const page = Number(item.dataset.page);
+    let page = Number(item.dataset.page);
     if (currentBook?.kind === "html") {
       const node = flattenOutline().find((entry) => entry.id === item.dataset.outlineId);
       if (node) goToHtmlSection(node);
@@ -9005,6 +9509,17 @@ function bindOutline() {
       if (!node?.anchor || !(scrollEpubTo(node.anchor) || scrollEpubTo(node.anchor.replace(/^(epub-\d+)-.*/, "$1")))) toast("No se pudo abrir esta sección");
       else if (isDrawerLayout()) document.body.classList.remove("sidebar-open");
       return;
+    }
+    if (!page && pdfDoc) {
+      const node = flattenOutline().find((entry) => entry.id === item.dataset.outlineId);
+      if (node?.rawDest) {
+        const resolved = await resolveDestPage(node.rawDest);
+        if (resolved) {
+          node.page = resolved;
+          page = resolved;
+          renderOutlineTree();
+        }
+      }
     }
     if (page) {
       jumpToPage(page);
@@ -9048,17 +9563,17 @@ function resetThumbnails() {
   $("thumbProgress").textContent = "";
 }
 function updateThumbSelection() {
-  if (!currentBook) return;
-  const cards = [...document.querySelectorAll(".thumb")];
-  cards.forEach((card) =>
-    card.classList.toggle("active", Number(card.dataset.page) === currentPage),
-  );
+  if (!currentBook || !pdfDoc) return;
+  const list = $("thumbList");
+  const prev = list?.querySelector(".thumb.active");
+  const next = list?.children[currentPage - 1];
+  if (prev && prev !== next) prev.classList.remove("active");
+  if (next) next.classList.add("active");
   $("thumbProgress").textContent =
     `Página ${currentPage} de ${pdfDoc.numPages}`;
-  const active = document.querySelector(".thumb.active");
-  if (active && !$("thumbnailRail").hidden) {
+  if (next && !$("thumbnailRail").hidden) {
     const nearby = lastThumbPage > 0 && Math.abs(currentPage - lastThumbPage) <= 4;
-    active.scrollIntoView({
+    next.scrollIntoView({
       block: "nearest",
       inline: "center",
       behavior: nearby ? "smooth" : "auto",
@@ -9111,15 +9626,20 @@ async function renderThumbnail(card) {
 function buildThumbnails() {
   if (!pdfDoc || $("thumbList").childElementCount) return;
   const list = $("thumbList");
+  const templateCard = document.createElement("button");
+  templateCard.className = "thumb";
+  templateCard.innerHTML = '<span class="thumb-number"><small>Página</small></span>';
+  const fragment = document.createDocumentFragment();
   for (let page = 1; page <= pdfDoc.numPages; page++) {
-    const card = document.createElement("button");
-    card.className = "thumb";
-    card.dataset.page = page;
+    const card = templateCard.cloneNode(true);
+    card.dataset.page = String(page);
+    const label = `Página ${page}`;
     card.setAttribute("aria-label", `Ir a la página ${page}`);
-    card.title = `Página ${page}`;
-    card.innerHTML = `<span class="thumb-number"><small>Página</small>${page}</span>`;
-    list.appendChild(card);
+    card.title = label;
+    card.firstElementChild.append(String(page));
+    fragment.append(card);
   }
+  list.append(fragment);
   thumbObserver = new IntersectionObserver(
     (entries) =>
       entries.forEach((entry) => {
@@ -9130,60 +9650,61 @@ function buildThumbnails() {
       }),
     { root: list, rootMargin: "240px" },
   );
-  document
-    .querySelectorAll(".thumb")
-    .forEach((card) => thumbObserver.observe(card));
+  for (const card of list.children) thumbObserver.observe(card);
   updateThumbNoteBadges();
-  list.addEventListener("pointerdown", (event) => {
-    thumbScrubStart = { x: event.clientX, page: currentPage };
-    thumbWasDragged = false;
-    list.setPointerCapture(event.pointerId);
-  });
-  list.addEventListener("pointermove", (event) => {
-    if (!thumbScrubStart) return;
-    const delta = event.clientX - thumbScrubStart.x;
-    if (Math.abs(delta) < 10) return;
-    thumbWasDragged = true;
-    const target = Math.max(
-      1,
-      Math.min(pdfDoc.numPages, thumbScrubStart.page + Math.round(-delta / 72)),
-    );
-    scheduleScrubPage(target);
-  });
-  list.addEventListener("pointerup", (event) => {
-    const card = document.elementFromPoint(event.clientX, event.clientY)?.closest(".thumb");
-    const wasDragged = thumbWasDragged;
-    thumbScrubStart = null;
-    if (list.hasPointerCapture(event.pointerId)) list.releasePointerCapture(event.pointerId);
-    if (!wasDragged && card) {
-      thumbWasDragged = true;
-      jumpToPage(Number(card.dataset.page));
-    }
-  });
-  list.addEventListener(
-    "click",
-    (event) => {
-      if (!thumbWasDragged) return;
-      event.preventDefault();
-      event.stopPropagation();
+  if (!list.dataset.bound) {
+    list.dataset.bound = "1";
+    list.addEventListener("pointerdown", (event) => {
+      thumbScrubStart = { x: event.clientX, page: currentPage };
       thumbWasDragged = false;
-    },
-    true,
-  );
-  list.addEventListener("click", (event) => {
-    const card = event.target.closest(".thumb");
-    if (card) jumpToPage(Number(card.dataset.page));
-  });
-  // En ratón, la rueda vertical recorre horizontalmente la isla de páginas.
-  // No cambia de página: sólo mueve el navegador visual, como en una galería.
-  list.addEventListener("wheel", (event) => {
-    const delta = Math.abs(event.deltaX) > Math.abs(event.deltaY)
-      ? event.deltaX
-      : event.deltaY;
-    if (!delta) return;
-    event.preventDefault();
-    list.scrollBy({ left: delta, behavior: "auto" });
-  }, { passive: false });
+      list.setPointerCapture(event.pointerId);
+    });
+    list.addEventListener("pointermove", (event) => {
+      if (!thumbScrubStart) return;
+      const delta = event.clientX - thumbScrubStart.x;
+      if (Math.abs(delta) < 10) return;
+      thumbWasDragged = true;
+      const target = Math.max(
+        1,
+        Math.min(pdfDoc.numPages, thumbScrubStart.page + Math.round(-delta / 72)),
+      );
+      scheduleScrubPage(target);
+    });
+    list.addEventListener("pointerup", (event) => {
+      const card = document.elementFromPoint(event.clientX, event.clientY)?.closest(".thumb");
+      const wasDragged = thumbWasDragged;
+      thumbScrubStart = null;
+      if (list.hasPointerCapture(event.pointerId)) list.releasePointerCapture(event.pointerId);
+      if (!wasDragged && card) {
+        thumbWasDragged = true;
+        jumpToPage(Number(card.dataset.page));
+      }
+    });
+    list.addEventListener(
+      "click",
+      (event) => {
+        if (!thumbWasDragged) return;
+        event.preventDefault();
+        event.stopPropagation();
+        thumbWasDragged = false;
+      },
+      true,
+    );
+    list.addEventListener("click", (event) => {
+      const card = event.target.closest(".thumb");
+      if (card) jumpToPage(Number(card.dataset.page));
+    });
+    // En ratón, la rueda vertical recorre horizontalmente la isla de páginas.
+    // No cambia de página: sólo mueve el navegador visual, como en una galería.
+    list.addEventListener("wheel", (event) => {
+      const delta = Math.abs(event.deltaX) > Math.abs(event.deltaY)
+        ? event.deltaX
+        : event.deltaY;
+      if (!delta) return;
+      event.preventDefault();
+      list.scrollBy({ left: delta, behavior: "auto" });
+    }, { passive: false });
+  }
   updateThumbSelection();
 }
 function toggleThumbnails() {
@@ -9692,6 +10213,11 @@ async function printablePdfBytes() {
   }
 }
 async function printDocument() {
+  if (currentBook?.kind === "html") {
+    if (htmlState.view === "original") htmlState.frame?.contentWindow?.postMessage({ paperHtml: "print" }, "*");
+    else window.print();
+    return;
+  }
   if (!pdfDoc || !currentBook || isTextBook(currentBook)) return toast("Abre un PDF primero");
   showLoader(true, "Preparando la impresión…", "Con tus anotaciones");
   try {
@@ -12210,6 +12736,7 @@ function renderAssistantMessage(index) {
 }
 // -- Contexto y prompts -------------------------------------------------------
 async function assistantPageText(pageNumber) {
+  if (currentBook?.kind === "html") ensureHtmlReadable();
   if (isTextBook(currentBook)) return String(markdownContent || "");
   if (!pdfDoc) return "";
   return getPagePlainText(pageNumber);
@@ -12876,6 +13403,7 @@ async function ensureDocumentContextIndex(signal) {
   if (documentIndexLoading && documentContextIndexId === currentBook.id) return documentIndexLoading;
   documentContextIndexId = currentBook.id;
   documentIndexLoading = (async () => {
+    if (currentBook.kind === "html") ensureHtmlReadable();
     if (isTextBook(currentBook)) return chunkAiText(markdownContent, 1);
     if (!pdfDoc) return [];
     const chunks = [];
@@ -13382,7 +13910,7 @@ function renderSearchResults() {
   }
   section.hidden = false;
   const entry = (match, index) =>
-    `<button class="bookmark ${index === searchIndex ? "active" : ""}" data-search-index="${index}"><strong>Página ${match.page}</strong><small>${escapeHtml(match.snippet)}</small></button>`;
+    `<button class="bookmark ${index === searchIndex ? "active" : ""}" data-search-index="${index}"><strong>${match.kind === "html" ? `Coincidencia ${index + 1}` : `Página ${match.page}`}</strong><small>${escapeHtml(match.snippet)}</small></button>`;
   if (searchScope === "library") {
     const groups = new Map();
     searchMatches.forEach((match, index) => {
@@ -13437,11 +13965,93 @@ function collectPageMatches(text, regex, page, extra = {}) {
 function currentSearchSignature(raw) {
   return `${searchScope}|${raw}|${JSON.stringify(searchOptions)}`;
 }
+function clearReflowSearchMarks(root) {
+  if (!root) return;
+  const marks = root.querySelectorAll("mark.search-hit");
+  if (!marks.length) return;
+  const parents = new Set();
+  for (const mark of marks) {
+    const parent = mark.parentNode;
+    if (!parent) continue;
+    parents.add(parent);
+    parent.replaceChild(document.createTextNode(mark.textContent || ""), mark);
+  }
+  parents.forEach((parent) => parent.normalize());
+}
+function highlightReflowMatches(root, regex) {
+  clearReflowSearchMarks(root);
+  if (!root || !regex) return [];
+  const re = new RegExp(regex.source, regex.flags.includes("g") ? regex.flags : `${regex.flags}g`);
+  const SKIP = new Set(["SCRIPT", "STYLE", "NOSCRIPT"]);
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      if (!node.data) return NodeFilter.FILTER_REJECT;
+      for (let p = node.parentElement; p && p !== root; p = p.parentElement) {
+        if (SKIP.has(p.tagName)) return NodeFilter.FILTER_REJECT;
+      }
+      return NodeFilter.FILTER_ACCEPT;
+    },
+  });
+  const plans = [];
+  const LIMIT = 2000;
+  let total = 0;
+  for (let node = walker.nextNode(); node && total < LIMIT; node = walker.nextNode()) {
+    const text = node.data;
+    re.lastIndex = 0;
+    const ranges = [];
+    let match;
+    while ((match = re.exec(text)) && total < LIMIT) {
+      if (match.index === re.lastIndex) re.lastIndex++;
+      if (!match[0]) continue;
+      const at = match.index;
+      const parentText = node.parentElement?.textContent || text;
+      const offset = parentText.indexOf(text);
+      const base = offset >= 0 ? parentText : text;
+      const pos = offset >= 0 ? offset + at : at;
+      const snippet = base.slice(Math.max(0, pos - 42), pos + match[0].length + 72).replace(/\s+/g, " ").trim();
+      ranges.push([at, at + match[0].length, total, snippet]);
+      total++;
+    }
+    if (ranges.length) plans.push([node, ranges]);
+  }
+  const matches = [];
+  for (const [node, ranges] of plans) {
+    const text = node.data;
+    const fragment = document.createDocumentFragment();
+    let cursor = 0;
+    for (const [start, end, hitIndex, snippet] of ranges) {
+      if (start > cursor) fragment.append(document.createTextNode(text.slice(cursor, start)));
+      const mark = document.createElement("mark");
+      mark.className = "search-hit";
+      mark.dataset.hitIndex = String(hitIndex);
+      mark.textContent = text.slice(start, end);
+      fragment.append(mark);
+      matches.push({ kind: "html", page: 1, hitIndex, snippet });
+      cursor = end;
+    }
+    if (cursor < text.length) fragment.append(document.createTextNode(text.slice(cursor)));
+    node.parentNode?.replaceChild(fragment, node);
+  }
+  return matches;
+}
 async function search(query) {
   const raw = (query ?? $("searchInput").value ?? "").trim();
-  if (!raw) return;
+  if (!raw) {
+    if (currentBook?.kind === "html") {
+      clearReflowSearchMarks($("reflowReader"));
+      htmlState.frame?.contentWindow?.postMessage({ paperHtml: "findClear" }, "*");
+      searchSignature = "";
+      searchRawQuery = "";
+      searchQuery = "";
+      searchRegex = null;
+      searchMatches = [];
+      searchIndex = -1;
+      renderSearchResults();
+    }
+    return;
+  }
   if (searchScope === "library") return searchLibrary(raw);
-  if (!pdfDoc) return;
+  if (!pdfDoc && currentBook?.kind !== "html") return;
   const regex = buildSearchRegex(raw);
   if (!regex) {
     toast("Expresión regular no válida");
@@ -13460,6 +14070,31 @@ async function search(query) {
   searchRegex = regex;
   searchMatches = [];
   searchIndex = -1;
+  if (!pdfDoc && currentBook?.kind === "html") {
+    if (htmlState.view === "original") {
+      clearReflowSearchMarks($("reflowReader"));
+      const findToken = ++htmlState.findToken;
+      const msg = { paperHtml: "find", token: findToken, source: regex.source, flags: regex.flags, active: htmlState.pendingSearchJump ?? 0 };
+      if (htmlState.frameReady && htmlState.frame?.contentWindow) {
+        htmlState.frame.contentWindow.postMessage(msg, "*");
+      } else {
+        htmlState.pendingFind = msg;
+      }
+      return;
+    }
+    htmlState.pendingSearchJump = null;
+    ensureHtmlReadable();
+    searchMatches = highlightReflowMatches($("reflowReader"), regex);
+    if (!searchMatches.length) {
+      renderSearchResults();
+      toast("Sin coincidencias");
+      return;
+    }
+    searchIndex = 0;
+    await openSearchMatch(0);
+    toast(`${searchMatches.length} coincidencia${searchMatches.length > 1 ? "s" : ""}`);
+    return;
+  }
   const indexed = currentDocPages();
   if (!indexed) showLoader(true, "Buscando…", `“${raw}”`);
   try {
@@ -13572,6 +14207,21 @@ async function openSearchMatch(index) {
     if (currentBook?.id !== match.docId) return;
     searchRegex = buildSearchRegex(searchRawQuery);
     searchQuery = searchRawQuery.toLowerCase();
+  }
+  if (match.kind === "html" && currentBook?.kind === "html" && !match.docId) {
+    if (htmlState.view === "original") {
+      htmlState.frame?.contentWindow?.postMessage({ paperHtml: "findGo", index: match.hitIndex }, "*");
+    } else {
+      const reader = $("reflowReader");
+      reader.querySelector("mark.search-hit.active")?.classList.remove("active");
+      const target = reader.querySelector(`mark.search-hit[data-hit-index="${match.hitIndex}"]`);
+      if (target) {
+        target.classList.add("active");
+        target.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+    }
+    renderSearchResults();
+    return;
   }
   await jumpToPage(match.page);
   renderSearchResults();
@@ -13879,13 +14529,13 @@ function mainMenuSections() {
     { title: "Documento", items: [
       { id: "library", icon: "library", label: "Biblioteca", run: () => $("homeBtn").click() },
       { id: "search", icon: "search", label: "Buscar", keys: [mod, "F"], when: hasDoc, run: () => openPalette("", "search") },
-      { id: "print", icon: "printer", label: "Imprimir", when: hasPdf, run: printDocument },
+      { id: "print", icon: "printer", label: "Imprimir", when: hasPdf || currentBook?.kind === "html", run: printDocument },
       { id: "pdf", icon: "download", label: isXfaDocument() || isFormDocument() ? "Guardar formulario" : "Guardar PDF anotado", when: hasPdf, run: exportAnnotatedPdf },
       { id: "extract", icon: "scissors", label: "Extraer páginas", when: hasPdf, run: extractPages },
       { id: "refs", icon: "quote", label: "Referencias y cita", when: hasPdf, run: openReferences },
     ] },
     { title: "Vista", items: [
-      { id: "reflow", icon: "type", label: reflowMode ? "Ver el PDF original" : "Modo lectura", when: hasPdf, active: reflowMode, run: () => setReadingMode(reflowMode ? "pdf" : "reflow") },
+      { id: "reflow", icon: "type", label: reflowMode ? (hasPdf ? "Ver el PDF original" : "Ver original") : "Modo lectura", when: hasPdf || currentBook?.kind === "html", active: reflowMode, run: () => setReadingMode(reflowMode ? "pdf" : "reflow") },
       { id: "themes", icon: "textSize", label: "Temas y ajustes", when: hasDoc, run: openThemeSheet },
       { id: "split", icon: "split", label: splitOpen() ? "Cerrar la vista dividida" : "Dos PDFs a la vez", keys: ["D"], when: hasPdf && window.innerWidth >= SPLIT_MIN_VIEWPORT, active: splitOpen(), run: toggleSplitView },
       { id: "rotate", icon: "rotate", label: "Girar páginas", keys: ["R"], when: pdfView, run: () => $("rotateBtn").click() },
@@ -14953,7 +15603,7 @@ window.addEventListener("keydown", (e) => {
     togglePalette("", "actions");
     return;
   }
-  if (commandKey && !e.altKey && e.key.toLowerCase() === "f" && pdfDoc) {
+  if (commandKey && !e.altKey && e.key.toLowerCase() === "f" && (pdfDoc || currentBook?.kind === "html")) {
     e.preventDefault();
     if ($("palette").hidden) openPalette(window.getSelection()?.toString().trim().slice(0, 80) || "", "search");
     else setPaletteMode("search");
@@ -15382,9 +16032,9 @@ readingStatsRefreshTimer = setInterval(() => flushReadingSession(false), 15_000)
   await migrateLegacyDocumentIds();
   bindLaunchQueue();
   await renderLibrary();
-  const books = (await dbAll()).sort((a, b) => b.openedAt - a.openedAt);
+  const books = (await dbAll()).sort((a, b) => bookOpenedAt(b) - bookOpenedAt(a));
   if (books.length) requestPersistentStorage();
-  if (books[0]) openStored(books[0].id);
+  if (books[0]) openStored(books[0].id, { record: books[0] });
   startBackgroundSync();
   consumeSharedFiles();
   if ("serviceWorker" in navigator) {

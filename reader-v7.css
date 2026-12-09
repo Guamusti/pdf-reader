@@ -400,6 +400,7 @@ html.ui4 .layer-row input:not(:checked) + span { color: var(--faint); }
 html.ui4 .layer-group { padding: 8px 8px 2px calc(8px + var(--depth, 0) * 14px); color: var(--muted); font-size: 11.5px; font-weight: 650; }
 /* Imagen guardada de la última página mientras llega la de verdad. */
 html.ui4 .canvas-wrap.is-snapshot > canvas { filter: saturate(.96); }
+.cont-page { contain: layout style; }
 .choose-dialog p { white-space: pre-line; overflow-wrap: anywhere; max-height: 52dvh; overflow: auto; }
 /* Documentos HTML. «Original»: la página en un marco aislado que ocupa el
    visor (deja libre abajo el sitio de la barra flotante). «Lectura»: estilos
@@ -410,3 +411,4 @@ body.html-original .viewer { overflow: hidden; }
 .lib-cover.is-html { background: linear-gradient(150deg, #23707a, #0f3239); }
 .reflow-reader .html-script-note { margin: 0 0 1.4em; padding: .8em 1em; border-radius: 8px; font-size: .9em; background: color-mix(in srgb, currentColor 7%, transparent); }
 .reflow-reader.is-html pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.reflow-reader mark.search-hit.active { background: #ff9632; color: #111; outline: 2px solid #ff9632; }

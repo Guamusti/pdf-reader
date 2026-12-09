@@ -76,12 +76,13 @@ const RANGE_MIN_SIZE = 3 * 1024 * 1024;
 const PREFETCH_BLOCK = 16 * RANGE_CHUNK;
 const IS_IOS = typeof navigator !== "undefined" && (/iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1));
 const PREFETCH_MAX = (IS_IOS ? 128 : 512) * 1024 * 1024;
-function blobRangeTransport(engine, blob, initialData) {
+function blobRangeTransport(engine, blob, initialData, shouldPause = null) {
   // pdf.js transfiere el búfer del primer trozo a su hilo (queda vacío aquí):
   // la lectura de fondo continúa desde esta longitud, medida antes.
   const initialLength = initialData.length;
   const transport = new engine.PDFDataRangeTransport(blob.size, initialData);
   let aborted = false;
+  const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   transport.requestDataRange = (begin, end) => {
     blob
       .slice(begin, end)
@@ -94,9 +95,12 @@ function blobRangeTransport(engine, blob, initialData) {
   };
   transport.readRest = async () => {
     for (let begin = initialLength; begin < blob.size && !aborted; begin += PREFETCH_BLOCK) {
+      while (!aborted && shouldPause?.()) await pause(120);
+      if (aborted) return;
       const buffer = await blob.slice(begin, Math.min(blob.size, begin + PREFETCH_BLOCK)).arrayBuffer();
       if (aborted) return;
       transport.onDataProgressiveRead(new Uint8Array(buffer));
+      if (begin + PREFETCH_BLOCK < blob.size) await pause(16);
     }
     if (!aborted) transport.onDataProgressiveDone();
   };
@@ -112,13 +116,13 @@ function whenIdle(callback) {
 // falla, sin preguntar nada.
 // `readAll`: para el documento que se va a leer; las portadas y búsquedas
 // sueltas solo leen lo que necesitan.
-export async function openPdfBlob(blob, { askPassword = null, readAll = false } = {}) {
+export async function openPdfBlob(blob, { askPassword = null, readAll = false, shouldPause = null } = {}) {
   const ranged = blob.size >= RANGE_MIN_SIZE;
   // Leer el archivo (o su primer trozo) y cargar el motor en paralelo.
   const [engine, buffer] = await Promise.all([loadPdfEngine(), (ranged ? blob.slice(0, RANGE_CHUNK) : blob).arrayBuffer()]);
   const data = new Uint8Array(buffer);
   const print = `${blob.size}:${fingerprint(data).split(":")[1]}`;
-  const transport = ranged ? blobRangeTransport(engine, blob, data) : null;
+  const transport = ranged ? blobRangeTransport(engine, blob, data, shouldPause) : null;
   readAll &&= blob.size <= PREFETCH_MAX;
   const source = ranged
     ? { range: transport, length: blob.size, rangeChunkSize: RANGE_CHUNK, disableAutoFetch: true, disableStream: !readAll }
