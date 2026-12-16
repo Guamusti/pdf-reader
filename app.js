@@ -885,6 +885,21 @@ async function unlinkComputerFolder(rootId) {
   else renderLibrary();
   toast(`«${root.name}» ya no está vinculada`);
 }
+// Botones de la fila de la ruta: dentro de una carpeta vinculada, «Actualizar»
+// y «Desvincular»; en el resto, «Nueva carpeta».
+function linkedPathActions(folder, folders = libraryFolders()) {
+  const linked = folder ? folders.find((item) => item.id === folder)?.linked : null;
+  const root = linked ? linkedRoots.get(linked) : null;
+  if (!root) return `<button type="button" class="lib-new-folder" data-folder-new>${iconSvg("plus")}<span>Nueva carpeta</span></button>`;
+  return `<span class="lib-path-actions"><button type="button" class="lib-new-folder" data-link-refresh="${escapeHtml(root.id)}" title="Buscar documentos nuevos, cambiados o borrados en «${escapeHtml(root.name)}»">${iconSvg("rotate")}<span>Actualizar</span></button><button type="button" class="lib-new-folder lib-unlink" data-link-unlink="${escapeHtml(root.id)}" title="Quitar «${escapeHtml(root.name)}» de la biblioteca (no borra nada del ordenador)">${iconSvg("close")}<span>Desvincular</span></button></span>`;
+}
+// Elegir qué carpeta desvincular (si hay varias).
+async function chooseUnlink() {
+  const roots = [...linkedRoots.values()];
+  if (!roots.length) return toast("No hay carpetas del ordenador vinculadas");
+  const id = roots.length === 1 ? roots[0].id : await chooseOption({ title: "Desvincular carpeta", text: "Sale de la biblioteca; los archivos del ordenador no se tocan.", options: roots.map((root) => ({ id: root.id, label: root.name, hint: root.scannedAt ? `Actualizada ${relativeTime(root.scannedAt)}` : "" })) });
+  if (id) unlinkComputerFolder(id);
+}
 // Raíces vinculadas que necesitan que se vuelva a dar permiso (aviso en la biblioteca).
 function linkedRootsNeedingPermission() {
   return [...linkedRoots.values()].filter((root) => linkedPermission.get(root.id) && linkedPermission.get(root.id) !== "granted");
@@ -1829,7 +1844,7 @@ function openFolderMenu(anchor, id) {
             } },
             { label: "Desvincular de la biblioteca", icon: "close", danger: true, run: () => unlinkComputerFolder(folder.linked) },
           ]
-        : []),
+        : [{ label: `Desvincular «${root?.name || "carpeta"}»`, icon: "close", danger: true, run: () => unlinkComputerFolder(folder.linked) }]),
     ]);
   }
   openLibraryMenu(anchor, [
@@ -1859,10 +1874,10 @@ function folderTileHtml(folder, books, coverUrl) {
     .slice(0, 3)
     .map((url) => `<img src="${url}" alt="" loading="lazy">`)
     .join("");
-  const meta = [`${inside.length} documento${inside.length === 1 ? "" : "s"}`, subfolders ? `${subfolders} carpeta${subfolders === 1 ? "" : "s"}` : ""].filter(Boolean).join(" · ");
+  const meta = [inside.length ? `${inside.length} documento${inside.length === 1 ? "" : "s"}` : "", subfolders ? `${subfolders} carpeta${subfolders === 1 ? "" : "s"}` : ""].filter(Boolean).join(" · ");
   const linkedRoot = folder.linked ? linkedRoots.get(folder.linked) : null;
   const isLinkedRoot = linkedRoot && linkedRoot.folderId === folder.id;
-  return `<article class="lib-folder${folder.linked ? " is-linked" : ""}" data-folder-drop="${escapeHtml(folder.id)}"><button class="lib-folder-open" data-folder-open="${escapeHtml(folder.id)}" title="${escapeHtml(folder.name)}"><span class="lib-folder-art"><span class="lib-folder-tab"></span><span class="lib-folder-body">${thumbs ? `<span class="lib-folder-thumbs">${thumbs}</span>` : iconSvg("folder")}</span></span><span class="lib-info"><strong class="lib-name">${escapeHtml(folder.name)}</strong><span class="lib-meta">${meta}</span>${isLinkedRoot ? `<span class="lib-detail lib-linked-tag">${iconSvg("link")}En tu ordenador</span>` : direct && direct !== inside.length ? `<span class="lib-detail">${direct} aquí</span>` : ""}</span></button><button class="lib-more" data-folder-menu="${escapeHtml(folder.id)}" aria-label="Opciones de la carpeta ${escapeHtml(folder.name)}" title="Opciones de la carpeta">${iconSvg("more")}</button></article>`;
+  return `<article class="lib-folder${folder.linked ? " is-linked" : ""}" data-folder-drop="${escapeHtml(folder.id)}"><button class="lib-folder-open" data-folder-open="${escapeHtml(folder.id)}" title="${escapeHtml(folder.name)}"><span class="lib-folder-art"><span class="lib-folder-tab"></span><span class="lib-folder-body${thumbs ? " has-thumbs" : ""}">${thumbs ? `<span class="lib-folder-thumbs">${thumbs}</span>` : ""}<span class="lib-folder-icon">${iconSvg(folder.linked ? "link" : "folder")}</span></span></span><span class="lib-info"><strong class="lib-name">${escapeHtml(folder.name)}</strong><span class="lib-meta">${meta || "Vacía"}</span>${isLinkedRoot ? `<span class="lib-detail lib-linked-tag">${iconSvg("link")}En tu ordenador</span>` : direct && direct !== inside.length ? `<span class="lib-detail">${direct} aquí</span>` : ""}</span></button><button class="lib-more" data-folder-menu="${escapeHtml(folder.id)}" aria-label="Opciones de la carpeta ${escapeHtml(folder.name)}" title="Opciones de la carpeta">${iconSvg("more")}</button></article>`;
 }
 let libraryRenderToken = 0;
 let librarySearchTimer = 0;
@@ -1945,7 +1960,7 @@ async function renderLibrary() {
   const path = folderPath(folder, folders);
   const crumb = (id, label, current) => `<button type="button" class="lib-crumb${current ? " is-current" : ""}" data-folder-open="${escapeHtml(id)}" data-folder-drop="${escapeHtml(id)}"${current ? ' aria-current="page"' : ""}>${id ? iconSvg("folder") : iconSvg("library")}<span>${escapeHtml(label)}</span></button>`;
   setHtml($("libraryPath"), books.length || folders.length
-    ? `<nav class="lib-crumbs" aria-label="Carpetas">${[crumb("", "Biblioteca", !folder), ...path.map((item, index) => crumb(item.id, item.name, index === path.length - 1))].join('<span class="lib-crumb-sep" aria-hidden="true">›</span>')}</nav><button type="button" class="lib-new-folder" data-folder-new>${iconSvg("plus")}<span>Nueva carpeta</span></button>`
+    ? `<nav class="lib-crumbs" aria-label="Carpetas">${[crumb("", "Biblioteca", !folder), ...path.map((item, index) => crumb(item.id, item.name, index === path.length - 1))].join('<span class="lib-crumb-sep" aria-hidden="true">›</span>')}</nav>${linkedPathActions(folder, folders)}`
     : "");
   $("libraryPath").hidden = !(books.length || folders.length);
   setHtml($("libraryFilters"), books.length
@@ -2036,6 +2051,10 @@ function bindLibrary() {
     if (!event.target.closest("#libraryMenu")) closeLibraryMenu();
     const move = event.target.closest("[data-move-book]");
     if (move) return openMoveBookMenu(move, decodeURIComponent(move.dataset.moveBook));
+    const linkRefresh = event.target.closest("[data-link-refresh]");
+    if (linkRefresh) return refreshLinkedRoot(linkRefresh.dataset.linkRefresh);
+    const linkUnlink = event.target.closest("[data-link-unlink]");
+    if (linkUnlink) return unlinkComputerFolder(linkUnlink.dataset.linkUnlink);
     const folderMenu = event.target.closest("[data-folder-menu]");
     if (folderMenu) return openFolderMenu(folderMenu, folderMenu.dataset.folderMenu);
     const folderOpen = event.target.closest("[data-folder-open]");
@@ -4919,6 +4938,7 @@ function paletteActions() {
   const actions = [
     { icon: "▤", title: "Abrir biblioteca", keys: "biblioteca documentos inicio home", run: () => $("homeBtn").click() },
     { icon: "⛓", title: "Vincular una carpeta del ordenador (con sus subcarpetas)", keys: "carpeta ordenador disco vincular enlazar sincronizar universidad directorio", when: linkedFoldersSupported(), run: linkComputerFolder },
+    { icon: "⛓", title: "Desvincular una carpeta del ordenador", keys: "quitar carpeta ordenador desvincular desenlazar", when: linkedRoots.size > 0, run: chooseUnlink },
     { icon: "＋", title: "Añadir PDF, EPUB, HTML o Markdown", keys: "importar subir abrir archivo nuevo libro epub html web pagina", run: () => $("fileInput").click() },
     { icon: "⤒", title: "Ir a la primera página", shortcut: ["Inicio"], when: hasPdf, run: () => jumpToPage(1) },
     { icon: "⤓", title: "Ir a la última página", shortcut: ["Fin"], when: hasPdf, run: () => jumpToPage(pdfDoc.numPages) },
@@ -14848,6 +14868,7 @@ function mainMenuSections() {
     { title: "Documento", items: [
       { id: "library", icon: "library", label: "Biblioteca", run: () => $("homeBtn").click() },
       { id: "link-folder", icon: "link", label: "Vincular carpeta", when: linkedFoldersSupported(), run: linkComputerFolder },
+      { id: "unlink-folder", icon: "close", label: "Desvincular carpeta", when: linkedRoots.size > 0, run: chooseUnlink },
       { id: "search", icon: "search", label: "Buscar", keys: [mod, "F"], when: hasDoc, run: () => openPalette("", "search") },
       { id: "print", icon: "printer", label: "Imprimir", when: hasPdf || currentBook?.kind === "html", run: printDocument },
       { id: "pdf", icon: "download", label: isXfaDocument() || isFormDocument() ? "Guardar formulario" : "Guardar PDF anotado", when: hasPdf, run: exportAnnotatedPdf },

@@ -429,3 +429,73 @@ html.ui4 .lib-folder.is-linked .lib-folder-body { background: color-mix(in srgb,
 html.ui4 .lib-folder.is-linked .lib-folder-tab { background: color-mix(in srgb, var(--accent) 10%, var(--soft-2)) !important; border-color: var(--accent-line) !important; }
 html.ui4 .lib-linked-tag { display: inline-flex; align-items: center; gap: 4px; color: var(--accent) !important; font-weight: 600; }
 html.ui4 .lib-linked-tag .ui-icon { width: 12px; height: 12px; }
+
+/* ---- 22. Carpetas y vista de lista de la biblioteca (segunda versión) -- */
+/* Carpeta en cuadrícula: del mismo tamaño que una portada, con color propio,
+   pestaña integrada y hasta tres portadas asomando por detrás del frente. */
+html.ui4 .lib-folder { --folder: color-mix(in srgb, var(--accent) 16%, var(--surface-solid)); --folder-front: color-mix(in srgb, var(--accent) 24%, var(--surface-solid)); --folder-line: color-mix(in srgb, var(--accent) 30%, var(--line)); }
+html.ui4 .lib-folder.is-linked { --folder: color-mix(in srgb, #2f9e7a 18%, var(--surface-solid)); --folder-front: color-mix(in srgb, #2f9e7a 28%, var(--surface-solid)); --folder-line: color-mix(in srgb, #2f9e7a 38%, var(--line)); }
+html.ui4 .lib-grid:not([data-view="list"]) .lib-folder-art { aspect-ratio: 3 / 4; }
+html.ui4 .lib-grid:not([data-view="list"]) .lib-folder-tab { top: 4% !important; left: 0 !important; width: 40% !important; height: 10% !important; border: 1px solid var(--folder-line) !important; border-bottom: 0 !important; border-radius: var(--r-sm) var(--r-md) 0 0 !important; background: var(--folder) !important; }
+html.ui4 .lib-grid:not([data-view="list"]) .lib-folder-body { inset: 12% 0 0 !important; overflow: hidden; border: 1px solid var(--folder-line) !important; border-radius: 2px var(--r-md) var(--r-md) var(--r-md) !important; background: var(--folder) !important; box-shadow: var(--shadow-1) !important; transition: transform .2s var(--ease), box-shadow .2s var(--ease); }
+html.ui4 .lib-grid:not([data-view="list"]) .lib-folder-body::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 40%; z-index: 2; border-top: 1px solid var(--folder-line); border-radius: var(--r-md) var(--r-md) 0 0; background: var(--folder-front); box-shadow: 0 -6px 14px -8px rgba(0, 0, 0, .25); }
+html.ui4 .lib-grid:not([data-view="list"]) .lib-folder-thumbs { left: 10% !important; right: 10% !important; top: 12% !important; bottom: auto !important; height: 66% !important; z-index: 1; }
+html.ui4 .lib-grid:not([data-view="list"]) .lib-folder-thumbs img { width: 54% !important; border-radius: 3px !important; box-shadow: 0 6px 16px rgba(0, 0, 0, .22) !important; }
+html.ui4 .lib-grid:not([data-view="list"]) .lib-folder-thumbs img:nth-child(1) { left: 2% !important; top: 8% !important; bottom: auto !important; transform: rotate(-7deg) !important; }
+html.ui4 .lib-grid:not([data-view="list"]) .lib-folder-thumbs img:nth-child(2) { left: 23% !important; top: 0 !important; bottom: auto !important; transform: none !important; }
+html.ui4 .lib-grid:not([data-view="list"]) .lib-folder-thumbs img:nth-child(3) { right: 2% !important; left: auto !important; top: 8% !important; bottom: auto !important; transform: rotate(7deg) !important; }
+html.ui4 .lib-grid:not([data-view="list"]) .lib-folder-thumbs img:only-child { left: 23% !important; top: 4% !important; transform: rotate(-3deg) !important; }
+html.ui4 .lib-folder-icon { position: absolute; z-index: 3; display: grid; place-items: center; color: color-mix(in srgb, var(--accent) 70%, var(--text)); }
+html.ui4 .lib-folder.is-linked .lib-folder-icon { color: color-mix(in srgb, #2f9e7a 75%, var(--text)); }
+html.ui4 .lib-grid:not([data-view="list"]) .lib-folder-icon { left: 12px; bottom: 12px; }
+html.ui4 .lib-grid:not([data-view="list"]) .lib-folder-body:not(.has-thumbs) .lib-folder-icon { left: 50%; bottom: auto; top: 50%; transform: translate(-50%, -50%); }
+html.ui4 .lib-grid:not([data-view="list"]) .lib-folder-body:not(.has-thumbs) .lib-folder-icon .ui-icon { width: 40px !important; height: 40px !important; stroke-width: 1.4; opacity: .8; }
+html.ui4 .lib-grid:not([data-view="list"]) .lib-folder-body:not(.has-thumbs)::after { display: none; }
+html.ui4 .lib-grid:not([data-view="list"]) .lib-folder-icon .ui-icon { width: 20px !important; height: 20px !important; }
+html.ui4 .lib-grid:not([data-view="list"]) .lib-folder-open:hover .lib-folder-body { transform: translateY(-3px); box-shadow: var(--shadow-2) !important; }
+html.ui4 .lib-grid:not([data-view="list"]) .lib-folder-open:hover .lib-folder-tab { transform: translateY(-3px); transition: transform .2s var(--ease); }
+html.ui4 .lib-grid:not([data-view="list"]) .lib-folder .lib-more { top: 18% !important; right: 8px !important; }
+
+/* Vista de lista: todas las filas con la misma forma —icono o portada de
+   40 px, nombre y datos, estado alineado a la derecha y acciones en una
+   columna fija que aparece al pasar por encima—. */
+html.ui4 .lib-grid[data-view="list"] { padding: 4px; gap: 2px !important; }
+html.ui4 .lib-grid[data-view="list"] :is(.lib-book, .lib-folder) { border-top: 0 !important; border-radius: var(--r-md); }
+html.ui4 .lib-grid[data-view="list"] :is(.lib-book, .lib-folder) + :is(.lib-book, .lib-folder)::before { content: ""; position: absolute; top: -1px; left: 66px; right: 14px; height: 1px; background: var(--line); }
+html.ui4 .lib-grid[data-view="list"] :is(.lib-open, .lib-folder-open) { min-height: 60px; grid-template-columns: 40px minmax(0, 1fr) !important; gap: 14px !important; padding: 8px 100px 8px 12px !important; border-radius: var(--r-md); }
+html.ui4 .lib-grid[data-view="list"] :is(.lib-open, .lib-folder-open):hover { background: var(--soft) !important; }
+html.ui4 .lib-grid[data-view="list"] .lib-cover { width: 34px !important; margin-inline: auto; border-radius: 3px !important; box-shadow: 0 1px 3px rgba(0, 0, 0, .25) !important; }
+html.ui4 .lib-grid[data-view="list"] .lib-book.is-current .lib-cover { outline: 2px solid var(--accent) !important; outline-offset: 2px; }
+html.ui4 .lib-grid[data-view="list"] .lib-folder-art { width: 40px; height: 40px; aspect-ratio: auto !important; }
+html.ui4 .lib-grid[data-view="list"] .lib-folder-tab, html.ui4 .lib-grid[data-view="list"] .lib-folder-thumbs { display: none !important; }
+html.ui4 .lib-grid[data-view="list"] .lib-folder-body { inset: 0 !important; display: grid; place-items: center; border: 1px solid var(--folder-line) !important; border-radius: var(--r-sm) !important; background: var(--folder) !important; box-shadow: none !important; }
+html.ui4 .lib-grid[data-view="list"] .lib-folder-body::after { display: none; }
+html.ui4 .lib-grid[data-view="list"] .lib-folder-icon { position: static; }
+html.ui4 .lib-grid[data-view="list"] .lib-folder-icon .ui-icon { width: 19px !important; height: 19px !important; }
+html.ui4 .lib-grid[data-view="list"] .lib-info { align-self: center; row-gap: 2px; }
+html.ui4 .lib-grid[data-view="list"] .lib-name { font-size: 14px !important; font-weight: 600 !important; }
+html.ui4 .lib-grid[data-view="list"] :is(.lib-meta, .lib-detail, .lib-when, .lib-where) { font-size: 12.5px !important; }
+html.ui4 .lib-grid[data-view="list"] .lib-detail { align-self: center; }
+html.ui4 .lib-grid[data-view="list"] .lib-progress { max-width: 260px !important; height: 3px; margin-top: 4px; }
+/* Carpeta en lista: flecha a la derecha, como una fila que se abre. */
+html.ui4 .lib-grid[data-view="list"] .lib-folder-open::after { content: ""; position: absolute; right: 56px; top: 50%; width: 8px; height: 8px; margin-top: -5px; border: solid var(--faint); border-width: 0 1.6px 1.6px 0; transform: rotate(-45deg); }
+html.ui4 .lib-grid[data-view="list"] .lib-folder { position: relative; }
+html.ui4 .lib-grid[data-view="list"] .lib-folder .lib-linked-tag { display: inline-flex !important; }
+/* Acciones: misma columna para carpetas y documentos. */
+html.ui4 .lib-grid[data-view="list"] :is(.lib-more, .lib-move, .lib-remove) { width: 32px !important; height: 32px !important; top: 50% !important; transform: translateY(-50%) !important; border-radius: var(--r-sm) !important; background: transparent !important; color: var(--muted) !important; box-shadow: none !important; opacity: 0; transition: opacity .15s, background .15s; }
+html.ui4 .lib-grid[data-view="list"] .lib-more { right: 12px !important; }
+html.ui4 .lib-grid[data-view="list"] .lib-remove { right: 12px !important; }
+html.ui4 .lib-grid[data-view="list"] .lib-move { right: 48px !important; }
+html.ui4 .lib-grid[data-view="list"] :is(.lib-book, .lib-folder):is(:hover, :focus-within) :is(.lib-more, .lib-move, .lib-remove) { opacity: 1; }
+html.ui4 .lib-grid[data-view="list"] :is(.lib-more, .lib-move):hover { background: var(--soft-2) !important; color: var(--accent) !important; }
+html.ui4 .lib-grid[data-view="list"] .lib-remove:hover { background: color-mix(in srgb, var(--danger) 14%, transparent) !important; color: var(--danger) !important; }
+@media (hover: none) { html.ui4 .lib-grid[data-view="list"] :is(.lib-more, .lib-move, .lib-remove) { opacity: 1; } html.ui4 .lib-grid[data-view="list"] .lib-folder-open::after { display: none; } }
+@media (max-width: 600px) {
+  html.ui4 .lib-grid[data-view="list"] :is(.lib-open, .lib-folder-open) { padding-right: 84px !important; }
+  html.ui4 .lib-grid[data-view="list"] .lib-info { grid-template-columns: minmax(0, 1fr) !important; }
+  html.ui4 .lib-grid[data-view="list"] :is(.lib-detail, .lib-when) { grid-column: 1 !important; grid-row: auto !important; text-align: left !important; }
+  html.ui4 .lib-grid[data-view="list"] .lib-when { display: none !important; }
+}
+html.ui4 .lib-path-actions { display: flex; gap: 8px; }
+html.ui4 .lib-unlink:hover:not(:disabled) { border-color: color-mix(in srgb, var(--danger) 45%, var(--line)) !important; color: var(--danger) !important; background: color-mix(in srgb, var(--danger) 8%, var(--surface-solid)) !important; }
+@media (max-width: 600px) { html.ui4 .lib-path-actions .lib-new-folder span { display: none; } }

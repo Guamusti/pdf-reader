@@ -231,6 +231,8 @@ ${"<p>relleno largo de prueba para el documento</p>".repeat(300)}<h2 id="fin">Fi
     const f = frame(page);
     // «Final» es lo último: queda a la vista (no puede subir más arriba).
     const inView = () => f.locator("#fin").evaluate((el) => { const r = el.getBoundingClientRect(); return document.scrollingElement.scrollTop > 0 && r.top >= 0 && r.bottom <= innerHeight; });
+    await expect(page.locator("#loader")).toBeHidden();
+    await page.waitForTimeout(400);
     await f.locator("#ir").click();
     await expect.poll(inView).toBe(true);
     await expect(f.locator("h2#fin")).toHaveText("Final");

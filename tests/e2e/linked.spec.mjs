@@ -105,6 +105,15 @@ test("vincular una carpeta: subcarpetas, documentos, abrir, actualizar y desvinc
   await page.locator("#library .lib-book", { hasText: "guia" }).locator(".lib-remove").click({ force: true });
   await expect(page.locator(".toast").first()).toContainText("carpeta vinculada");
 
+  // Dentro de la carpeta vinculada, la fila de la ruta ofrece «Actualizar» y
+  // «Desvincular» (en lugar de «Nueva carpeta»). Ya se está dentro.
+  await expect(page.locator("[data-link-refresh]")).toBeVisible();
+  await expect(page.locator("[data-link-unlink]")).toHaveText("Desvincular");
+  await expect(page.locator("[data-folder-new]")).toHaveCount(0);
+  // Una subcarpeta también puede desvincular su carpeta raíz.
+  await page.locator("#library .lib-folder", { hasText: "Cálculo" }).locator("[data-folder-menu]").click();
+  await expect(page.locator("#libraryMenu button", { hasText: "Desvincular «00. Universidad»" })).toBeVisible();
+  await page.keyboard.press("Escape");
   // Desvincular: desaparece de la biblioteca; los archivos siguen ahí.
   await page.locator(".lib-crumb", { hasText: "Biblioteca" }).click();
   await expect(page.locator(".lib-crumb.is-current")).toHaveText("Biblioteca");
