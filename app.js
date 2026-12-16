@@ -421,6 +421,12 @@ function withBlob(record) {
 }
 const pendingDbPuts = new Map();
 async function dbPut(record) {
+  // Un documento de una carpeta vinculada no se copia: se guarda su acceso
+  // al archivo del ordenador y se lee de allí cada vez.
+  if (record?.handle && record.blob) {
+    const { blob, ...rest } = record;
+    record = rest;
+  }
   if (blobStorageWorks) {
     try {
       return await putRecord(record);
@@ -434,11 +440,14 @@ async function dbPut(record) {
 }
 async function dbGet(id) {
   if (pendingDbPuts.has(id)) await pendingDbPuts.get(id).catch(() => {});
-  return new Promise((resolve, reject) => {
+  const record = await new Promise((resolve, reject) => {
     const r = db.transaction(STORE).objectStore(STORE).get(id);
     r.onsuccess = () => resolve(withBlob(r.result));
     r.onerror = () => reject(r.error);
   });
+  // De una carpeta vinculada: el archivo se pide al ordenador (si hay permiso).
+  if (record?.handle && !record.blob) record.blob = await linkedFile(record).catch(() => null);
+  return record;
 }
 async function dbAll() {
   if (pendingDbPuts.size) await Promise.allSettled(pendingDbPuts.values());
@@ -609,6 +618,7 @@ function buildDocText(state = docText) {
 }
 
 async function deleteBook(id) {
+  if (isLinkedId(id)) return toast("Está en una carpeta vinculada: para quitarlo, bórralo o muévelo en tu ordenador (o desvincula la carpeta)", 4200);
   if ("caches" in window) caches.open(SNAPSHOT_CACHE).then((cache) => cache.delete(snapshotUrl(id))).catch(() => {});
   if (!confirm("¿Eliminar este PDF y sus datos locales?")) return;
   await removeBook(id);
@@ -628,6 +638,267 @@ async function removeBook(id, { quiet = false } = {}) {
   await renderLibrary();
   if (!quiet) toast("PDF eliminado de la biblioteca");
 }
+// ---- Carpetas vinculadas del ordenador ----
+// En Chrome y Edge de ordenador se puede dar acceso a una carpeta (por
+// ejemplo «Universidad»): aparece en la biblioteca con todas sus subcarpetas
+// y los PDF, EPUB, HTML y Markdown que contengan. Los archivos no se copian:
+// se leen del disco al abrirlos, y lo que se añade, cambia o borra en el
+// ordenador se refleja al actualizar. Notas y anotaciones se guardan aquí,
+// como las de cualquier documento.
+const LINKED_PREFIX = "lnk:";
+const LINKED_KINDS = [
+  [/\.pdf$/i, "pdf"],
+  [/\.epub$/i, "epub"],
+  [/\.(md|markdown)$/i, "markdown"],
+  [/\.(html?|xhtml)$/i, "html"],
+];
+const LINKED_MAX_FILES = 5000;
+const LINKED_SKIP_DIR = /^(\.|node_modules$|\$recycle\.bin$|system volume information$|__macosx$)/i;
+const linkedRoots = new Map(); // id → { id, name, handle, folderId, folders: {ruta: idCarpeta}, scannedAt }
+const linkedPermission = new Map(); // id raíz → "granted" | "prompt" | "denied"
+function linkedFoldersSupported() {
+  return typeof window.showDirectoryPicker === "function";
+}
+function isLinkedId(id) {
+  return String(id || "").startsWith(LINKED_PREFIX);
+}
+function linkedKind(name) {
+  return LINKED_KINDS.find(([pattern]) => pattern.test(name))?.[1] || null;
+}
+async function loadLinkedRoots() {
+  if (!db) return;
+  const saved = (await metaGet("linked-roots")) || [];
+  linkedRoots.clear();
+  for (const root of saved) if (root?.id && root.handle) linkedRoots.set(root.id, root);
+}
+async function saveLinkedRoots() {
+  await metaSet("linked-roots", [...linkedRoots.values()]);
+}
+async function linkedRootGranted(rootId, { interactive = false } = {}) {
+  const root = linkedRoots.get(rootId);
+  if (!root?.handle) return false;
+  let state = await root.handle.queryPermission?.({ mode: "read" }).catch(() => "denied") ?? "granted";
+  if (state !== "granted" && interactive) state = await root.handle.requestPermission({ mode: "read" }).catch(() => "denied");
+  linkedPermission.set(rootId, state);
+  return state === "granted";
+}
+class LinkedAccessError extends Error {}
+// El archivo (File) de un documento vinculado, o un error que explica por qué no.
+async function linkedFile(record, { interactive = false } = {}) {
+  const rootId = record.linked?.root;
+  if (!(await linkedRootGranted(rootId, { interactive }))) {
+    throw new LinkedAccessError(`Hace falta permiso para leer la carpeta «${linkedRoots.get(rootId)?.name || "vinculada"}»`);
+  }
+  try {
+    return await record.handle.getFile();
+  } catch (error) {
+    throw new LinkedAccessError(`«${record.name}» ya no está en la carpeta del ordenador (¿se movió o se borró?)`);
+  }
+}
+async function recordBlob(record) {
+  if (record?.blob) return record.blob;
+  if (!record?.handle) return (await dbGet(record?.id))?.blob || null;
+  return linkedFile(record).catch(() => null);
+}
+// Recorre la carpeta: devuelve { files: [{ path, dir, name, kind, handle }], dirs: Set(rutas con documentos) }.
+async function scanDirectory(handle, onProgress) {
+  const files = [];
+  const walk = async (dir, path) => {
+    for await (const [name, entry] of dir.entries()) {
+      if (files.length >= LINKED_MAX_FILES) return;
+      if (entry.kind === "directory") {
+        if (!LINKED_SKIP_DIR.test(name)) await walk(entry, path ? `${path}/${name}` : name);
+      } else {
+        const kind = linkedKind(name);
+        if (!kind || name.startsWith("~$") || name.startsWith(".")) continue;
+        files.push({ path: path ? `${path}/${name}` : name, dir: path, name, kind, handle: entry });
+        if (files.length % 25 === 0) onProgress?.(files.length);
+      }
+    }
+  };
+  await walk(handle, "");
+  const dirs = new Set([""]);
+  for (const file of files) {
+    const parts = file.dir ? file.dir.split("/") : [];
+    for (let i = 1; i <= parts.length; i++) dirs.add(parts.slice(0, i).join("/"));
+  }
+  return { files, dirs, truncated: files.length >= LINKED_MAX_FILES };
+}
+// Crea o actualiza las carpetas de la biblioteca y los documentos de una raíz.
+async function syncLinkedRoot(root, { quiet = false } = {}) {
+  if (!(await linkedRootGranted(root.id))) return null;
+  const { files, dirs, truncated } = await scanDirectory(root.handle, (count) => {
+    if (!quiet) $("loaderText").textContent = `${count} documentos encontrados…`;
+  });
+  // Carpetas: una por subcarpeta que contenga documentos, con la misma forma.
+  let folders = getJSON("paper.folders", []);
+  const byId = new Map(folders.map((folder) => [folder.id, folder]));
+  root.folders ||= {};
+  const now = Date.now();
+  const ensureFolder = (path) => {
+    const existing = root.folders[path] && byId.get(root.folders[path]);
+    if (existing) return existing.id;
+    const name = path ? path.split("/").pop() : root.name;
+    const parent = path ? ensureFolder(path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "") : "";
+    const folder = { id: `f-${now.toString(36)}-${Math.random().toString(36).slice(2, 7)}`, name, parent, linked: root.id, createdAt: now, updatedAt: now };
+    folders.push(folder);
+    byId.set(folder.id, folder);
+    root.folders[path] = folder.id;
+    return folder.id;
+  };
+  [...dirs].sort((a, b) => a.split("/").length - b.split("/").length).forEach(ensureFolder);
+  // Subcarpetas que ya no tienen documentos (o que se borraron) desaparecen.
+  for (const [path, id] of Object.entries(root.folders)) {
+    if (dirs.has(path)) continue;
+    folders = folders.filter((folder) => folder.id !== id);
+    delete root.folders[path];
+  }
+  root.folderId = root.folders[""];
+  saveLibraryFolders(folders);
+  // Documentos.
+  const existing = new Map((await dbAll()).filter((record) => record.linked?.root === root.id).map((record) => [record.id, record]));
+  let added = 0,
+    updated = 0;
+  for (const file of files) {
+    const id = `${LINKED_PREFIX}${root.id}:${file.path}`;
+    const meta = await file.handle.getFile().then((f) => ({ size: f.size, lastModified: f.lastModified })).catch(() => null);
+    if (!meta) continue;
+    const old = existing.get(id);
+    existing.delete(id);
+    if (old && old.size === meta.size && old.lastModified === meta.lastModified) continue;
+    const record = {
+      ...(old || {}),
+      id,
+      name: file.name,
+      kind: file.kind,
+      handle: file.handle,
+      linked: { root: root.id, path: file.path },
+      size: meta.size,
+      lastModified: meta.lastModified,
+      addedAt: old?.addedAt || now,
+      openedAt: old?.openedAt || 0,
+      // Si el archivo ha cambiado, su portada y su número de páginas se rehacen.
+      pages: old && old.lastModified === meta.lastModified ? old.pages : file.kind === "markdown" || file.kind === "html" ? 1 : null,
+      cover: old && old.lastModified === meta.lastModified ? old.cover : null,
+      coverChecked: false,
+    };
+    if (old) {
+      updated++;
+      await deleteTextIndex(id).catch(() => {});
+    } else {
+      added++;
+      setBookFolder(id, root.folders[file.dir] || root.folderId);
+    }
+    await dbPut(record);
+  }
+  // Lo que ya no está en el ordenador sale de la biblioteca; sus notas se
+  // conservan por si el archivo vuelve.
+  for (const id of existing.keys()) await dbDelete(id);
+  root.scannedAt = Date.now();
+  await saveLinkedRoots();
+  return { added, updated, removed: existing.size, total: files.length, truncated };
+}
+async function linkComputerFolder() {
+  if (!linkedFoldersSupported()) return toast("Vincular carpetas del ordenador solo funciona en Chrome o Edge de ordenador", 4200);
+  let handle;
+  try {
+    handle = await window.showDirectoryPicker({ id: "paper-linked", mode: "read" });
+  } catch (error) {
+    if (error?.name !== "AbortError") toast("No se pudo abrir la carpeta");
+    return;
+  }
+  for (const root of linkedRoots.values()) {
+    if (await root.handle.isSameEntry?.(handle)) {
+      toast(`«${handle.name}» ya está vinculada; se actualiza`);
+      return refreshLinkedRoot(root.id);
+    }
+  }
+  const root = { id: `r${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, name: handle.name, handle, folders: {}, scannedAt: 0 };
+  linkedRoots.set(root.id, root);
+  linkedPermission.set(root.id, "granted");
+  showLoader(true, `Leyendo «${handle.name}»…`, "Buscando PDF, EPUB, HTML y Markdown en todas las subcarpetas");
+  try {
+    const result = await syncLinkedRoot(root);
+    if (!result?.total) {
+      toast(`«${handle.name}» no tiene PDF, EPUB, HTML ni Markdown`);
+    } else {
+      toast(`«${handle.name}» vinculada: ${result.total} documento${result.total === 1 ? "" : "s"}${result.truncated ? ` (se han leído los primeros ${LINKED_MAX_FILES})` : ""}`, 3600);
+    }
+    if (!$("libraryPanel").hidden && root.folderId) openLibraryFolder(root.folderId);
+    else renderLibrary();
+  } catch (error) {
+    console.error(error);
+    linkedRoots.delete(root.id);
+    await saveLinkedRoots().catch(() => {});
+    toast("No se pudo leer la carpeta");
+  } finally {
+    showLoader(false);
+  }
+}
+async function refreshLinkedRoot(rootId, { quiet = false, interactive = true } = {}) {
+  const root = linkedRoots.get(rootId);
+  if (!root) return;
+  if (!(await linkedRootGranted(rootId, { interactive }))) {
+    if (!quiet) toast(`Sin permiso para leer «${root.name}»`);
+    renderLibrary();
+    return;
+  }
+  if (!quiet) showLoader(true, `Actualizando «${root.name}»…`, "Buscando documentos nuevos, cambiados o borrados");
+  try {
+    const result = await syncLinkedRoot(root, { quiet });
+    if (!quiet && result) {
+      const parts = [result.added && `${result.added} nuevo${result.added === 1 ? "" : "s"}`, result.updated && `${result.updated} cambiado${result.updated === 1 ? "" : "s"}`, result.removed && `${result.removed} ya no está${result.removed === 1 ? "" : "n"}`].filter(Boolean);
+      toast(parts.length ? `«${root.name}»: ${parts.join(", ")}` : `«${root.name}» está al día`);
+    }
+  } catch (error) {
+    console.warn("No se pudo actualizar la carpeta vinculada", error);
+    if (!quiet) toast(`No se pudo leer «${root.name}»`);
+  } finally {
+    if (!quiet) showLoader(false);
+    renderLibrary();
+  }
+}
+// Al arrancar y al abrir la biblioteca, las carpetas con permiso se ponen al
+// día en segundo plano (como mucho una vez por minuto).
+async function refreshLinkedRoots({ quiet = true } = {}) {
+  for (const root of linkedRoots.values()) {
+    if (Date.now() - (root.scannedAt || 0) < 60_000) continue;
+    if (await linkedRootGranted(root.id)) await refreshLinkedRoot(root.id, { quiet, interactive: false });
+  }
+}
+async function unlinkComputerFolder(rootId) {
+  const root = linkedRoots.get(rootId);
+  if (!root) return;
+  if (!confirm(`¿Quitar «${root.name}» de la biblioteca?\n\nLos archivos de tu ordenador no se tocan. Las notas y anotaciones se conservan por si la vuelves a vincular.`)) return;
+  const records = (await dbAll()).filter((record) => record.linked?.root === rootId);
+  for (const record of records) await dbDelete(record.id);
+  if (records.some((record) => record.id === currentBook?.id)) {
+    resetRenderEngine();
+    pdfDoc = null;
+    currentBook = null;
+    showEmpty();
+  }
+  saveLibraryFolders(getJSON("paper.folders", []).filter((folder) => folder.linked !== rootId));
+  linkedRoots.delete(rootId);
+  await saveLinkedRoots();
+  if (libraryFolder && !folderById(libraryFolder)) openLibraryFolder("");
+  else renderLibrary();
+  toast(`«${root.name}» ya no está vinculada`);
+}
+// Raíces vinculadas que necesitan que se vuelva a dar permiso (aviso en la biblioteca).
+function linkedRootsNeedingPermission() {
+  return [...linkedRoots.values()].filter((root) => linkedPermission.get(root.id) && linkedPermission.get(root.id) !== "granted");
+}
+function renderLinkedNotice() {
+  const notice = $("libraryNotice");
+  if (!notice) return;
+  const pending = linkedRootsNeedingPermission();
+  notice.hidden = !pending.length;
+  notice.innerHTML = pending.length
+    ? `<span class="lib-notice-icon">${iconSvg("link")}</span><span class="lib-notice-text"><strong>${pending.length === 1 ? `«${escapeHtml(pending[0].name)}»` : `${pending.length} carpetas del ordenador`}</strong> ${pending.length === 1 ? "necesita" : "necesitan"} permiso para leerse de nuevo. El navegador lo pide al volver a abrir la app.</span>${pending.map((root) => `<button type="button" class="lib-notice-btn" data-link-grant="${escapeHtml(root.id)}">Dar acceso${pending.length > 1 ? ` a «${escapeHtml(root.name)}»` : ""}</button>`).join("")}`
+    : "";
+}
+
 // ---- Migración: de ids por nombre a ids por contenido ----
 // Las versiones anteriores identificaban cada PDF por nombre, tamaño y fecha.
 // Al arrancar, cada documento antiguo pasa a su huella SHA-256 junto con todos
@@ -657,7 +928,7 @@ async function migrateLegacyDocumentIds() {
   // En bibliotecas ya migradas basta leer las claves, sin clonar todos los
   // registros con sus PDF y portadas en cada arranque.
   const ids = await idbRequest(db.transaction(STORE).objectStore(STORE).getAllKeys());
-  const legacyIds = ids.filter((id) => !isContentId(id));
+  const legacyIds = ids.filter((id) => !isContentId(id) && !isLinkedId(id));
   if (!legacyIds.length) return 0;
   const legacy = (await Promise.all(legacyIds.map(dbGet))).filter((record) => record?.blob);
   showLoader(true, "Actualizando la biblioteca…", "Identificando cada documento por su contenido");
@@ -730,7 +1001,9 @@ async function exportFullBackup({ includeFiles = true, passphrase = "" } = {}) {
   await kv.flush().catch(() => {});
   showLoader(true, "Preparando la copia…", includeFiles ? "Documentos, notas y ajustes" : "Notas y ajustes");
   try {
-    const records = await dbAll();
+    // Los documentos de carpetas vinculadas viven en el ordenador: no entran
+    // en la copia (sus notas sí, con el resto de ajustes).
+    const records = (await dbAll()).filter((record) => !record.handle);
     const files = [];
     const docs = records.map(({ blob, cover, ...meta }) => {
       const entry = { ...meta };
@@ -976,7 +1249,7 @@ async function loadSyncConfig() {
   syncState.permission = await syncRoot.queryPermission({ mode: "readwrite" }).catch(() => "denied");
 }
 const syncAdapter = {
-  listDocs: async () => (await dbAll()).filter((record) => record.blob).map(({ blob, cover, ...meta }) => ({ ...meta, size: meta.size || blob.size })),
+  listDocs: async () => (await dbAll()).filter((record) => record.blob && !record.handle).map(({ blob, cover, ...meta }) => ({ ...meta, size: meta.size || blob.size })),
   readDoc: async (id) => (await dbGet(id))?.blob || null,
   addDoc: async (meta, blob) => {
     if (!(await dbGet(meta.id))) await dbPut({ ...meta, blob });
@@ -1253,7 +1526,9 @@ async function ensureBookCover(rec, doc = null) {
     let own = null;
     try {
       await whenRenderIdle();
-      const source = doc || (own = await openPdfBlob(rec.blob));
+      const blob = doc ? null : await recordBlob(rec);
+      if (!doc && !blob) return;
+      const source = doc || (own = await openPdfBlob(blob));
       // Un formulario XFA no tiene página que fotografiar (se dibuja en HTML):
       // portada propia con su nombre.
       if (isXfaDocument(source)) {
@@ -1335,7 +1610,8 @@ function libraryCoverHtml(book, url, large = false) {
 // el resto de datos, y al borrar un documento su carpeta se olvida sola.
 let libraryFolder = kv.getItem("paper.library-folder") || "";
 function libraryFolders() {
-  return getJSON("paper.folders", []).filter((folder) => folder?.id && folder.name);
+  // Las carpetas vinculadas a un ordenador solo se ven en ese dispositivo.
+  return getJSON("paper.folders", []).filter((folder) => folder?.id && folder.name && (!folder.linked || linkedRoots.has(folder.linked)));
 }
 function saveLibraryFolders(folders) {
   setJSON("paper.folders", folders);
@@ -1539,6 +1815,23 @@ async function openMoveBookMenu(anchor, id) {
 function openFolderMenu(anchor, id) {
   const folder = folderById(id);
   if (!folder) return;
+  if (folder.linked) {
+    const root = linkedRoots.get(folder.linked);
+    const isRoot = root?.folderId === id;
+    return openLibraryMenu(anchor, [
+      { heading: isRoot ? "Carpeta de tu ordenador" : `Dentro de «${root?.name || "carpeta vinculada"}»` },
+      { label: "Actualizar desde el ordenador", icon: "rotate", run: () => refreshLinkedRoot(folder.linked) },
+      ...(isRoot
+        ? [
+            { label: "Renombrar en la biblioteca…", icon: "pen", run: async () => {
+              const name = await askName({ title: "Nombre en la biblioteca", value: folder.name, action: "Guardar" });
+              if (name && name !== folder.name) renameFolder(id, name), renderLibrary();
+            } },
+            { label: "Desvincular de la biblioteca", icon: "close", danger: true, run: () => unlinkComputerFolder(folder.linked) },
+          ]
+        : []),
+    ]);
+  }
   openLibraryMenu(anchor, [
     { label: "Renombrar…", icon: "pen", run: async () => {
       const name = await askName({ title: "Renombrar carpeta", value: folder.name, action: "Guardar" });
@@ -1567,7 +1860,9 @@ function folderTileHtml(folder, books, coverUrl) {
     .map((url) => `<img src="${url}" alt="" loading="lazy">`)
     .join("");
   const meta = [`${inside.length} documento${inside.length === 1 ? "" : "s"}`, subfolders ? `${subfolders} carpeta${subfolders === 1 ? "" : "s"}` : ""].filter(Boolean).join(" · ");
-  return `<article class="lib-folder" data-folder-drop="${escapeHtml(folder.id)}"><button class="lib-folder-open" data-folder-open="${escapeHtml(folder.id)}" title="${escapeHtml(folder.name)}"><span class="lib-folder-art"><span class="lib-folder-tab"></span><span class="lib-folder-body">${thumbs ? `<span class="lib-folder-thumbs">${thumbs}</span>` : iconSvg("folder")}</span></span><span class="lib-info"><strong class="lib-name">${escapeHtml(folder.name)}</strong><span class="lib-meta">${meta}</span>${direct && direct !== inside.length ? `<span class="lib-detail">${direct} aquí</span>` : ""}</span></button><button class="lib-more" data-folder-menu="${escapeHtml(folder.id)}" aria-label="Opciones de la carpeta ${escapeHtml(folder.name)}" title="Opciones de la carpeta">${iconSvg("more")}</button></article>`;
+  const linkedRoot = folder.linked ? linkedRoots.get(folder.linked) : null;
+  const isLinkedRoot = linkedRoot && linkedRoot.folderId === folder.id;
+  return `<article class="lib-folder${folder.linked ? " is-linked" : ""}" data-folder-drop="${escapeHtml(folder.id)}"><button class="lib-folder-open" data-folder-open="${escapeHtml(folder.id)}" title="${escapeHtml(folder.name)}"><span class="lib-folder-art"><span class="lib-folder-tab"></span><span class="lib-folder-body">${thumbs ? `<span class="lib-folder-thumbs">${thumbs}</span>` : iconSvg("folder")}</span></span><span class="lib-info"><strong class="lib-name">${escapeHtml(folder.name)}</strong><span class="lib-meta">${meta}</span>${isLinkedRoot ? `<span class="lib-detail lib-linked-tag">${iconSvg("link")}En tu ordenador</span>` : direct && direct !== inside.length ? `<span class="lib-detail">${direct} aquí</span>` : ""}</span></button><button class="lib-more" data-folder-menu="${escapeHtml(folder.id)}" aria-label="Opciones de la carpeta ${escapeHtml(folder.name)}" title="Opciones de la carpeta">${iconSvg("more")}</button></article>`;
 }
 let libraryRenderToken = 0;
 let librarySearchTimer = 0;
@@ -1579,7 +1874,9 @@ async function renderLibrary() {
   if ($("libraryPanel").hidden) return;
   flushReadingSession(false);
   const books = await dbAll();
+  if (linkedRoots.size) await Promise.all([...linkedRoots.keys()].map((id) => linkedRootGranted(id)));
   if (token !== libraryRenderToken || $("libraryPanel").hidden) return;
+  renderLinkedNotice();
   const present = new Set(books.map((book) => book.id));
   for (const [id, entry] of libraryCoverCache) {
     if (!present.has(id)) {
@@ -1686,6 +1983,7 @@ function openLibrary() {
   $("libraryPanel").hidden = false;
   document.body.classList.add("library-open");
   renderLibrary();
+  refreshLinkedRoots({ quiet: true });
   requestAnimationFrame(() => (window.innerWidth > 700 ? $("librarySearch") : $("closeLibrary")).focus({ preventScroll: true }));
 }
 function closeLibrary() {
@@ -1701,6 +1999,15 @@ async function addFiles(files) {
 }
 function bindLibrary() {
   setIcon("closeLibrary", "close");
+  if (linkedFoldersSupported()) {
+    $("libraryLinkBtn").hidden = false;
+    $("libraryLinkBtn").innerHTML = `${iconSvg("link")}<span>Vincular carpeta</span>`;
+    $("libraryLinkBtn").onclick = linkComputerFolder;
+  }
+  $("libraryNotice").addEventListener("click", (event) => {
+    const grant = event.target.closest("[data-link-grant]");
+    if (grant) refreshLinkedRoot(grant.dataset.linkGrant, { interactive: true });
+  });
   $("libraryThemeBtn").onclick = (event) => {
     event.stopPropagation();
     if ($("libraryMenu")) return closeLibraryMenu();
@@ -2704,6 +3011,13 @@ async function openStored(id, { record = null, savePromise = null } = {}) {
     const rec = record || (await dbGet(id));
     if (superseded()) return;
     if (!rec) throw new Error("Documento no encontrado");
+    // Documento de una carpeta vinculada: se lee del ordenador. Si el
+    // navegador ha olvidado el permiso, se vuelve a pedir (el toque que abre
+    // el documento cuenta como gesto del usuario).
+    if (rec.handle && !rec.blob) {
+      rec.blob = await linkedFile(rec, { interactive: true });
+      if (superseded()) return;
+    }
     if (isTextBook(rec)) {
       layerConfig = null;
       renderLayerList();
@@ -4604,6 +4918,7 @@ function paletteActions() {
   const hasDoc = Boolean(currentBook);
   const actions = [
     { icon: "▤", title: "Abrir biblioteca", keys: "biblioteca documentos inicio home", run: () => $("homeBtn").click() },
+    { icon: "⛓", title: "Vincular una carpeta del ordenador (con sus subcarpetas)", keys: "carpeta ordenador disco vincular enlazar sincronizar universidad directorio", when: linkedFoldersSupported(), run: linkComputerFolder },
     { icon: "＋", title: "Añadir PDF, EPUB, HTML o Markdown", keys: "importar subir abrir archivo nuevo libro epub html web pagina", run: () => $("fileInput").click() },
     { icon: "⤒", title: "Ir a la primera página", shortcut: ["Inicio"], when: hasPdf, run: () => jumpToPage(1) },
     { icon: "⤓", title: "Ir a la última página", shortcut: ["Fin"], when: hasPdf, run: () => jumpToPage(pdfDoc.numPages) },
@@ -14138,7 +14453,11 @@ async function searchLibrary(raw) {
   searchRegex = regex;
   searchMatches = [];
   searchIndex = -1;
-  const records = (await dbAll()).filter((record) => record.blob);
+  const records = [];
+  for (const record of await dbAll()) {
+    if (record.handle && !record.blob) record.blob = await linkedFile(record).catch(() => null);
+    if (record.blob) records.push(record);
+  }
   const cancelled = () => token !== searchToken || libToken !== librarySearchToken;
   showLoader(true, "Buscando en la biblioteca…", `“${raw}”`);
   try {
@@ -14528,6 +14847,7 @@ function mainMenuSections() {
   const sections = [
     { title: "Documento", items: [
       { id: "library", icon: "library", label: "Biblioteca", run: () => $("homeBtn").click() },
+      { id: "link-folder", icon: "link", label: "Vincular carpeta del ordenador", when: linkedFoldersSupported(), run: linkComputerFolder },
       { id: "search", icon: "search", label: "Buscar", keys: [mod, "F"], when: hasDoc, run: () => openPalette("", "search") },
       { id: "print", icon: "printer", label: "Imprimir", when: hasPdf || currentBook?.kind === "html", run: printDocument },
       { id: "pdf", icon: "download", label: isXfaDocument() || isFormDocument() ? "Guardar formulario" : "Guardar PDF anotado", when: hasPdf, run: exportAnnotatedPdf },
@@ -16034,7 +16354,10 @@ readingStatsRefreshTimer = setInterval(() => flushReadingSession(false), 15_000)
   await renderLibrary();
   const books = (await dbAll()).sort((a, b) => bookOpenedAt(b) - bookOpenedAt(a));
   if (books.length) requestPersistentStorage();
-  if (books[0]) openStored(books[0].id, { record: books[0] });
+  await loadLinkedRoots();
+  const first = books[0] && isLinkedId(books[0].id) && !(await linkedRootGranted(books[0].linked?.root)) ? null : books[0];
+  if (first) openStored(first.id, { record: first });
+  refreshLinkedRoots({ quiet: true });
   startBackgroundSync();
   consumeSharedFiles();
   if ("serviceWorker" in navigator) {

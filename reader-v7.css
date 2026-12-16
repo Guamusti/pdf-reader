@@ -412,3 +412,20 @@ body.html-original .viewer { overflow: hidden; }
 .reflow-reader .html-script-note { margin: 0 0 1.4em; padding: .8em 1em; border-radius: 8px; font-size: .9em; background: color-mix(in srgb, currentColor 7%, transparent); }
 .reflow-reader.is-html pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .reflow-reader mark.search-hit.active { background: #ff9632; color: #111; outline: 2px solid #ff9632; }
+
+/* ---- 21. Carpetas vinculadas del ordenador ---------------------------- */
+html.ui4 .lib-link { min-height: 42px; display: inline-flex; align-items: center; gap: 8px; padding: 0 14px; border: 1px solid var(--line-strong); border-radius: var(--r-md); background: var(--surface-solid); color: var(--text); font: 600 14px/1 inherit; box-shadow: var(--shadow-1); cursor: pointer; }
+html.ui4 .lib-link[hidden] { display: none; }
+html.ui4 .lib-link:hover { border-color: var(--accent-line); background: var(--soft); color: var(--accent); }
+html.ui4 .lib-link .ui-icon { width: 17px; height: 17px; }
+@media (max-width: 900px) { html.ui4 .lib-link { width: 42px; padding: 0; justify-content: center; } html.ui4 .lib-link span { display: none; } }
+html.ui4 .lib-notice { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 14px; margin: 0 0 16px; padding: 12px 14px; border: 1px solid var(--accent-line); border-radius: var(--r-lg); background: var(--accent-soft); color: var(--text); font-size: 13.5px; line-height: 1.4; }
+html.ui4 .lib-notice[hidden] { display: none; }
+html.ui4 .lib-notice-icon { display: grid; place-items: center; width: 30px; height: 30px; border-radius: var(--r-sm); background: var(--accent); color: var(--accent-ink); }
+html.ui4 .lib-notice-icon .ui-icon { width: 16px; height: 16px; }
+html.ui4 .lib-notice-text { flex: 1 1 260px; }
+html.ui4 .lib-notice-btn { min-height: 34px; padding: 0 14px; border: 0; border-radius: var(--r-sm); background: var(--accent); color: var(--accent-ink); font: 650 13px/1 inherit; cursor: pointer; }
+html.ui4 .lib-folder.is-linked .lib-folder-body { background: color-mix(in srgb, var(--accent) 10%, var(--soft-2)) !important; border-color: var(--accent-line) !important; }
+html.ui4 .lib-folder.is-linked .lib-folder-tab { background: color-mix(in srgb, var(--accent) 10%, var(--soft-2)) !important; border-color: var(--accent-line) !important; }
+html.ui4 .lib-linked-tag { display: inline-flex; align-items: center; gap: 4px; color: var(--accent) !important; font-weight: 600; }
+html.ui4 .lib-linked-tag .ui-icon { width: 12px; height: 12px; }
