@@ -4333,6 +4333,7 @@ async function renderPageGraphics(pageNumber, targets, token) {
     if (control?.cancelled) return null;
     textLayer.classList.remove("ocr-layer");
     if (!textLayer.textContent.trim()) renderOcrLayer(textLayer, pageNumber, viewport);
+    if (searchRegex) paintSearchHitsInLayer(textLayer, pageNumber);
   }
   if (linkLayer && !control?.cancelled) renderLinkLayerInto(linkLayer, page, viewport, token);
   return viewport;
@@ -4726,6 +4727,12 @@ async function renderContinuousSlot(slot, control = null) {
     if (currentBook) renderPageAnnotations(slot.querySelector(".annotation-layer"), pageNumber);
     if (captureAreas().some((area) => area.page === pageNumber)) renderAreaMarks();
     if (board.data?.items.some((item) => item.source?.page === pageNumber)) renderBoardLinks();
+    if (pendingSearchScroll && pendingSearchScroll.page === pageNumber && pendingSearchScroll.token === searchToken) {
+      pendingSearchScroll = null;
+      const layer = slot.querySelector(".textLayer");
+      if (layer && searchRegex) paintSearchHitsInLayer(layer, pageNumber);
+      focusActivePdfSearchHit(pageNumber, { smooth: false });
+    }
     // Si la página salió de la vista mientras se dibujaba, se libera ya: si no,
     // un desplazamiento rápido dejaba cientos de lienzos ocupando memoria.
     if (!continuousRendered.has(pageNumber)) clearContinuousSlot(slot);
@@ -7484,7 +7491,7 @@ async function renderTextLayer(page, viewport) {
     await textLayer.render();
     layer.classList.remove("ocr-layer");
     if (!layer.textContent.trim()) renderOcrLayer(layer, page.pageNumber, viewport);
-    paintSearchHits();
+    if (searchRegex) paintSearchHitsInLayer(layer, page.pageNumber);
   } catch (e) {
     console.error("No se pudo crear la capa de texto", e);
   }
@@ -7571,13 +7578,165 @@ async function renderLinkLayerInto(layer, page, viewport, token) {
   }
   layer.append(fragment);
 }
+let pendingSearchScroll = null;
+function clearTextLayerSearchMarks(root) {
+  if (!root) return;
+  root.querySelectorAll("mark.search-hit").forEach((mark) => {
+    const parent = mark.parentNode;
+    if (!parent) return;
+    while (mark.firstChild) parent.insertBefore(mark.firstChild, mark);
+    parent.removeChild(mark);
+    parent.normalize();
+  });
+  root.querySelectorAll("span.search-hit").forEach((span) => span.classList.remove("search-hit"));
+}
+function collectTextLayerMatches(layer, regex, { forceSpaces = false } = {}) {
+  const spans = [...layer.querySelectorAll("span")];
+  const entries = [];
+  for (const span of spans) {
+    const walker = document.createTreeWalker(span, NodeFilter.SHOW_TEXT);
+    let node;
+    while ((node = walker.nextNode())) {
+      if (node.nodeValue) entries.push({ node, span, text: node.nodeValue });
+    }
+  }
+  if (!entries.length) return { segments: [], hits: [] };
+  const rects = new Map();
+  if (!forceSpaces) {
+    for (const span of spans) rects.set(span, span.getBoundingClientRect());
+  }
+  let joined = "";
+  const segments = [];
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    if (i > 0) {
+      const prev = entries[i - 1];
+      let needSpace = false;
+      if (prev.span !== entry.span && !/\s$/.test(prev.text) && !/^\s/.test(entry.text)) {
+        if (forceSpaces) {
+          needSpace = true;
+        } else {
+          const prevRect = rects.get(prev.span);
+          const currRect = rects.get(entry.span);
+          if (!prevRect || !currRect || (!prevRect.width && !currRect.width)) {
+            needSpace = true;
+          } else {
+            const lineHeight = Math.max(4, prevRect.height || currRect.height || 12);
+            const differentLine = Math.abs(currRect.top - prevRect.top) > lineHeight * 0.45;
+            const wordGap = currRect.left - prevRect.right > Math.max(1.5, lineHeight * 0.14);
+            needSpace = differentLine || wordGap;
+          }
+        }
+      }
+      if (needSpace) joined += " ";
+    }
+    const start = joined.length;
+    joined += entry.text;
+    segments.push({ node: entry.node, start, end: joined.length });
+  }
+  const flags = regex.flags.includes("g") ? regex.flags : `${regex.flags}g`;
+  const matcher = new RegExp(regex.source, flags);
+  const hits = [];
+  let match,
+    guard = 0;
+  while ((match = matcher.exec(joined)) && guard++ < 5000) {
+    if (match.index === matcher.lastIndex) matcher.lastIndex++;
+    if (!match[0]) continue;
+    hits.push([match.index, match.index + match[0].length]);
+  }
+  return { segments, hits };
+}
+function paintSearchHitsInLayer(layer, pageNumber) {
+  if (!layer) return 0;
+  clearTextLayerSearchMarks(layer);
+  if (!searchRegex || !layer.childElementCount) return 0;
+  let { segments, hits } = collectTextLayerMatches(layer, searchRegex, { forceSpaces: false });
+  if (!hits.length && searchMatches.some((match) => match.page === pageNumber)) {
+    ({ segments, hits } = collectTextLayerMatches(layer, searchRegex, { forceSpaces: true }));
+  }
+  if (!hits.length) return 0;
+  const activeMatch = searchIndex >= 0 ? searchMatches[searchIndex] : null;
+  const activeOcc = activeMatch && activeMatch.page === pageNumber
+    ? Math.min(hits.length - 1, Math.max(0, activeMatch.occurrence ?? 0))
+    : -1;
+  const byNode = new Map();
+  let segStartIdx = 0;
+  for (let occ = 0; occ < hits.length; occ++) {
+    const [hitStart, hitEnd] = hits[occ];
+    while (segStartIdx < segments.length && segments[segStartIdx].end <= hitStart) segStartIdx++;
+    for (let s = segStartIdx; s < segments.length && segments[s].start < hitEnd; s++) {
+      const seg = segments[s];
+      const from = Math.max(0, hitStart - seg.start);
+      const to = Math.min(seg.end - seg.start, hitEnd - seg.start);
+      if (to <= from) continue;
+      let list = byNode.get(seg.node);
+      if (!list) byNode.set(seg.node, (list = []));
+      list.push({ from, to, occ });
+    }
+  }
+  for (const [node, pieces] of byNode) {
+    const text = node.nodeValue || "";
+    const fragment = document.createDocumentFragment();
+    let cursor = 0;
+    for (const piece of pieces) {
+      const from = Math.max(cursor, piece.from);
+      if (from > cursor) fragment.append(document.createTextNode(text.slice(cursor, from)));
+      if (piece.to > from) {
+        const mark = document.createElement("mark");
+        mark.className = piece.occ === activeOcc ? "search-hit active" : "search-hit";
+        mark.dataset.searchPage = String(pageNumber);
+        mark.dataset.searchOcc = String(piece.occ);
+        mark.textContent = text.slice(from, piece.to);
+        fragment.append(mark);
+        cursor = piece.to;
+      }
+    }
+    if (cursor < text.length) fragment.append(document.createTextNode(text.slice(cursor)));
+    node.parentNode?.replaceChild(fragment, node);
+  }
+  return hits.length;
+}
 function paintSearchHits() {
-  if (!searchRegex) return;
-  // Copia sin la bandera global para poder usar .test() sin arrastrar lastIndex.
-  const matcher = new RegExp(searchRegex.source, searchRegex.flags.replace("g", ""));
-  document
-    .querySelectorAll("#textLayer span")
-    .forEach((span) => span.classList.toggle("search-hit", matcher.test(span.textContent)));
+  if (reflowMode) return;
+  if (viewMode === "continuous") {
+    document.querySelectorAll("#continuousView .cont-page").forEach((slot) => {
+      const layer = slot.querySelector(".textLayer");
+      if (layer && layer.childElementCount) paintSearchHitsInLayer(layer, Number(slot.dataset.page));
+    });
+    return;
+  }
+  paintSearchHitsInLayer($("textLayer"), currentPage);
+  if (!$("facingWrap").hidden) paintSearchHitsInLayer($("facingTextLayer"), currentPage + 1);
+}
+function centerElementInViewer(el, { smooth = true } = {}) {
+  const viewer = $("viewer");
+  if (!viewer || !el) return;
+  const vRect = viewer.getBoundingClientRect();
+  const eRect = el.getBoundingClientRect();
+  if (!eRect.width && !eRect.height) return;
+  const targetTop = viewer.scrollTop + (eRect.top - vRect.top) - (viewer.clientHeight - eRect.height) / 2;
+  const targetLeft = viewer.scrollLeft + (eRect.left - vRect.left) - (viewer.clientWidth - eRect.width) / 2;
+  if (viewMode === "continuous") holdContinuousSync(smooth ? 700 : 250);
+  viewer.scrollTo({
+    top: Math.max(0, targetTop),
+    left: Math.max(0, targetLeft),
+    behavior: smooth ? "smooth" : "auto",
+  });
+}
+function focusActivePdfSearchHit(pageNumber, { smooth = true } = {}) {
+  let layer = null;
+  if (viewMode === "continuous") {
+    layer = $("continuousView")?.children[pageNumber - 1]?.querySelector(".textLayer") || null;
+  } else if (viewMode === "double" && !$("facingWrap").hidden && pageNumber === currentPage + 1) {
+    layer = $("facingTextLayer");
+  } else if (pageNumber === currentPage) {
+    layer = $("textLayer");
+  }
+  if (!layer) return false;
+  const mark = layer.querySelector("mark.search-hit.active") || layer.querySelector("mark.search-hit");
+  if (!mark) return false;
+  centerElementInViewer(mark, { smooth });
+  return true;
 }
 
 // ---- Vista previa al pasar el ratón ----
@@ -14531,6 +14690,7 @@ function collectPageMatches(text, regex, page, extra = {}) {
     const at = match.index;
     matches.push({
       page,
+      occurrence: matches.length,
       snippet: text.slice(Math.max(0, at - 42), at + match[0].length + 72).replace(/\s+/g, " ").trim(),
       ...extra,
     });
@@ -14632,9 +14792,10 @@ function clearSearch() {
   searchMatches = [];
   searchIndex = -1;
   if ($("searchInput")) $("searchInput").value = "";
-  document
-    .querySelectorAll("#textLayer span.search-hit, #facingTextLayer span.search-hit, #continuousView .textLayer span.search-hit")
-    .forEach((span) => span.classList.remove("search-hit"));
+  pendingSearchScroll = null;
+  clearTextLayerSearchMarks($("textLayer"));
+  clearTextLayerSearchMarks($("facingTextLayer"));
+  document.querySelectorAll("#continuousView .textLayer").forEach((layer) => clearTextLayerSearchMarks(layer));
   if (currentBook?.kind === "html") htmlState.frame?.contentWindow?.postMessage({ paperHtml: "findClear" }, "*");
   clearReflowSearchMarks($("reflowReader"));
   if (pdfDoc) refreshReflowSections();
@@ -14714,8 +14875,7 @@ async function search(query) {
     }
     const afterCurrent = searchMatches.findIndex((match) => match.page >= currentPage);
     searchIndex = afterCurrent < 0 ? 0 : afterCurrent;
-    await jumpToPage(searchMatches[searchIndex].page);
-    renderSearchResults();
+    await openSearchMatch(searchIndex);
     toast(`${searchMatches.length} coincidencia${searchMatches.length > 1 ? "s" : ""}`);
   } finally {
     showLoader(false);
@@ -14831,7 +14991,57 @@ async function openSearchMatch(index) {
     renderSearchResults();
     return;
   }
-  await jumpToPage(match.page);
+  if (reflowMode && pdfDoc) {
+    await jumpToPage(match.page);
+    const section = $("reflowReader")?.querySelector(`.reflow-page[data-page="${match.page}"]`);
+    if (section) {
+      $("reflowReader").querySelectorAll("mark.search-hit.active").forEach((m) => m.classList.remove("active"));
+      const marks = section.querySelectorAll("mark.search-hit");
+      const target = marks[Math.min(marks.length - 1, Math.max(0, match.occurrence ?? 0))];
+      if (target) {
+        target.classList.add("active");
+        centerElementInViewer(target);
+      }
+    }
+    renderSearchResults();
+    return;
+  }
+  if (viewMode === "continuous" && pdfDoc) {
+    const slot = $("continuousView")?.children[match.page - 1];
+    const layer = slot?.querySelector(".textLayer");
+    if (slot && continuousRendered.has(match.page) && layer?.childElementCount) {
+      if (match.page !== currentPage) {
+        navBackStack.push(currentPage);
+        if (navBackStack.length > 120) navBackStack.shift();
+        navForwardStack = [];
+        updateNavHistoryButtons();
+        syncCurrentFromScroll(match.page);
+      }
+      paintSearchHits();
+      if (!focusActivePdfSearchHit(match.page, { smooth: true })) scrollToContinuousPage(match.page);
+    } else {
+      pendingSearchScroll = { page: match.page, token: searchToken };
+      await jumpToPage(match.page, { smooth: false });
+      if (slot && !continuousRendered.has(match.page) && !contActive.has(slot)) {
+        contPending.delete(slot);
+        const control = { cancel() { this.cancelled = true; try { this.raster?.task.cancel(); } catch {} } };
+        contActive.set(slot, control);
+        await renderContinuousSlot(slot, control).finally(() => {
+          contActive.delete(slot);
+          pumpContinuous();
+        });
+      } else {
+        paintSearchHits();
+        focusActivePdfSearchHit(match.page, { smooth: false });
+      }
+    }
+    renderSearchResults();
+    return;
+  }
+  const alreadyVisible = match.page === currentPage || (viewMode === "double" && !$("facingWrap").hidden && match.page === currentPage + 1);
+  if (!alreadyVisible) await jumpToPage(match.page);
+  paintSearchHits();
+  focusActivePdfSearchHit(match.page, { smooth: true });
   renderSearchResults();
 }
 function navigateSearch(direction) {

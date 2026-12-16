@@ -592,3 +592,9 @@ html.ui4 .empty-open-btn { display: inline-flex; align-items: center; justify-co
 html.ui4 .empty-library-btn { min-height: 46px; padding: 0 18px; border: 1px solid var(--line-strong); border-radius: var(--r-pill); background: var(--surface-solid); color: var(--text); font-weight: 600; box-shadow: var(--shadow-1); }
 html.ui4 .empty-library-btn:hover:not(:disabled) { border-color: var(--accent-line); background: var(--soft); }
 html.ui4 .empty .empty-drop-hint { margin: 14px auto 0; color: var(--muted); font-size: 12.5px; }
+
+/* ---- 28. Resaltado exacto de búsqueda en capas de texto PDF ------------ */
+.textLayer mark.search-hit { display: inline; position: static; padding: 0; margin: 0; color: transparent; background: rgba(255, 213, 55, .48); border-radius: 2px; box-shadow: 0 0 0 1px rgba(217, 152, 0, .35); }
+.textLayer mark.search-hit.active { background: rgba(255, 138, 36, .58); box-shadow: 0 0 0 2px rgba(235, 98, 0, .92); }
+html[data-page-dark] .textLayer mark.search-hit { background: rgba(255, 213, 55, .38); box-shadow: 0 0 0 1px rgba(255, 213, 55, .6); }
+html[data-page-dark] .textLayer mark.search-hit.active { background: rgba(255, 146, 48, .55); box-shadow: 0 0 0 2px rgba(255, 168, 76, .95); }

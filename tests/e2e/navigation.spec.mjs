@@ -103,3 +103,63 @@ test("el tema se cambia desde Vista, la biblioteca y el menú; «Automático» s
   await page.reload();
   await expect.poll(theme).toBe("sepia");
 });
+
+test("Ctrl F resalta la coincidencia exacta en el PDF (página única y scroll continuo)", async ({ page }) => {
+  await openDoc(page, "refs.pdf");
+  await expect(page.locator("#textLayer span").first()).toBeAttached();
+
+  // En página única (vista por defecto), resalta en la página actual sin requerir cambio de página.
+  await page.keyboard.press("Control+f");
+  await page.fill("#paletteInput", "hook");
+  await expect(page.locator("#paletteList")).toContainText("Página 1");
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#findBar")).toBeVisible();
+  await expect(page.locator("#findBarCount")).toHaveText("1 / 3");
+  const activeSingle = page.locator("#textLayer mark.search-hit.active");
+  await expect(activeSingle).toHaveCount(1);
+  await expect(activeSingle).toHaveText(/^hook$/i);
+  await expect(activeSingle).toHaveAttribute("data-search-page", "1");
+
+  // Avanzar salta a la página 2 y mueve el resaltado activo entre las dos apariciones de esa página.
+  await page.click("#findBarNext");
+  await expect(page.locator("#findBarCount")).toHaveText("2 / 3");
+  await expect(page.locator("#textLayer mark.search-hit")).toHaveCount(2);
+  await expect(activeSingle).toHaveAttribute("data-search-page", "2");
+  await expect(activeSingle).toHaveAttribute("data-search-occ", "0");
+
+  await page.click("#findBarNext");
+  await expect(page.locator("#findBarCount")).toHaveText("3 / 3");
+  await expect(activeSingle).toHaveAttribute("data-search-page", "2");
+  await expect(activeSingle).toHaveAttribute("data-search-occ", "1");
+
+  await page.click("#findBarClose");
+  await expect(page.locator("#findBar")).toBeHidden();
+  await expect(page.locator("#textLayer mark.search-hit")).toHaveCount(0);
+
+  // En modo scroll continuo también resalta en su sitio y salta entre páginas y ocurrencias.
+  await page.click("#appearanceBtn");
+  await page.click('#appearancePopover [data-view-mode="continuous"]');
+  await page.keyboard.press("Escape");
+  await expect(page.locator('#continuousView .cont-page[data-page="2"] .textLayer span').first()).toBeAttached();
+
+  await page.keyboard.press("Control+f");
+  await page.fill("#paletteInput", "hook");
+  await expect(page.locator("#paletteList")).toContainText("Página 1");
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#findBar")).toBeVisible();
+  await expect(page.locator("#findBarCount")).toHaveText("1 / 3");
+  const activeCont = page.locator("#continuousView .textLayer mark.search-hit.active");
+  await expect(activeCont).toHaveCount(1);
+  await expect(activeCont).toHaveText(/^hook$/i);
+  await expect(activeCont).toHaveAttribute("data-search-page", "1");
+  await page.click("#findBarNext");
+  await expect(page.locator("#findBarCount")).toHaveText("2 / 3");
+  await expect(activeCont).toHaveAttribute("data-search-page", "2");
+  await expect(activeCont).toHaveAttribute("data-search-occ", "0");
+  await page.click("#findBarNext");
+  await expect(page.locator("#findBarCount")).toHaveText("3 / 3");
+  await expect(activeCont).toHaveAttribute("data-search-page", "2");
+  await expect(activeCont).toHaveAttribute("data-search-occ", "1");
+  await page.click("#findBarClose");
+  await expect(page.locator("#continuousView .textLayer mark.search-hit")).toHaveCount(0);
+});
