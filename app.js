@@ -14847,7 +14847,7 @@ function mainMenuSections() {
   const sections = [
     { title: "Documento", items: [
       { id: "library", icon: "library", label: "Biblioteca", run: () => $("homeBtn").click() },
-      { id: "link-folder", icon: "link", label: "Vincular carpeta del ordenador", when: linkedFoldersSupported(), run: linkComputerFolder },
+      { id: "link-folder", icon: "link", label: "Vincular carpeta", when: linkedFoldersSupported(), run: linkComputerFolder },
       { id: "search", icon: "search", label: "Buscar", keys: [mod, "F"], when: hasDoc, run: () => openPalette("", "search") },
       { id: "print", icon: "printer", label: "Imprimir", when: hasPdf || currentBook?.kind === "html", run: printDocument },
       { id: "pdf", icon: "download", label: isXfaDocument() || isFormDocument() ? "Guardar formulario" : "Guardar PDF anotado", when: hasPdf, run: exportAnnotatedPdf },
