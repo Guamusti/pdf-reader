@@ -390,7 +390,7 @@ html.ui4 .toolbar .btn.icon, html.ui4 .footer .btn.icon { min-width: var(--ctl);
 /* ---- 20. Capas del documento ------------------------------------------ */
 html.ui4 .layer-count { margin-left: 6px; color: var(--faint); font-weight: 600; letter-spacing: 0; text-transform: none; }
 html.ui4 .layer-tools { display: flex; gap: 4px; }
-html.ui4 .layer-tools button { min-height: 24px; padding: 0 8px; border: 1px solid var(--line-strong); border-radius: var(--r-pill); background: transparent; color: var(--muted); font: 600 11px/1 inherit; cursor: pointer; }
+html.ui4 .layer-tools button { min-height: 24px; padding: 0 8px; border: 1px solid var(--line-strong); border-radius: var(--r-pill); background: transparent; color: var(--muted); font-family: inherit; font-weight: 600; font-size: 11px; line-height: 1; cursor: pointer; }
 html.ui4 .layer-tools button:hover { border-color: var(--accent-line); color: var(--accent); background: var(--accent-soft); }
 html.ui4 .layer-list { display: grid; gap: 1px; margin-top: 6px; max-height: 320px; overflow: auto; }
 html.ui4 .layer-row { display: flex; align-items: center; gap: 9px; min-height: 32px; padding: 4px 8px 4px calc(8px + var(--depth, 0) * 14px); border-radius: var(--r-sm); font-size: 13px; cursor: pointer; }
@@ -414,7 +414,7 @@ body.html-original .viewer { overflow: hidden; }
 .reflow-reader mark.search-hit.active { background: #ff9632; color: #111; outline: 2px solid #ff9632; }
 
 /* ---- 21. Carpetas vinculadas del ordenador ---------------------------- */
-html.ui4 .lib-link { min-height: 42px; display: inline-flex; align-items: center; gap: 8px; padding: 0 14px; border: 1px solid var(--line-strong); border-radius: var(--r-md); background: var(--surface-solid); color: var(--text); font: 600 14px/1 inherit; box-shadow: var(--shadow-1); cursor: pointer; }
+html.ui4 .lib-link { min-height: 42px; display: inline-flex; align-items: center; gap: 8px; padding: 0 14px; border: 1px solid var(--line-strong); border-radius: var(--r-md); background: var(--surface-solid); color: var(--text); font-family: inherit; font-weight: 600; font-size: 14px; line-height: 1; box-shadow: var(--shadow-1); cursor: pointer; }
 html.ui4 .lib-link[hidden] { display: none; }
 html.ui4 .lib-link:hover { border-color: var(--accent-line); background: var(--soft); color: var(--accent); }
 html.ui4 .lib-link .ui-icon { width: 17px; height: 17px; }
@@ -424,7 +424,7 @@ html.ui4 .lib-notice[hidden] { display: none; }
 html.ui4 .lib-notice-icon { display: grid; place-items: center; width: 30px; height: 30px; border-radius: var(--r-sm); background: var(--accent); color: var(--accent-ink); }
 html.ui4 .lib-notice-icon .ui-icon { width: 16px; height: 16px; }
 html.ui4 .lib-notice-text { flex: 1 1 260px; }
-html.ui4 .lib-notice-btn { min-height: 34px; padding: 0 14px; border: 0; border-radius: var(--r-sm); background: var(--accent); color: var(--accent-ink); font: 650 13px/1 inherit; cursor: pointer; }
+html.ui4 .lib-notice-btn { min-height: 34px; padding: 0 14px; border: 0; border-radius: var(--r-sm); background: var(--accent); color: var(--accent-ink); font-family: inherit; font-weight: 650; font-size: 13px; line-height: 1; cursor: pointer; }
 html.ui4 .lib-folder.is-linked .lib-folder-body { background: color-mix(in srgb, var(--accent) 10%, var(--soft-2)) !important; border-color: var(--accent-line) !important; }
 html.ui4 .lib-folder.is-linked .lib-folder-tab { background: color-mix(in srgb, var(--accent) 10%, var(--soft-2)) !important; border-color: var(--accent-line) !important; }
 html.ui4 .lib-linked-tag { display: inline-flex; align-items: center; gap: 4px; color: var(--accent) !important; font-weight: 600; }
@@ -499,3 +499,34 @@ html.ui4 .lib-grid[data-view="list"] .lib-remove:hover { background: color-mix(i
 html.ui4 .lib-path-actions { display: flex; gap: 8px; }
 html.ui4 .lib-unlink:hover:not(:disabled) { border-color: color-mix(in srgb, var(--danger) 45%, var(--line)) !important; color: var(--danger) !important; background: color-mix(in srgb, var(--danger) 8%, var(--surface-solid)) !important; }
 @media (max-width: 600px) { html.ui4 .lib-path-actions .lib-new-folder span { display: none; } }
+
+/* ---- 23. Cabecera de la biblioteca agrupada --------------------------- */
+/* «Añadir ▾»: botón principal con su desplegable pegado. */
+html.ui4 .lib-add-group { display: inline-flex; align-items: stretch; border-radius: var(--r-md); box-shadow: 0 1px 2px color-mix(in srgb, var(--accent) 45%, transparent); }
+html.ui4 .lib-add-group .lib-add { border-radius: var(--r-md) 0 0 var(--r-md) !important; box-shadow: none !important; padding-right: 14px !important; }
+html.ui4 .lib-add-more { width: 38px; min-height: 42px; display: grid; place-items: center; border: 0; border-left: 1px solid color-mix(in srgb, var(--accent-ink) 28%, transparent); border-radius: 0 var(--r-md) var(--r-md) 0; background: var(--accent); color: var(--accent-ink); cursor: pointer; }
+html.ui4 .lib-add-more:hover { filter: brightness(1.08); }
+html.ui4 .lib-add-more .ui-icon { width: 16px; height: 16px; }
+@media (max-width: 760px) { html.ui4 .lib-add-group .lib-add { width: 42px !important; padding: 0 !important; justify-content: center; } html.ui4 .lib-add-group .lib-add > span:last-child { display: none; } }
+/* Barra de búsqueda: orden y vista juntos, como un único control. */
+html.ui4 .lib-toolbar-end { display: inline-flex !important; align-items: center; gap: 0 !important; padding: 3px; border-radius: var(--r-md); background: var(--soft-2); }
+html.ui4 .lib-toolbar-end .lib-select { min-height: 32px !important; border: 0 !important; background-color: transparent !important; box-shadow: none !important; padding-right: 28px !important; font-weight: 600; }
+html.ui4 .lib-toolbar-end .lib-select:focus { box-shadow: none !important; }
+html.ui4 .lib-toolbar-end .lib-view { padding: 0 !important; margin-left: 2px; border-left: 1px solid var(--line-strong) !important; border-radius: 0 !important; padding-left: 4px !important; background: transparent !important; }
+/* Ruta: ocupa lo que haya y el último nivel se abrevia si no cabe. */
+html.ui4 .lib-path { display: flex; align-items: center; gap: 12px; min-height: 40px; }
+html.ui4 .lib-crumbs { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; flex-wrap: nowrap; overflow: hidden; }
+html.ui4 .lib-crumb { flex: 0 1 auto; min-width: 0; max-width: 220px; }
+html.ui4 .lib-crumb span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+html.ui4 .lib-crumb.is-current { max-width: none; flex-shrink: 1; }
+html.ui4 .lib-crumb-sep { flex: 0 0 auto; }
+html.ui4 .lib-crumb-more { flex: 0 0 auto; min-width: 30px; justify-content: center; font-weight: 700; letter-spacing: .05em; }
+html.ui4 .lib-path-actions { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; }
+html.ui4 .lib-path-chip { display: inline-flex; align-items: center; gap: 7px; min-height: 34px; padding: 0 10px 0 12px; border: 1px solid color-mix(in srgb, #2f9e7a 40%, var(--line)); border-radius: var(--r-pill); background: color-mix(in srgb, #2f9e7a 12%, transparent); color: color-mix(in srgb, #2f9e7a 70%, var(--text)); font-family: inherit; font-weight: 600; font-size: 12.5px; line-height: 1; cursor: pointer; }
+html.ui4 .lib-path-chip .ui-icon { width: 14px; height: 14px; }
+html.ui4 .lib-path-chip .ui-icon:last-child { opacity: .55; transition: transform .3s var(--ease), opacity .15s; }
+html.ui4 .lib-path-chip:hover .ui-icon:last-child { opacity: 1; transform: rotate(90deg); }
+html.ui4 .lib-path-more { display: inline-flex; align-items: center; gap: 6px; min-height: 34px; padding: 0 12px; border: 1px solid var(--line-strong); border-radius: var(--r-pill); background: var(--surface-solid); color: var(--text); font-family: inherit; font-weight: 600; font-size: 12.5px; line-height: 1; cursor: pointer; }
+html.ui4 .lib-path-more:hover { border-color: var(--accent-line); color: var(--accent); }
+html.ui4 .lib-path-more .ui-icon { width: 15px; height: 15px; }
+@media (max-width: 600px) { html.ui4 .lib-path-chip span, html.ui4 .lib-path-more span { display: none; } html.ui4 .lib-path-chip, html.ui4 .lib-path-more { padding: 0 9px; } }

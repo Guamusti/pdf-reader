@@ -885,13 +885,26 @@ async function unlinkComputerFolder(rootId) {
   else renderLibrary();
   toast(`«${root.name}» ya no está vinculada`);
 }
-// Botones de la fila de la ruta: dentro de una carpeta vinculada, «Actualizar»
-// y «Desvincular»; en el resto, «Nueva carpeta».
+// Ruta: con muchos niveles se abrevia («Biblioteca › … › ECO › Tema 1»); el
+// «…» despliega los niveles ocultos.
+function libraryCrumbs(path, crumb, folder) {
+  const sep = '<span class="lib-crumb-sep" aria-hidden="true">›</span>';
+  const all = [crumb("", "Biblioteca", !folder), ...path.map((item, index) => crumb(item.id, item.name, index === path.length - 1))];
+  if (path.length <= 3) return all.join(sep);
+  const hidden = path.slice(0, -2);
+  return [all[0], `<button type="button" class="lib-crumb lib-crumb-more" data-crumbs-more="${escapeHtml(hidden.map((item) => item.id).join(","))}" title="${escapeHtml(hidden.map((item) => item.name).join(" › "))}" aria-label="Más carpetas: ${escapeHtml(hidden.map((item) => item.name).join(", "))}">…</button>`, ...all.slice(-2)].join(sep);
+}
+// Lado derecho de la ruta, dentro de una carpeta: en las del ordenador, su
+// estado («En tu ordenador · hace 3 min», que al pulsarlo actualiza) y, en
+// todas, «⋯» con lo que se puede hacer con la carpeta.
 function linkedPathActions(folder, folders = libraryFolders()) {
-  const linked = folder ? folders.find((item) => item.id === folder)?.linked : null;
+  if (!folder) return "";
+  const linked = folders.find((item) => item.id === folder)?.linked;
   const root = linked ? linkedRoots.get(linked) : null;
-  if (!root) return `<button type="button" class="lib-new-folder" data-folder-new>${iconSvg("plus")}<span>Nueva carpeta</span></button>`;
-  return `<span class="lib-path-actions"><button type="button" class="lib-new-folder" data-link-refresh="${escapeHtml(root.id)}" title="Buscar documentos nuevos, cambiados o borrados en «${escapeHtml(root.name)}»">${iconSvg("rotate")}<span>Actualizar</span></button><button type="button" class="lib-new-folder lib-unlink" data-link-unlink="${escapeHtml(root.id)}" title="Quitar «${escapeHtml(root.name)}» de la biblioteca (no borra nada del ordenador)">${iconSvg("close")}<span>Desvincular</span></button></span>`;
+  const chip = root
+    ? `<button type="button" class="lib-path-chip" data-link-refresh="${escapeHtml(root.id)}" title="Buscar documentos nuevos, cambiados o borrados en «${escapeHtml(root.name)}»">${iconSvg("link")}<span>En tu ordenador${root.scannedAt ? ` · ${escapeHtml(relativeTime(root.scannedAt))}` : ""}</span>${iconSvg("rotate")}</button>`
+    : "";
+  return `<span class="lib-path-actions">${chip}<button type="button" class="lib-path-more" data-folder-menu="${escapeHtml(folder)}" aria-label="Opciones de esta carpeta" title="Opciones de esta carpeta">${iconSvg("more")}<span>Carpeta</span></button></span>`;
 }
 // Elegir qué carpeta desvincular (si hay varias).
 async function chooseUnlink() {
@@ -1178,8 +1191,7 @@ async function runRestore(file) {
   if (pendingRestoreFile) $("restorePassphrase")?.focus();
 }
 function bindDataPanel() {
-  setIcon("libraryDataBtn", "database");
-  $("libraryDataBtn").onclick = openDataPanel;
+
   $("closeData").onclick = closeDataPanel;
   const panel = $("dataPanel");
   panel.addEventListener("pointerdown", (event) => {
@@ -1960,7 +1972,7 @@ async function renderLibrary() {
   const path = folderPath(folder, folders);
   const crumb = (id, label, current) => `<button type="button" class="lib-crumb${current ? " is-current" : ""}" data-folder-open="${escapeHtml(id)}" data-folder-drop="${escapeHtml(id)}"${current ? ' aria-current="page"' : ""}>${id ? iconSvg("folder") : iconSvg("library")}<span>${escapeHtml(label)}</span></button>`;
   setHtml($("libraryPath"), books.length || folders.length
-    ? `<nav class="lib-crumbs" aria-label="Carpetas">${[crumb("", "Biblioteca", !folder), ...path.map((item, index) => crumb(item.id, item.name, index === path.length - 1))].join('<span class="lib-crumb-sep" aria-hidden="true">›</span>')}</nav>${linkedPathActions(folder, folders)}`
+    ? `<nav class="lib-crumbs" aria-label="Carpetas">${libraryCrumbs(path, crumb, folder)}</nav>${linkedPathActions(folder, folders)}`
     : "");
   $("libraryPath").hidden = !(books.length || folders.length);
   setHtml($("libraryFilters"), books.length
@@ -2014,20 +2026,41 @@ async function addFiles(files) {
 }
 function bindLibrary() {
   setIcon("closeLibrary", "close");
-  if (linkedFoldersSupported()) {
-    $("libraryLinkBtn").hidden = false;
-    $("libraryLinkBtn").innerHTML = `${iconSvg("link")}<span>Vincular carpeta</span>`;
-    $("libraryLinkBtn").onclick = linkComputerFolder;
-  }
+  // «Añadir ▾»: documentos, carpeta del ordenador o carpeta nueva.
+  setIcon("libraryAddMore", "chevronDown");
+  $("libraryAddMore").onclick = (event) => {
+    event.stopPropagation();
+    if ($("libraryMenu")) return closeLibraryMenu();
+    const here = currentLibraryFolder();
+    const inLinked = Boolean(folderById(here)?.linked);
+    openLibraryMenu($("libraryAddMore"), [
+      { heading: "Añadir a la biblioteca" },
+      { label: "Documentos del ordenador…", icon: "file", run: () => $("fileInput").click() },
+      ...(linkedFoldersSupported() ? [{ label: "Vincular carpeta del ordenador…", icon: "link", run: linkComputerFolder }] : []),
+      ...(inLinked
+        ? []
+        : [{ label: here ? `Nueva carpeta en «${folderById(here).name}»` : "Nueva carpeta", icon: "folder", run: async () => {
+            const name = await askName({ title: here ? `Nueva carpeta en «${folderById(here).name}»` : "Nueva carpeta" });
+            if (name) createFolder(name, here), renderLibrary();
+          } }]),
+    ]);
+  };
+  // Ajustes: tema de la app y copia de seguridad, en un solo menú.
+  setIcon("librarySettingsBtn", "sliders");
+  $("librarySettingsBtn").onclick = (event) => {
+    event.stopPropagation();
+    if ($("libraryMenu")) return closeLibraryMenu();
+    openLibraryMenu($("librarySettingsBtn"), [
+      { heading: "Tema de la app" },
+      ...APP_THEMES.map(([id, label, icon]) => ({ label, icon, checked: id === themeChoice, run: () => setTheme(id) })),
+      { heading: "Tus datos" },
+      { label: "Copia de seguridad y sincronización", icon: "database", run: openDataPanel },
+    ]);
+  };
   $("libraryNotice").addEventListener("click", (event) => {
     const grant = event.target.closest("[data-link-grant]");
     if (grant) refreshLinkedRoot(grant.dataset.linkGrant, { interactive: true });
   });
-  $("libraryThemeBtn").onclick = (event) => {
-    event.stopPropagation();
-    if ($("libraryMenu")) return closeLibraryMenu();
-    openLibraryMenu($("libraryThemeBtn"), [{ heading: "Tema de la app" }, ...APP_THEMES.map(([id, label, icon]) => ({ label, icon, checked: id === themeChoice, run: () => setTheme(id) }))]);
-  };
   $("libraryAddIcon").innerHTML = iconSvg("plus");
   $("librarySearchIcon").innerHTML = iconSvg("search");
   document.querySelector('[data-library-view="grid"]').innerHTML = iconSvg("grid");
@@ -2051,6 +2084,11 @@ function bindLibrary() {
     if (!event.target.closest("#libraryMenu")) closeLibraryMenu();
     const move = event.target.closest("[data-move-book]");
     if (move) return openMoveBookMenu(move, decodeURIComponent(move.dataset.moveBook));
+    const crumbsMore = event.target.closest("[data-crumbs-more]");
+    if (crumbsMore) {
+      const ids = crumbsMore.dataset.crumbsMore.split(",");
+      return openLibraryMenu(crumbsMore, ids.map((id, index) => ({ label: folderById(id)?.name || "", icon: "folder", depth: index, run: () => openLibraryFolder(id) })));
+    }
     const linkRefresh = event.target.closest("[data-link-refresh]");
     if (linkRefresh) return refreshLinkedRoot(linkRefresh.dataset.linkRefresh);
     const linkUnlink = event.target.closest("[data-link-unlink]");

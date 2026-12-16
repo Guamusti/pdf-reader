@@ -55,7 +55,8 @@ test("vincular una carpeta: subcarpetas, documentos, abrir, actualizar y desvinc
   });
   await pickUniversity(page);
   await page.click("#homeBtn");
-  await page.click("#libraryLinkBtn");
+  await page.click("#libraryAddMore");
+  await page.locator("#libraryMenu button", { hasText: "Vincular carpeta del ordenador" }).click();
   // Se entra en la carpeta vinculada, con sus subcarpetas (solo las que
   // tienen documentos) y los documentos sueltos.
   await expect(page.locator(".lib-crumb.is-current")).toHaveText("00. Universidad");
@@ -93,7 +94,8 @@ test("vincular una carpeta: subcarpetas, documentos, abrir, actualizar y desvinc
   await page.locator("#library .lib-folder", { hasText: "Cálculo" }).locator(".lib-folder-open").click();
   await expect(books(page)).toHaveText(["apuntes", "examen"]);
 
-  // Se recuerda al volver a abrir la app.
+  // Se recuerda al volver a abrir la app (tras guardar la carpeta actual).
+  await page.waitForTimeout(800);
   await page.reload();
   await page.click("#homeBtn");
   // La biblioteca vuelve a abrirse donde se dejó (dentro de «Cálculo»).
@@ -107,9 +109,14 @@ test("vincular una carpeta: subcarpetas, documentos, abrir, actualizar y desvinc
 
   // Dentro de la carpeta vinculada, la fila de la ruta ofrece «Actualizar» y
   // «Desvincular» (en lugar de «Nueva carpeta»). Ya se está dentro.
-  await expect(page.locator("[data-link-refresh]")).toBeVisible();
-  await expect(page.locator("[data-link-unlink]")).toHaveText("Desvincular");
-  await expect(page.locator("[data-folder-new]")).toHaveCount(0);
+  await expect(page.locator("[data-link-refresh]")).toContainText("En tu ordenador");
+  await page.click(".lib-path-more");
+  await expect(page.locator("#libraryMenu button", { hasText: "Desvincular de la biblioteca" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  // «Añadir ▾» no ofrece crear carpetas dentro de una carpeta del ordenador.
+  await page.click("#libraryAddMore");
+  await expect(page.locator("#libraryMenu button", { hasText: "Nueva carpeta" })).toHaveCount(0);
+  await page.keyboard.press("Escape");
   // Una subcarpeta también puede desvincular su carpeta raíz.
   await page.locator("#library .lib-folder", { hasText: "Cálculo" }).locator("[data-folder-menu]").click();
   await expect(page.locator("#libraryMenu button", { hasText: "Desvincular «00. Universidad»" })).toBeVisible();
@@ -135,7 +142,8 @@ test("si el navegador olvida el permiso: aviso en la biblioteca y «Dar acceso»
   await writeTree(page, { "00. Universidad/tema.pdf": pdf });
   await pickUniversity(page);
   await page.click("#homeBtn");
-  await page.click("#libraryLinkBtn");
+  await page.click("#libraryAddMore");
+  await page.locator("#libraryMenu button", { hasText: "Vincular carpeta del ordenador" }).click();
   await page.locator("#library .lib-book", { hasText: "tema" }).locator(".lib-open").click();
   await expect(page.locator("#textLayer")).toContainText("Dimensions");
   // Al volver a abrir la app, Chrome pide el permiso de nuevo.

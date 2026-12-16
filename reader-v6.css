@@ -114,7 +114,7 @@ body.reader-chrome-hidden .split-pane { top: 0; }
 .split-head .split-doc:hover { border-color: color-mix(in srgb, var(--muted) 45%, var(--line)); }
 .split-nav, .split-zoom { flex: 0 0 auto; display: flex; align-items: center; height: 34px; padding: 0 2px; border: 1px solid var(--line); border-radius: 10px; background: var(--soft); white-space: nowrap; }
 .split-nav { gap: 0; }
-.split-nav input { width: 34px; height: 26px; min-height: 26px; padding: 0; border: 0; border-radius: 6px; background: var(--surface-solid); color: var(--text); text-align: center; font: 600 12.5px/1 inherit; font-variant-numeric: tabular-nums; -moz-appearance: textfield; appearance: textfield; }
+.split-nav input { width: 34px; height: 26px; min-height: 26px; padding: 0; border: 0; border-radius: 6px; background: var(--surface-solid); color: var(--text); text-align: center; font-family: inherit; font-weight: 600; font-size: 12.5px; line-height: 1; font-variant-numeric: tabular-nums; -moz-appearance: textfield; appearance: textfield; }
 .split-nav input::-webkit-outer-spin-button, .split-nav input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
 .split-nav #splitCount { padding: 0 6px 0 5px; color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .split-head .split-nav .btn.icon, .split-head .split-zoom .btn.icon { width: 28px; min-width: 28px; height: 28px; min-height: 28px; padding: 0; border: 0; border-radius: 7px; background: transparent; }
@@ -282,7 +282,7 @@ body:not(.has-doc) .toolbar .mobile-more-btn { display: none !important; }
 }
 
 /* ---- v7: volver tras saltar a una referencia ---- */
-.return-chip { position: fixed; z-index: 160; left: 50%; bottom: calc(max(14px, env(safe-area-inset-bottom)) + 64px); transform: translateX(-50%); display: inline-flex; align-items: center; gap: 7px; min-height: 38px; padding: 0 14px 0 11px; border: 1px solid var(--line); border-radius: 999px; background: var(--text); color: var(--surface-solid); box-shadow: 0 10px 28px rgba(0, 0, 0, .22); font: 600 13px/1 inherit; cursor: pointer; animation: return-chip-in .18s ease; }
+.return-chip { position: fixed; z-index: 160; left: 50%; bottom: calc(max(14px, env(safe-area-inset-bottom)) + 64px); transform: translateX(-50%); display: inline-flex; align-items: center; gap: 7px; min-height: 38px; padding: 0 14px 0 11px; border: 1px solid var(--line); border-radius: 999px; background: var(--text); color: var(--surface-solid); box-shadow: 0 10px 28px rgba(0, 0, 0, .22); font-family: inherit; font-weight: 600; font-size: 13px; line-height: 1; cursor: pointer; animation: return-chip-in .18s ease; }
 .return-chip[hidden] { display: none; }
 .return-chip .ui-icon { width: 16px; height: 16px; }
 body.reader-chrome-hidden .return-chip, body.footer-is-minimized .return-chip { bottom: calc(max(14px, env(safe-area-inset-bottom)) + 8px); }
@@ -925,7 +925,7 @@ html.ui4 :is(.study, .shortcuts) { padding-top: max(16px, var(--safe-top, 0px));
     background: var(--text) !important;
     color: var(--surface-solid) !important;
     box-shadow: -10px 0 12px var(--surface-solid), 12px 0 0 var(--surface-solid);
-    font: 650 13px/1 inherit;
+    font-family: inherit; font-weight: 650; font-size: 13px; line-height: 1;
   }
   html.ui4 .ink-strip [data-strip-close]::after { content: "Listo"; }
   html.ui4 .ink-strip [data-strip-close] .ui-icon { width: 16px; height: 16px; }
@@ -993,7 +993,7 @@ canvas.page-detail { position: absolute; z-index: 0; display: block; max-width: 
 /* Paleta: pestañas «Buscar» y «Acciones». */
 .palette-card { grid-template-rows: auto auto minmax(0, 1fr) auto !important; }
 .palette-tabs { display: flex; gap: 4px; padding: 10px 12px 0; }
-.palette-tabs button { display: inline-flex; align-items: center; gap: 8px; min-height: 32px; padding: 0 12px; border: 0; border-radius: 9px; background: transparent; color: var(--muted); font: 600 13px/1 inherit; cursor: pointer; }
+.palette-tabs button { display: inline-flex; align-items: center; gap: 8px; min-height: 32px; padding: 0 12px; border: 0; border-radius: 9px; background: transparent; color: var(--muted); font-family: inherit; font-weight: 600; font-size: 13px; line-height: 1; cursor: pointer; }
 .palette-tabs button:hover { color: var(--text); background: var(--soft); }
 .palette-tabs button[aria-selected="true"] { background: var(--text); color: var(--surface-solid); }
 .palette-tabs kbd { padding: 2px 5px; border: 1px solid color-mix(in srgb, currentColor 28%, transparent); border-radius: 5px; background: transparent; color: inherit; font: 600 10px/1 ui-monospace, Menlo, monospace; opacity: .75; }

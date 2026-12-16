@@ -94,7 +94,7 @@ test("el tema se cambia desde Vista, la biblioteca y el menú; «Automático» s
   await page.keyboard.press("Escape");
   // Biblioteca.
   await page.click("#homeBtn");
-  await page.click("#libraryThemeBtn");
+  await page.click("#librarySettingsBtn");
   await expect(page.locator("#libraryMenu button.is-checked")).toHaveText("Automático");
   await page.locator("#libraryMenu button", { hasText: "Sepia" }).click();
   expect(await theme()).toBe("sepia");

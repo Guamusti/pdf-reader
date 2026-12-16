@@ -10,7 +10,8 @@ const tiles = (page) => page.locator("#library .lib-folder .lib-name");
 const books = (page) => page.locator("#library .lib-book .lib-name");
 const crumbs = (page) => page.locator("#libraryPath .lib-crumb span");
 async function newFolder(page, name) {
-  await page.click("[data-folder-new]");
+  await page.click("#libraryAddMore");
+  await page.locator("#libraryMenu button", { hasText: "Nueva carpeta" }).click();
   await page.locator(".lib-dialog input").fill(name);
   await page.keyboard.press("Enter");
   await expect(page.locator(".lib-dialog")).toHaveCount(0);
