@@ -16349,12 +16349,14 @@ readingStatsRefreshTimer = setInterval(() => flushReadingSession(false), 15_000)
     .querySelector(`[data-reader-margin="${margin}"]`)
     ?.classList.add("active");
   await openDb();
+  // Antes que nada: sin ellas, las carpetas vinculadas no existirían aún y la
+  // biblioteca olvidaría la carpeta en la que se estaba.
+  await loadLinkedRoots().catch((error) => console.warn("No se pudieron cargar las carpetas vinculadas", error));
   await migrateLegacyDocumentIds();
   bindLaunchQueue();
   await renderLibrary();
   const books = (await dbAll()).sort((a, b) => bookOpenedAt(b) - bookOpenedAt(a));
   if (books.length) requestPersistentStorage();
-  await loadLinkedRoots();
   const first = books[0] && isLinkedId(books[0].id) && !(await linkedRootGranted(books[0].linked?.root)) ? null : books[0];
   if (first) openStored(first.id, { record: first });
   refreshLinkedRoots({ quiet: true });
