@@ -324,4 +324,64 @@ test.describe("búsqueda, índice vivo y atajos en HTML", () => {
     await openHtml(page, { name: "dinamica.html", body });
     await expect(page.locator("#outlineList .outline-name")).toHaveText(["Sección dinámica", "Subsección dinámica"]);
   });
+
+  test("selector Original/Lectura, oculta controles PDF, barra flotante y marcadores de posición", async ({ page }) => {
+    const body = `<!doctype html><html><head><meta charset="utf-8"><title>Documento de prueba</title></head><body>
+<h1>Inicio</h1>${filler(8)}
+<h2>Desarrollo</h2><p>Aquí aparece la palabra clave <b>esmeralda</b> por primera vez.</p>${filler(12)}
+<h2 id="final">Desenlace</h2><p>Aquí reaparece esmeralda al final.</p>${filler(10)}
+</body></html>`;
+    await openHtml(page, { name: "controles.html", body });
+    await expect(page.locator("#loader")).toBeHidden();
+    const f = frame(page);
+
+    // Selector rápido en el pie y controles de paginación PDF ocultos.
+    await expect(page.locator("#htmlModeSwitch")).toBeVisible();
+    await expect(page.locator('#htmlModeSwitch [data-html-view="original"]')).toHaveAttribute("aria-checked", "true");
+    await expect(page.locator("#prevBtn")).toBeHidden();
+    await expect(page.locator("#nextBtn")).toBeHidden();
+    await expect(page.locator("#toolbarPrev")).toBeHidden();
+    await expect(page.locator("#toolbarNext")).toBeHidden();
+
+    await page.click('#htmlModeSwitch [data-html-view="reflow"]');
+    await expect(page.locator("#reflowReader.is-html")).toBeVisible();
+    await expect(page.locator('#htmlModeSwitch [data-html-view="reflow"]')).toHaveAttribute("aria-checked", "true");
+    await page.click('#htmlModeSwitch [data-html-view="original"]');
+    await expect(page.locator("body.html-original iframe.html-frame")).toBeVisible();
+    await expect(page.locator('#htmlModeSwitch [data-html-view="original"]')).toHaveAttribute("aria-checked", "true");
+
+    // Barra flotante de búsqueda activa y botón de cierre.
+    await page.click("#paletteBtn");
+    await page.fill("#paletteInput", "esmeralda");
+    await page.keyboard.press("Enter");
+    await expect(page.locator("#findBar")).toBeVisible();
+    await expect(page.locator("#findBarQuery")).toHaveText("esmeralda");
+    await expect(page.locator("#findBarCount")).toHaveText("1 / 2");
+    await page.click("#findBarNext");
+    await expect(page.locator("#findBarCount")).toHaveText("2 / 2");
+    await expect(f.locator('mark[data-paper-hit="1"]')).toHaveClass(/paper-hit-active/);
+    await page.click("#findBarClose");
+    await expect(page.locator("#findBar")).toBeHidden();
+    await expect(f.locator("mark[data-paper-hit]")).toHaveCount(0);
+
+    // Marcadores por posición en HTML.
+    await f.locator("#final").scrollIntoViewIfNeeded();
+    await f.locator("body").evaluate(() => {
+      document.getElementById("final").scrollIntoView({ behavior: "auto", block: "start" });
+      window.dispatchEvent(new Event("scroll"));
+    });
+    await expect(page.locator('#outlineList .outline-item.active .outline-name')).toHaveText("Desenlace");
+    await page.click("#mobileMoreBtn");
+    await page.click('[data-mm="bookmark"]');
+    await expect(page.locator("#bookmarkBtn")).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator("#bookmarkList .bookmark")).toHaveCount(1);
+
+    await f.locator("body").evaluate(() => {
+      window.scrollTo(0, 0);
+      window.dispatchEvent(new Event("scroll"));
+    });
+    await expect(page.locator('#outlineList .outline-item.active .outline-name')).toHaveText("Inicio");
+    await page.click("#bookmarkList .bookmark");
+    await expect(page.locator('#outlineList .outline-item.active .outline-name')).toHaveText("Desenlace");
+  });
 });

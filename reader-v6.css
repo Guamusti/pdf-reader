@@ -149,8 +149,8 @@ body.split-resizing { user-select: none; cursor: col-resize; }
 @media (max-width: 599px) { .split-pane { display: none !important; } body.split-open .viewer { margin-right: 0; } }
 
 /* ---- v7: recortes para la IA y menú de preguntas ---- */
-.area-mark { position: absolute; z-index: 6; border: 2px dashed #3b7cff; border-radius: 4px; background: rgba(59, 124, 255, .08); pointer-events: none; }
-.area-mark span { position: absolute; top: 3px; left: 3px; min-width: 20px; height: 20px; padding: 0 5px; display: grid; place-items: center; border-radius: 99px; background: #3b7cff; color: #fff; font: 700 11px/1 -apple-system, BlinkMacSystemFont, sans-serif; box-shadow: 0 1px 4px rgba(0, 0, 0, .25); }
+.area-mark { position: absolute; z-index: 6; border: 2px dashed var(--accent, #3b7cff); border-radius: 4px; background: var(--accent-soft, rgba(59, 124, 255, .08)); pointer-events: none; }
+.area-mark span { position: absolute; top: 3px; left: 3px; min-width: 20px; height: 20px; padding: 0 5px; display: grid; place-items: center; border-radius: 99px; background: var(--accent, #3b7cff); color: var(--accent-ink, #fff); font: 700 11px/1 -apple-system, BlinkMacSystemFont, sans-serif; box-shadow: 0 1px 4px rgba(0, 0, 0, .25); }
 
 .prompt-menu { position: fixed; z-index: 115; width: min(320px, calc(100vw - 16px)); padding: 6px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface-solid); color: var(--text); box-shadow: var(--shadow); font-size: 13.5px; }
 .prompt-menu[hidden] { display: none; }
@@ -197,7 +197,7 @@ body.reader-chrome-hidden .board-pane { top: 0; }
 .bd-group + .bd-group { padding-left: 8px; border-left: 1px solid var(--bd-line); }
 .board-head .btn.icon { width: 32px; min-height: 32px; padding: 0; border: 0; border-radius: 8px; background: transparent; color: var(--bd-text); }
 .board-head .btn.icon:hover { background: var(--bd-hover); }
-.board-head .btn.icon[aria-pressed="true"] { background: #3b7cff; color: #fff; }
+.board-head .btn.icon[aria-pressed="true"] { background: var(--accent, #3b7cff); color: var(--accent-ink, #fff); }
 .board-head .btn.icon:disabled { opacity: .35; cursor: default; background: transparent; }
 .board-head .ui-icon { width: 17px; height: 17px; }
 .bd-swatch { width: 22px; height: 22px; margin: 0 1px; padding: 0; border: 2px solid transparent; border-radius: 99px; background: var(--swatch); box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .25); cursor: pointer; }
@@ -289,10 +289,10 @@ body.reader-chrome-hidden .return-chip, body.footer-is-minimized .return-chip { 
 @keyframes return-chip-in { from { opacity: 0; transform: translate(-50%, 8px); } }
 
 /* ---- v8: pizarra enlazada al PDF ---- */
-.board-link-mark { position: absolute; z-index: 6; border-left: 3px solid rgba(59, 124, 255, .55); border-radius: 2px; pointer-events: none; }
-.board-link-mark button { position: absolute; top: -4px; left: -13px; width: 22px; height: 22px; opacity: .8; display: grid; place-items: center; padding: 0; border: 1px solid rgba(59, 124, 255, .35); border-radius: 99px; background: var(--surface-solid, #fff); color: #3b7cff; box-shadow: 0 2px 8px rgba(0, 0, 0, .15); pointer-events: auto; cursor: pointer; }
+.board-link-mark { position: absolute; z-index: 6; border-left: 3px solid var(--accent-line, rgba(59, 124, 255, .55)); border-radius: 2px; pointer-events: none; }
+.board-link-mark button { position: absolute; top: -4px; left: -13px; width: 22px; height: 22px; opacity: .8; display: grid; place-items: center; padding: 0; border: 1px solid var(--accent-line, rgba(59, 124, 255, .35)); border-radius: 99px; background: var(--surface-solid, #fff); color: var(--accent, #3b7cff); box-shadow: 0 2px 8px rgba(0, 0, 0, .15); pointer-events: auto; cursor: pointer; }
 .board-link-mark button .ui-icon { width: 14px; height: 14px; }
-.board-link-mark button:hover { background: #3b7cff; color: #fff; opacity: 1; }
+.board-link-mark button:hover { background: var(--accent, #3b7cff); color: var(--accent-ink, #fff); opacity: 1; }
 .source-flash { position: absolute; z-index: 7; border-radius: 4px; background: rgba(255, 213, 74, .45); box-shadow: 0 0 0 3px rgba(255, 190, 0, .8); pointer-events: none; animation: source-flash 1.8s ease forwards; mix-blend-mode: multiply; }
 @keyframes source-flash { 0%, 20% { opacity: 1; } 100% { opacity: 0; } }
 
@@ -462,7 +462,7 @@ html { height: 100%; overflow: hidden; overscroll-behavior: none; }
 .hp-page.hp-scroll { overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
 .hp-sheet { position: relative; overflow: hidden; }
 .hp-sheet canvas { display: block; }
-.hp-target { position: absolute; left: 0; width: 4px; height: 26px; border-radius: 0 3px 3px 0; background: #3b7cff; box-shadow: 0 0 0 3px rgba(59, 124, 255, .18); pointer-events: none; }
+.hp-target { position: absolute; left: 0; width: 4px; height: 26px; border-radius: 0 3px 3px 0; background: var(--accent, #3b7cff); box-shadow: 0 0 0 3px var(--accent-soft, rgba(59, 124, 255, .18)); pointer-events: none; }
 @media (pointer: coarse) { .hp-actions button { min-height: 34px; padding: 0 12px; } }
 
 /* ---- Carpetas de la biblioteca ---- */
@@ -524,7 +524,7 @@ html { height: 100%; overflow: hidden; overscroll-behavior: none; }
 .lib-menu button .ui-icon { width: 16px; height: 16px; flex: 0 0 auto; color: var(--muted); }
 .lib-menu button.is-checked { font-weight: 650; }
 .lib-menu button.is-checked .ui-icon:last-child { color: var(--accent); }
-.lib-menu button.is-danger, .lib-menu button.is-danger .ui-icon { color: #d84a4a; }
+.lib-menu button.is-danger, .lib-menu button.is-danger .ui-icon { color: var(--danger, #d84a4a); }
 .lib-menu button:disabled { opacity: .45; cursor: default; }
 
 .lib-dialog { position: fixed; inset: 0; z-index: 40; display: grid; place-items: center; padding: 16px; background: rgba(12, 15, 22, .38); }
@@ -597,7 +597,7 @@ html { height: 100%; overflow: hidden; overscroll-behavior: none; }
 .ts-toggle small { display: block; color: var(--muted); font-size: 12px; }
 .ts-toggle i { position: relative; flex: 0 0 auto; width: 44px; height: 26px; border-radius: 99px; background: color-mix(in srgb, var(--text) 18%, transparent); transition: background .15s; }
 .ts-toggle i::after { content: ""; position: absolute; top: 3px; left: 3px; width: 20px; height: 20px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, .3); transition: transform .15s; }
-.ts-toggle[aria-checked="true"] i { background: #34c759; }
+.ts-toggle[aria-checked="true"] i { background: var(--ok, #34c759); }
 .ts-toggle[aria-checked="true"] i::after { transform: translateX(18px); }
 .ts-range { display: block; margin-top: 10px; padding: 10px 12px; border-radius: 12px; background: var(--soft); }
 .ts-range-head { display: flex; justify-content: space-between; font-size: 14px; }
@@ -773,10 +773,10 @@ html.ui4 .toolbar #stickyNoteBtn { display: none !important; }
 .annotation-editor footer { display: flex; gap: 6px; margin-top: 10px; }
 .annotation-editor footer .btn { flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 34px; padding: 0 6px; border: 1px solid var(--line); border-radius: 10px; font-size: 12.5px; }
 .annotation-editor footer .ui-icon { width: 14px; height: 14px; }
-.annotation-editor footer .danger { color: #d84a4a; }
-/* Anotación seleccionada: un contorno azul fino, sin oscurecer el resaltado. */
-.annotation.selected { filter: none !important; outline: 2px solid #3b7cff !important; outline-offset: 1px !important; border-radius: 3px; }
-.annotation-vector.selected path { filter: drop-shadow(0 0 2px #3b7cff) !important; }
+.annotation-editor footer .danger { color: var(--danger, #d84a4a); }
+/* Anotación seleccionada: un contorno fino del color de acento, sin oscurecer el resaltado. */
+.annotation.selected { filter: none !important; outline: 2px solid var(--accent, #3b7cff) !important; outline-offset: 1px !important; border-radius: 3px; }
+.annotation-vector.selected path { filter: drop-shadow(0 0 2px var(--accent, #3b7cff)) !important; }
 /* Lista de anotaciones de la barra lateral */
 .annotation-filters { display: flex !important; flex-wrap: wrap !important; gap: 4px !important; overflow: visible !important; }
 .annotation-entry .bookmark { display: grid; gap: 4px; padding: 9px 8px !important; }
@@ -798,7 +798,7 @@ html.ui4 .toolbar #stickyNoteBtn { display: none !important; }
 .xfa-host .xfaLayer { background: transparent; }
 /* Campos: se ven como campos (fondo azulado suave) y se pueden escribir. */
 .xfa-host :is(input, textarea, select) { color: #111; }
-.xfa-host :is(input, textarea):focus { outline: 2px solid #3b7cff; outline-offset: -1px; }
+.xfa-host :is(input, textarea):focus { outline: 2px solid var(--accent, #3b7cff); outline-offset: -1px; }
 /* Con la pluma o el recuadro, el dibujo va por encima del formulario. */
 body.ink-drawing-mode .xfa-host { pointer-events: none; }
 body.ink-drawing-mode .xfa-host * { pointer-events: none !important; }
@@ -814,8 +814,8 @@ html[data-page-dark] .xfa-host { filter: var(--page-filter); }
 .annotation-text.is-empty::before { content: "Texto"; opacity: .35; }
 .annotation-signature svg { display: block; width: 100%; height: 100%; overflow: visible; }
 .annotation-signature path { fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
-.annotation-object.selected, .annotation-object:hover { outline: 1.5px dashed #3b7cff; outline-offset: 3px; }
-.annotation-object .ao-resize { position: absolute; right: -9px; bottom: -9px; width: 16px; height: 16px; border: 2px solid #fff; border-radius: 50%; background: #3b7cff; box-shadow: 0 1px 4px rgba(0, 0, 0, .3); cursor: nwse-resize; opacity: 0; }
+.annotation-object.selected, .annotation-object:hover { outline: 1.5px dashed var(--accent, #3b7cff); outline-offset: 3px; }
+.annotation-object .ao-resize { position: absolute; right: -9px; bottom: -9px; width: 16px; height: 16px; border: 2px solid #fff; border-radius: 50%; background: var(--accent, #3b7cff); box-shadow: 0 1px 4px rgba(0, 0, 0, .3); cursor: nwse-resize; opacity: 0; }
 .annotation-object.selected .ao-resize { opacity: 1; }
 @media (pointer: coarse) { .annotation-object .ao-resize { width: 22px; height: 22px; right: -12px; bottom: -12px; } }
 /* Con Texto o Firma, un toque en la página coloca el objeto. */
@@ -1011,9 +1011,9 @@ canvas.page-detail { position: absolute; z-index: 0; display: block; max-width: 
 .mm-section .mm-grid button > span { flex: 1 1 auto; min-width: 0; min-height: 0; display: block; overflow: hidden; text-overflow: ellipsis; -webkit-line-clamp: unset; }
 .mm-section .mm-grid button .ui-icon { flex: 0 0 auto; width: 18px; height: 18px; color: var(--muted); }
 .mm-section .mm-grid button[aria-pressed="true"] { background: var(--soft); color: var(--text); font-weight: 650; }
-.mm-section .mm-grid button[aria-pressed="true"] .ui-icon { color: #3b7cff; }
+.mm-section .mm-grid button[aria-pressed="true"] .ui-icon { color: var(--accent, #3b7cff); }
 .mm-section .mm-grid button kbd { flex: 0 0 auto; padding: 3px 6px; border: 1px solid var(--line); border-radius: 5px; background: var(--soft); color: var(--muted); font: 600 10.5px/1 ui-monospace, Menlo, monospace; white-space: nowrap; }
-.mm-section .mm-grid button:focus-visible { outline: 2px solid #3b7cff; outline-offset: -2px; }
+.mm-section .mm-grid button:focus-visible { outline: 2px solid var(--accent, #3b7cff); outline-offset: -2px; }
 .mobile-more.is-popover .mm-sheet { width: min(760px, calc(100vw - 16px)); padding: 6px 10px 10px; }
 .mobile-more.is-popover .mm-sections { display: block; columns: 3; column-gap: 14px; }
 .mobile-more.is-popover .mm-section { padding-bottom: 8px; }

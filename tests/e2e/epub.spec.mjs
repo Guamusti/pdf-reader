@@ -79,6 +79,37 @@ test.describe("escritorio", () => {
     // El color del CSS del libro (rojo) no se aplica.
     expect(style.color).not.toBe("rgb(255, 0, 0)");
   });
+
+  test("busca en el libro con la barra flotante y guarda marcadores por capítulo", async ({ page }) => {
+    await openBook(page);
+    await expect(status(page)).toContainText("Capítulo 1 de 2");
+
+    // Marcar el capítulo 1, avanzar al 2 y volver desde Marcadores.
+    await page.click("#mobileMoreBtn");
+    await page.click('[data-mm="bookmark"]');
+    await expect(page.locator("#bookmarkBtn")).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator("#bookmarkList .bookmark")).toHaveCount(1);
+    await expect(page.locator("#bookmarkList .bookmark")).toContainText("Capítulo 1");
+    await page.click("#toolbarNext");
+    await expect(status(page)).toContainText("Capítulo 2 de 2");
+    await page.click("#bookmarkList .bookmark");
+    await expect(status(page)).toContainText("Capítulo 1 de 2");
+
+    // Buscar «nota» en el EPUB desde la paleta y recorrer con la barra flotante.
+    await page.click("#paletteBtn");
+    await page.fill("#paletteInput", "nota");
+    await page.keyboard.press("Enter");
+    await expect(page.locator("#findBar")).toBeVisible();
+    await expect(page.locator("#findBarQuery")).toHaveText("nota");
+    await expect(page.locator("#findBarCount")).toHaveText("1 / 3");
+    await expect(page.locator("#reflowReader.is-epub mark.search-hit")).toHaveCount(3);
+    await page.click("#findBarNext");
+    await expect(page.locator("#findBarCount")).toHaveText("2 / 3");
+    await expect(page.locator('#reflowReader.is-epub mark.search-hit[data-hit-index="1"]')).toHaveClass(/active/);
+    await page.click("#findBarClose");
+    await expect(page.locator("#findBar")).toBeHidden();
+    await expect(page.locator("#reflowReader.is-epub mark.search-hit")).toHaveCount(0);
+  });
 });
 
 test.describe("iPad", () => {

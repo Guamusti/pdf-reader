@@ -405,13 +405,26 @@ html.ui4 .canvas-wrap.is-snapshot > canvas { filter: saturate(.96); }
 /* Documentos HTML. «Original»: la página en un marco aislado que ocupa el
    visor (deja libre abajo el sitio de la barra flotante). «Lectura»: estilos
    compartidos con los EPUB (reader-v6.css). */
-.html-frame { display: block; width: 100%; height: 100%; min-height: 320px; border: 0; border-radius: 6px; background: #fff; color-scheme: light; box-shadow: 0 14px 44px rgba(0,0,0,.14); }
+.html-frame { display: block; width: 100%; height: 100%; min-height: 320px; border: 0; border-radius: var(--r-sm); background: #fff; color-scheme: light; box-shadow: var(--page-shadow); }
 body:not(.html-original) .html-frame, .html-frame[hidden] { display: none; }
 body.html-original .viewer { overflow: hidden; }
 .lib-cover.is-html { background: linear-gradient(150deg, #23707a, #0f3239); }
 .reflow-reader .html-script-note { margin: 0 0 1.4em; padding: .8em 1em; border-radius: 8px; font-size: .9em; background: color-mix(in srgb, currentColor 7%, transparent); }
 .reflow-reader.is-html pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.reflow-reader mark.search-hit { background: #ffe564; color: #111; border-radius: 2px; padding: 0 1px; }
 .reflow-reader mark.search-hit.active { background: #ff9632; color: #111; outline: 2px solid #ff9632; }
+
+/* Numeración tabular en contadores dinámicos para evitar micro-saltos. */
+html.ui4 :is(#toolbarPageCount, #pageTotal, #pageStatus, #searchCounter, .find-bar-count) { font-variant-numeric: tabular-nums; }
+
+@media (prefers-reduced-motion: reduce) {
+  html.ui4 *, html.ui4 *::before, html.ui4 *::after {
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
 
 /* ---- 21. Carpetas vinculadas del ordenador ---------------------------- */
 html.ui4 .lib-link { min-height: 42px; display: inline-flex; align-items: center; gap: 8px; padding: 0 14px; border: 1px solid var(--line-strong); border-radius: var(--r-md); background: var(--surface-solid); color: var(--text); font-family: inherit; font-weight: 600; font-size: 14px; line-height: 1; box-shadow: var(--shadow-1); cursor: pointer; }
@@ -425,8 +438,6 @@ html.ui4 .lib-notice-icon { display: grid; place-items: center; width: 30px; hei
 html.ui4 .lib-notice-icon .ui-icon { width: 16px; height: 16px; }
 html.ui4 .lib-notice-text { flex: 1 1 260px; }
 html.ui4 .lib-notice-btn { min-height: 34px; padding: 0 14px; border: 0; border-radius: var(--r-sm); background: var(--accent); color: var(--accent-ink); font-family: inherit; font-weight: 650; font-size: 13px; line-height: 1; cursor: pointer; }
-html.ui4 .lib-folder.is-linked .lib-folder-body { background: color-mix(in srgb, var(--accent) 10%, var(--soft-2)) !important; border-color: var(--accent-line) !important; }
-html.ui4 .lib-folder.is-linked .lib-folder-tab { background: color-mix(in srgb, var(--accent) 10%, var(--soft-2)) !important; border-color: var(--accent-line) !important; }
 html.ui4 .lib-linked-tag { display: inline-flex; align-items: center; gap: 4px; color: var(--accent) !important; font-weight: 600; }
 html.ui4 .lib-linked-tag .ui-icon { width: 12px; height: 12px; }
 
@@ -530,3 +541,54 @@ html.ui4 .lib-path-more { display: inline-flex; align-items: center; gap: 6px; m
 html.ui4 .lib-path-more:hover { border-color: var(--accent-line); color: var(--accent); }
 html.ui4 .lib-path-more .ui-icon { width: 15px; height: 15px; }
 @media (max-width: 600px) { html.ui4 .lib-path-chip span, html.ui4 .lib-path-more span { display: none; } html.ui4 .lib-path-chip, html.ui4 .lib-path-more { padding: 0 9px; } }
+
+/* ---- 24. Barra flotante de búsqueda activa ---------------------------- */
+html.ui4 .find-bar { position: absolute; top: calc(var(--paper-topbar, 58px) + 10px); right: 16px; z-index: 19; display: flex; align-items: center; gap: 2px; max-width: min(360px, calc(100% - 32px)); padding: 4px 6px 4px 12px; border: 1px solid var(--line); border-radius: var(--r-pill); background: var(--surface); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); box-shadow: var(--shadow-2); }
+html.ui4 .find-bar[hidden], html.ui4 body.reader-chrome-hidden .find-bar { display: none !important; }
+html.ui4 body.split-open .find-bar, html.ui4 body.board-open .find-bar { right: calc(var(--split-w, 42vw) + 16px); }
+html.ui4 .find-bar-query { min-width: 0; max-width: 170px; padding: 4px 6px; border: 0; border-radius: var(--r-sm); background: transparent; color: var(--text); font: 600 13px/1.2 var(--font-ui); text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }
+html.ui4 .find-bar-query:hover { background: var(--soft-2); color: var(--accent); }
+html.ui4 .find-bar-count { flex: 0 0 auto; padding: 0 6px; color: var(--muted); font-size: 12px; font-weight: 600; white-space: nowrap; }
+html.ui4 .find-bar .btn.icon { flex: 0 0 auto; width: 30px; min-height: 30px; border-radius: var(--r-pill); }
+html.ui4 .find-bar .btn.icon:hover:not(:disabled) { background: var(--soft-2); }
+html.ui4 .find-bar .btn.icon .ui-icon { width: 15px; height: 15px; }
+html.ui4 #findBarClose:hover { color: var(--danger); }
+html.ui4 .search-nav .search-clear { color: var(--muted); }
+html.ui4 .search-nav .search-clear:hover { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 40%, var(--line)); }
+html.ui4 .search-nav .search-clear .ui-icon { width: 14px; height: 14px; }
+@media (max-width: 700px) {
+  html.ui4 .find-bar { right: 10px; top: calc(var(--paper-topbar, 58px) + 8px); max-width: calc(100% - 20px); }
+  html.ui4 .find-bar-query { max-width: 120px; }
+}
+
+/* ---- 25. Controles adaptados en documentos HTML ------------------------ */
+html.ui4 .html-mode-switch { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border-radius: var(--r-sm); background: var(--soft-2); }
+html.ui4 .html-mode-switch[hidden] { display: none !important; }
+html.ui4 .html-mode-switch button { min-height: 30px; padding: 0 11px; border: 0; border-radius: calc(var(--r-sm) - 2px); background: transparent; color: var(--muted); font: 600 12.5px/1 var(--font-ui); cursor: pointer; transition: background .14s var(--ease), color .14s var(--ease); }
+html.ui4 .html-mode-switch button:hover { color: var(--text); }
+html.ui4 .html-mode-switch button[aria-checked="true"] { background: var(--surface-solid); color: var(--text); box-shadow: var(--shadow-1); }
+html.ui4 body.is-html-doc .toolbar-nav :is(.nav-history, .nav-divider, #toolbarPrev, #toolbarNext) { display: none !important; }
+html.ui4 body.is-html-doc #toolbarPageCount { padding: 0 10px; }
+html.ui4 body.is-html-doc .footer :is(#prevBtn, #nextBtn, .page-scrubber, #thumbBtn, #rotateBtn, #fitBtn) { display: none !important; }
+html.ui4 body.is-html-doc .footer .center { gap: 0 !important; }
+html.ui4 body.is-html-doc #pageStatus { overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 700px) {
+  html.ui4 .html-mode-switch button { padding: 0 9px; font-size: 12px; }
+}
+
+/* ---- 26. Diálogo de confirmación y documentos fijados ---------------- */
+html.ui4 .lib-dialog-actions .is-danger { background: var(--danger) !important; border-color: var(--danger) !important; color: #fff !important; font-weight: 650; }
+html.ui4 .lib-dialog-actions .is-danger:hover { filter: brightness(1.07); }
+html.ui4 .lib-pin-badge { position: absolute; right: 8px; bottom: 8px; z-index: 1; width: 24px; height: 24px; display: grid; place-items: center; border-radius: var(--r-xs); background: var(--accent); color: var(--accent-ink); box-shadow: 0 2px 8px rgba(0, 0, 0, .28); pointer-events: none; }
+html.ui4 .lib-pin-badge .ui-icon { width: 13px; height: 13px; }
+html.ui4 .lib-grid[data-view="list"] .lib-pin-badge { display: none; }
+html.ui4 .lib-pin-tag { display: none; align-items: center; vertical-align: -2px; margin-right: 5px; color: var(--accent); }
+html.ui4 .lib-pin-tag .ui-icon { width: 12px; height: 12px; }
+html.ui4 .lib-grid[data-view="list"] .lib-pin-tag { display: inline-flex; }
+
+/* ---- 27. Pantalla de bienvenida ---------------------------------------- */
+html.ui4 .empty-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 10px; }
+html.ui4 .empty-open-btn { display: inline-flex; align-items: center; justify-content: center; min-height: 46px; padding: 0 22px; border-radius: var(--r-pill); font-weight: 680; cursor: pointer; }
+html.ui4 .empty-library-btn { min-height: 46px; padding: 0 18px; border: 1px solid var(--line-strong); border-radius: var(--r-pill); background: var(--surface-solid); color: var(--text); font-weight: 600; box-shadow: var(--shadow-1); }
+html.ui4 .empty-library-btn:hover:not(:disabled) { border-color: var(--accent-line); background: var(--soft); }
+html.ui4 .empty .empty-drop-hint { margin: 14px auto 0; color: var(--muted); font-size: 12.5px; }

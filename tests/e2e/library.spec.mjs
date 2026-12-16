@@ -93,6 +93,61 @@ test("carpetas: crear, mover, subcarpetas, arrastrar, buscar, recargar y elimina
   await expect(books(page)).toHaveCount(2);
 });
 
+test("fijar arriba, renombrar y eliminar documento con diálogo personalizado", async ({ page }) => {
+  await openDoc(page, "paper.pdf");
+  await page.setInputFiles("#fileInput", `${FIXTURES}/refs.pdf`);
+  await page.waitForTimeout(800);
+  await page.click("#homeBtn");
+  await expect(books(page)).toHaveCount(2);
+
+  // Fijar «refs» arriba y comprobar filtro «Fijados».
+  const refsCard = page.locator("#library .lib-book").filter({ hasText: "refs" });
+  await refsCard.hover();
+  await refsCard.locator("[data-move-book]").click();
+  await page.locator("#libraryMenu button", { hasText: "Fijar arriba" }).click();
+  await expect(books(page).first()).toHaveText("refs");
+  await expect(page.locator("#library .lib-book").first()).toHaveClass(/is-pinned/);
+  await expect(page.locator('#libraryFilters [data-library-filter="pinned"]')).toContainText("Fijados");
+  await page.click('#libraryFilters [data-library-filter="pinned"]');
+  await expect(books(page)).toHaveCount(1);
+  await page.click('#libraryFilters [data-library-filter="all"]');
+
+  // Renombrar y comprobar persistencia tras recargar.
+  const firstCard = page.locator("#library .lib-book").first();
+  await firstCard.hover();
+  await firstCard.locator("[data-move-book]").click();
+  await page.locator("#libraryMenu button", { hasText: "Renombrar" }).click();
+  await page.locator(".lib-dialog input").fill("Artículo fijado");
+  await page.keyboard.press("Enter");
+  await expect(books(page).first()).toHaveText("Artículo fijado");
+
+  await page.waitForTimeout(500);
+  await page.reload();
+  await page.waitForSelector("#homeBtn");
+  await page.waitForTimeout(600);
+  await page.click("#homeBtn");
+  await expect(books(page).first()).toHaveText("Artículo fijado");
+  await expect(page.locator("#library .lib-book").first()).toHaveClass(/is-pinned/);
+
+  // Eliminar usa el diálogo propio en lugar de confirm() nativo.
+  let nativeDialogSeen = false;
+  page.on("dialog", () => { nativeDialogSeen = true; });
+  const targetCard = page.locator("#library .lib-book").first();
+  await targetCard.hover();
+  await targetCard.locator("[data-remove-book]").click();
+  await expect(page.locator(".lib-dialog")).toContainText("Artículo fijado");
+  await page.click(".lib-dialog [data-dialog-cancel]");
+  await expect(page.locator(".lib-dialog")).toHaveCount(0);
+  await expect(books(page)).toHaveCount(2);
+
+  await targetCard.hover();
+  await targetCard.locator("[data-remove-book]").click();
+  await page.click(".lib-dialog [data-dialog-confirm]");
+  await expect(books(page)).toHaveCount(1);
+  await expect(page.locator('#libraryFilters [data-library-filter="pinned"]')).toHaveCount(0);
+  expect(nativeDialogSeen).toBe(false);
+});
+
 test.describe("iPad", () => {
   test.use({ viewport: { width: 820, height: 1180 }, hasTouch: true, isMobile: true });
 

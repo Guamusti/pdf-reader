@@ -617,10 +617,55 @@ function buildDocText(state = docText) {
   })();
 }
 
+function bookCustomTitle(id) {
+  return id ? (kv.getItem(key(id, "custom-title")) || "").trim() : "";
+}
+function bookDisplayTitle(book) {
+  if (!book) return "";
+  return bookCustomTitle(book.id) || libraryDisplayName(book.title || book.name);
+}
+function isBookPinned(id) {
+  return Boolean(id && kv.getItem(key(id, "pinned")) === "1");
+}
+async function renameBook(id) {
+  const book = await dbGet(id);
+  if (!book) return;
+  const fallback = libraryDisplayName(book.title || book.name);
+  const next = await askName({ title: "Renombrar documento", value: bookDisplayTitle(book), action: "Guardar" });
+  if (!next) return;
+  const trimmed = next.trim();
+  if (!trimmed || trimmed === fallback) kv.removeItem(key(id, "custom-title"));
+  else kv.setItem(key(id, "custom-title"), trimmed);
+  if (currentBook?.id === id) {
+    $("docTitle").textContent = bookCustomTitle(id) || (book.kind === "html" ? htmlState.title : book.kind === "epub" ? book.title || libraryDisplayName(book.name) : book.name);
+  }
+  toast(`Nombre guardado: «${trimmed || fallback}»`);
+  renderLibrary();
+}
+function toggleBookPinned(id) {
+  const pinned = !isBookPinned(id);
+  if (pinned) kv.setItem(key(id, "pinned"), "1");
+  else kv.removeItem(key(id, "pinned"));
+  toast(pinned ? "Documento fijado arriba" : "Quitado de fijados");
+  renderLibrary();
+}
 async function deleteBook(id) {
   if (isLinkedId(id)) return toast("Está en una carpeta vinculada: para quitarlo, bórralo o muévelo en tu ordenador (o desvincula la carpeta)", 4200);
+  const book = await dbGet(id);
+  if (!book) return;
+  const marks = getJSON(key(id, "annotations"), []).length;
+  const bookmarks = getJSON(key(id, book.kind === "html" ? "html-bookmarks" : "bookmarks"), []).length;
+  const cards = getJSON(key(id, "cards"), []).length;
+  const parts = [
+    marks && `${marks} anotación${marks === 1 ? "" : "es"}`,
+    bookmarks && `${bookmarks} marcador${bookmarks === 1 ? "" : "es"}`,
+    cards && `${cards} tarjeta${cards === 1 ? "" : "s"}`,
+  ].filter(Boolean);
+  const text = parts.length
+    ? `Se borrarán también ${parts.join(", ")} guardados en este navegador.`
+    : "Se eliminará de la biblioteca en este navegador.";
+  if (!(await confirmDialog({ title: `¿Eliminar «${bookDisplayTitle(book)}»?`, text, confirmLabel: "Eliminar", danger: true }))) return;
   if ("caches" in window) caches.open(SNAPSHOT_CACHE).then((cache) => cache.delete(snapshotUrl(id))).catch(() => {});
-  if (!confirm("¿Eliminar este PDF y sus datos locales?")) return;
   await removeBook(id);
 }
 async function removeBook(id, { quiet = false } = {}) {
@@ -636,7 +681,7 @@ async function removeBook(id, { quiet = false } = {}) {
     showEmpty();
   }
   await renderLibrary();
-  if (!quiet) toast("PDF eliminado de la biblioteca");
+  if (!quiet) toast("Documento eliminado de la biblioteca");
 }
 // ---- Carpetas vinculadas del ordenador ----
 // En Chrome y Edge de ordenador se puede dar acceso a una carpeta (por
@@ -1626,10 +1671,11 @@ async function ensureEpubCover(rec) {
 }
 function libraryCoverHtml(book, url, large = false) {
   const isMarkdown = book.kind === "markdown";
-  const name = libraryDisplayName(book.title || book.name);
+  const name = bookDisplayTitle(book);
+  const pinBadge = !large && isBookPinned(book.id) ? `<span class="lib-pin-badge" aria-hidden="true">${iconSvg("pin")}</span>` : "";
   return `<span class="lib-cover${isMarkdown ? " is-markdown" : ""}${book.kind === "epub" ? " is-epub" : ""}${book.kind === "html" ? " is-html" : ""}${book.xfa ? " is-form" : ""}${url ? " has-image" : ""}${large ? " is-large" : ""}" data-cover-for="${encodeURIComponent(book.id)}">${
     url ? `<img src="${url}" alt="" loading="lazy">` : ""
-  }<span class="lib-cover-fallback"><b>${escapeHtml(name.slice(0, 80))}</b></span><span class="lib-badge">${isMarkdown ? "MD" : book.kind === "epub" ? "EPUB" : book.kind === "html" ? "HTML" : book.xfa ? "FORM" : "PDF"}</span></span>`;
+  }<span class="lib-cover-fallback"><b>${escapeHtml(name.slice(0, 80))}</b></span><span class="lib-badge">${isMarkdown ? "MD" : book.kind === "epub" ? "EPUB" : book.kind === "html" ? "HTML" : book.xfa ? "FORM" : "PDF"}</span>${pinBadge}</span>`;
 }
 // ---- Carpetas de la biblioteca ----
 // `paper.folders` guarda la lista de carpetas ({ id, name, parent }) y cada
@@ -1763,6 +1809,38 @@ function askName({ title, value = "", action = "Crear", text = "", type = "text"
     });
   });
 }
+function confirmDialog({ title, text = "", confirmLabel = "Confirmar", cancelLabel = "Cancelar", danger = false }) {
+  return new Promise((resolve) => {
+    const host = $("libraryPanel").hidden ? document.body : $("libraryPanel");
+    document.querySelector(".lib-dialog")?.remove();
+    const dialog = document.createElement("div");
+    dialog.className = "lib-dialog";
+    dialog.innerHTML = `<div class="lib-dialog-card" role="alertdialog" aria-modal="true" aria-label="${escapeHtml(title)}"><strong>${escapeHtml(title)}</strong>${text ? `<p class="lib-dialog-text">${escapeHtml(text)}</p>` : ""}<div class="lib-dialog-actions"><button type="button" data-dialog-cancel>${escapeHtml(cancelLabel)}</button><button type="button" class="${danger ? "is-danger" : "is-primary"}" data-dialog-confirm>${escapeHtml(confirmLabel)}</button></div></div>`;
+    let settled = false;
+    const onKey = (event) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      finish(false);
+    };
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      window.removeEventListener("keydown", onKey, true);
+      dialog.remove();
+      resolve(result);
+    };
+    dialog.addEventListener("click", (event) => {
+      if (event.target.closest("[data-dialog-confirm]")) finish(true);
+      else if (event.target === dialog || event.target.closest("[data-dialog-cancel]")) finish(false);
+    });
+    window.addEventListener("keydown", onKey, true);
+    host.append(dialog);
+    requestAnimationFrame(() => {
+      dialog.querySelector(danger ? "[data-dialog-cancel]" : "[data-dialog-confirm]")?.focus();
+    });
+  });
+}
 // Menú contextual de la biblioteca (mover, renombrar…), junto al botón.
 function closeLibraryMenu() {
   $("libraryMenu")?.remove();
@@ -1814,9 +1892,10 @@ async function openMoveBookMenu(anchor, id) {
   const current = bookFolder(id);
   const move = (folder) => {
     setBookFolder(id, folder);
-    toast(folder ? `«${libraryDisplayName(book.name)}» → ${folderPath(folder).map((f) => f.name).join(" › ")}` : `«${libraryDisplayName(book.name)}» está ahora fuera de las carpetas`);
+    toast(folder ? `«${bookDisplayTitle(book)}» → ${folderPath(folder).map((f) => f.name).join(" › ")}` : `«${bookDisplayTitle(book)}» está ahora fuera de las carpetas`);
     renderLibrary();
   };
+  const pinned = isBookPinned(id);
   // Abrir al lado: junto al PDF que se está leyendo (vista dividida).
   const canSplit = !isTextBook(book) && pdfDoc && currentBook && window.innerWidth >= SPLIT_MIN_VIEWPORT;
   const sideBySide = canSplit
@@ -1829,6 +1908,8 @@ async function openMoveBookMenu(anchor, id) {
   const canMerge = !isTextBook(book) && pdfDoc && currentBook && !isTextBook(currentBook) && id !== currentBook.id;
   const merge = canMerge ? [{ label: "Unir a continuación del actual", icon: "merge", run: () => mergeBooks(currentBook.id, id).then(renderLibrary) }] : [];
   openLibraryMenu(anchor, [
+    { label: pinned ? "Quitar fijado" : "Fijar arriba", icon: pinned ? "pinOff" : "pin", run: () => toggleBookPinned(id) },
+    { label: "Renombrar…", icon: "pen", run: () => renameBook(id) },
     ...sideBySide,
     ...merge,
     { heading: "Mover a" },
@@ -1924,20 +2005,28 @@ async function renderLibrary() {
   const scope = folderSubtree(folder, folders);
   const inScope = (book) => !folder || scope.has(bookFolder(book.id));
   const scoped = books.filter(inScope);
-  const counts = { all: scoped.length, reading: 0, new: 0, done: 0, markdown: 0, epub: 0, html: 0 };
+  const counts = { all: scoped.length, reading: 0, new: 0, done: 0, pinned: 0, markdown: 0, epub: 0, html: 0 };
   scoped.forEach((book) => {
     counts[status.get(book.id)]++;
+    if (isBookPinned(book.id)) counts.pinned++;
     if (book.kind === "markdown") counts.markdown++;
     if (book.kind === "epub") counts.epub++;
     if (book.kind === "html") counts.html++;
   });
   if (libraryFilter !== "all" && !counts[libraryFilter]) libraryFilter = "all";
-  const matchesFilter = (book) => libraryFilter === "all" || (libraryFilter === "markdown" || libraryFilter === "epub" || libraryFilter === "html" ? book.kind === libraryFilter : status.get(book.id) === libraryFilter);
+  const matchesFilter = (book) => libraryFilter === "all"
+    || (libraryFilter === "pinned"
+      ? isBookPinned(book.id)
+      : libraryFilter === "markdown" || libraryFilter === "epub" || libraryFilter === "html"
+        ? book.kind === libraryFilter
+        : status.get(book.id) === libraryFilter);
   const browsing = !query && libraryFilter === "all";
   const visibleBooks = scoped
-    .filter((book) => (!browsing || bookFolder(book.id) === folder) && (!query || `${book.title || ""} ${book.author || ""}`.toLocaleLowerCase().includes(query) || book.name.toLocaleLowerCase().includes(query) || libraryDisplayName(book.name).toLocaleLowerCase().includes(query)) && matchesFilter(book))
+    .filter((book) => (!browsing || bookFolder(book.id) === folder) && (!query || `${bookCustomTitle(book.id)} ${book.title || ""} ${book.author || ""}`.toLocaleLowerCase().includes(query) || book.name.toLocaleLowerCase().includes(query) || libraryDisplayName(book.name).toLocaleLowerCase().includes(query)) && matchesFilter(book))
     .sort((a, b) => {
-      if (sort === "name") return libraryDisplayName(a.name).localeCompare(libraryDisplayName(b.name), "es", { sensitivity: "base", numeric: true });
+      const pinDiff = Number(isBookPinned(b.id)) - Number(isBookPinned(a.id));
+      if (pinDiff) return pinDiff;
+      if (sort === "name") return bookDisplayTitle(a).localeCompare(bookDisplayTitle(b), "es", { sensitivity: "base", numeric: true });
       if (sort === "progress") return estimates.get(b.id).progress - estimates.get(a.id).progress;
       if (sort === "remaining") return estimates.get(a.id).remainingMs - estimates.get(b.id).remainingMs;
       if (sort === "added") return (b.addedAt || bookOpenedAt(b)) - (a.addedAt || bookOpenedAt(a));
@@ -1953,14 +2042,16 @@ async function renderLibrary() {
   const continueBox = $("libraryContinue");
   if (resume) {
     const stats = estimates.get(resume.id);
+    const resumeTitle = bookCustomTitle(resume.id) || libraryDisplayName(resume.name);
     continueBox.hidden = false;
-    setHtml(continueBox, `<button class="lib-hero" data-id="${encodeURIComponent(resume.id)}">${libraryCoverHtml(resume, coverUrl(resume), true)}<span class="lib-hero-copy"><small>${currentBook?.id === resume.id ? "Abierto ahora" : `Continuar leyendo · ${relativeTime(bookOpenedAt(resume))}`}</small><strong title="${escapeHtml(resume.name)}">${escapeHtml(libraryDisplayName(resume.name))}</strong><span>Página ${stats.page} de ${resume.pages || "—"} · ${stats.progress}% · ≈ ${formatReadingDuration(stats.remainingMs, true)} para terminar</span><i class="lib-progress"><b style="width:${stats.progress}%"></b></i><em class="lib-hero-cta">${currentBook?.id === resume.id ? "Volver a la lectura" : "Continuar"} ${iconSvg("chevronRight")}</em></span></button>`);
+    setHtml(continueBox, `<button class="lib-hero" data-id="${encodeURIComponent(resume.id)}">${libraryCoverHtml(resume, coverUrl(resume), true)}<span class="lib-hero-copy"><small>${currentBook?.id === resume.id ? "Abierto ahora" : `Continuar leyendo · ${relativeTime(bookOpenedAt(resume))}`}</small><strong title="${escapeHtml(resumeTitle)}">${escapeHtml(resumeTitle)}</strong><span>Página ${stats.page} de ${resume.pages || "—"} · ${stats.progress}% · ≈ ${formatReadingDuration(stats.remainingMs, true)} para terminar</span><i class="lib-progress"><b style="width:${stats.progress}%"></b></i><em class="lib-hero-cta">${currentBook?.id === resume.id ? "Volver a la lectura" : "Continuar"} ${iconSvg("chevronRight")}</em></span></button>`);
   } else {
     continueBox.hidden = true;
     setHtml(continueBox, "");
   }
   const filters = [
     ["all", "Todos"],
+    ...(counts.pinned ? [["pinned", "Fijados"]] : []),
     ["reading", "Leyendo"],
     ["new", "Sin empezar"],
     ["done", "Terminados"],
@@ -1990,11 +2081,14 @@ async function renderLibrary() {
           const stats = estimates.get(book.id);
           const state = status.get(book.id);
           const isCurrent = currentBook?.id === book.id;
+          const pinned = isBookPinned(book.id);
+          const displayTitle = bookDisplayTitle(book);
+          const pinTag = pinned ? `<span class="lib-pin-tag" title="Fijado">${iconSvg("pin")}</span>` : "";
           const pageInfo = book.kind === "markdown" ? "Markdown" : book.kind === "html" ? "HTML" : book.kind === "epub" ? [book.author, book.pages ? `cap. ${stats.page} de ${book.pages}` : "EPUB"].filter(Boolean).join(" · ") : book.pages ? `p. ${stats.page} de ${book.pages}` : "PDF";
           const detail = state === "done" ? "Terminado" : state === "new" ? `Sin empezar · ≈ ${formatReadingDuration(stats.remainingMs, true)}` : `≈ ${formatReadingDuration(stats.remainingMs, true)} restantes`;
           // Al buscar o filtrar se mezclan carpetas: se indica dónde está cada uno.
           const where = !browsing && bookFolder(book.id) && bookFolder(book.id) !== folder ? `<span class="lib-where">${iconSvg("folder")}${escapeHtml(folderPath(bookFolder(book.id), folders).map((item) => item.name).join(" › "))}</span>` : "";
-          return `<article class="lib-book${isCurrent ? " is-current" : ""} is-${state}" draggable="true" data-book-drag="${encodeURIComponent(book.id)}"><button class="lib-open" data-id="${encodeURIComponent(book.id)}" title="${escapeHtml(book.name)}">${libraryCoverHtml(book, coverUrl(book))}<span class="lib-info"><strong class="lib-name">${escapeHtml(libraryDisplayName(book.title || book.name))}</strong>${where}<span class="lib-meta">${pageInfo}${state === "reading" ? ` · ${stats.progress}%` : ""}</span><span class="lib-detail">${isCurrent ? "Abierto ahora" : detail}</span><span class="lib-when">${relativeTime(bookOpenedAt(book))}</span><i class="lib-progress"><b style="width:${stats.progress}%"></b></i></span></button><button class="lib-move" data-move-book="${encodeURIComponent(book.id)}" aria-label="Opciones de ${escapeHtml(book.name)}" title="Abrir al lado o mover a una carpeta">${iconSvg("more")}</button><button class="lib-remove" data-remove-book="${encodeURIComponent(book.id)}" aria-label="Eliminar ${escapeHtml(book.name)}" title="Eliminar de la biblioteca">${iconSvg("trash")}</button></article>`;
+          return `<article class="lib-book${isCurrent ? " is-current" : ""}${pinned ? " is-pinned" : ""} is-${state}" draggable="true" data-book-drag="${encodeURIComponent(book.id)}"><button class="lib-open" data-id="${encodeURIComponent(book.id)}" title="${escapeHtml(displayTitle)}">${libraryCoverHtml(book, coverUrl(book))}<span class="lib-info"><strong class="lib-name">${escapeHtml(displayTitle)}</strong>${where}<span class="lib-meta">${pinTag}${pageInfo}${state === "reading" ? ` · ${stats.progress}%` : ""}</span><span class="lib-detail">${isCurrent ? "Abierto ahora" : detail}</span><span class="lib-when">${relativeTime(bookOpenedAt(book))}</span><i class="lib-progress"><b style="width:${stats.progress}%"></b></i></span></button><button class="lib-move" data-move-book="${encodeURIComponent(book.id)}" aria-label="Opciones de ${escapeHtml(displayTitle)}" title="Fijar, renombrar o mover a una carpeta">${iconSvg("more")}</button><button class="lib-remove" data-remove-book="${encodeURIComponent(book.id)}" aria-label="Eliminar ${escapeHtml(displayTitle)}" title="Eliminar de la biblioteca">${iconSvg("trash")}</button></article>`;
         })
         .join("")
     : folder && browsing
@@ -2312,6 +2406,7 @@ async function openMarkdownStored(rec, superseded = () => false) {
   if (changedMeta && !superseded()) await dbPut(rec);
   if (superseded()) return;
   markdownContent = text;
+  clearSearch();
   resetRenderEngine();
   teardownContinuous();
   viewMode = "single";
@@ -2337,7 +2432,7 @@ async function openMarkdownStored(rec, superseded = () => false) {
   $("reflowReader").hidden = false;
   document.body.classList.add("has-doc");
   $("reflowReader").innerHTML = markdownToHtml(markdownContent);
-  $("docTitle").textContent = rec.name;
+  $("docTitle").textContent = bookCustomTitle(rec.id) || rec.name;
   $("docMeta").textContent = "Markdown · guardado localmente";
   $("pageStatus").textContent = "Modo lectura Markdown";
   $("pageStatus").hidden = false;
@@ -2356,6 +2451,7 @@ async function openMarkdownStored(rec, superseded = () => false) {
   );
   applyReflowPreferences();
   renderBookmarks();
+  updateBookmarkButton();
   renderAnnotationList();
   await renderLibrary();
   document.body.classList.remove("sidebar-open");
@@ -2453,6 +2549,7 @@ function updateEpubChrome() {
     readingSession.page = currentPage;
     kv.setItem(key(currentBook.id, "page"), String(currentPage));
     updateOutlineSelection();
+    updateBookmarkButton();
   }
   const title = epubState.chapters[chapter]?.title;
   $("pageStatus").textContent = `${title ? `${title} · ` : ""}Capítulo ${chapter + 1} de ${total} · ${Math.round(progress * 100)} %`;
@@ -2547,6 +2644,7 @@ async function openEpubStored(rec, superseded = () => false) {
   if (changedMeta && !superseded()) await dbPut(rec);
   if (superseded()) return closeEpubResources();
   markdownContent = texts.join("\n\n");
+  clearSearch();
   resetRenderEngine();
   teardownContinuous();
   viewMode = "single";
@@ -2570,7 +2668,7 @@ async function openEpubStored(rec, superseded = () => false) {
   reader.replaceChildren(...sections);
   reader.lang = book.language || "";
   reader.classList.add("is-epub");
-  $("docTitle").textContent = book.title || libraryDisplayName(rec.name);
+  $("docTitle").textContent = bookCustomTitle(rec.id) || book.title || libraryDisplayName(rec.name);
   $("docMeta").textContent = [book.author, "EPUB · guardado localmente"].filter(Boolean).join(" · ");
   $("pageStatus").hidden = false;
   $("pageTotal").textContent = "";
@@ -2606,6 +2704,7 @@ async function openEpubStored(rec, superseded = () => false) {
     updateOutlineSelection(true);
   });
   renderBookmarks();
+  updateBookmarkButton();
   renderAnnotationList();
   await renderLibrary();
   document.body.classList.remove("sidebar-open");
@@ -2682,7 +2781,8 @@ function closeHtmlView() {
   htmlState.pendingSearchJump = null;
   htmlState.activeHeading = -1;
   $("toolbarPage").hidden = false;
-  document.body.classList.remove("html-original");
+  document.body.classList.remove("html-original", "is-html-doc");
+  if ($("htmlModeSwitch")) $("htmlModeSwitch").hidden = true;
   $("reflowReader").classList.remove("is-html");
 }
 function htmlExtractMeta(source) {
@@ -2795,6 +2895,7 @@ async function openHtmlStored(rec, superseded = () => false) {
   if (superseded()) return;
   closeHtmlView();
   markdownContent = "";
+  clearSearch();
   resetRenderEngine();
   teardownContinuous();
   viewMode = "single";
@@ -2812,13 +2913,14 @@ async function openHtmlStored(rec, superseded = () => false) {
   $("eraserModeBtn").disabled = true;
   $("emptyState").hidden = true;
   $("canvasWrap").hidden = true;
-  document.body.classList.add("has-doc");
+  document.body.classList.add("has-doc", "is-html-doc");
+  if ($("htmlModeSwitch")) $("htmlModeSwitch").hidden = false;
   htmlState.source = source;
   htmlState.title = title || libraryDisplayName(rec.name);
   htmlState.headings = meta.headings;
   htmlState.ratio = Math.min(1, Math.max(0, Number(getJSON(key(rec.id, "html-position"), null)?.ratio) || 0));
   htmlState.zoom = Math.min(HTML_ZOOM_MAX, Math.max(HTML_ZOOM_MIN, Number(kv.getItem(key(rec.id, "html-zoom"))) || 1));
-  $("docTitle").textContent = htmlState.title;
+  $("docTitle").textContent = bookCustomTitle(rec.id) || htmlState.title;
   $("docMeta").textContent = "HTML · guardado localmente";
   $("pageStatus").textContent = "Documento HTML";
   $("pageStatus").hidden = false;
@@ -2842,6 +2944,7 @@ async function openHtmlStored(rec, superseded = () => false) {
   applyReflowPreferences();
   setHtmlView(initialView);
   renderBookmarks();
+  updateBookmarkButton();
   renderAnnotationList();
   await renderLibrary();
   document.body.classList.remove("sidebar-open");
@@ -2860,6 +2963,11 @@ function setHtmlView(mode) {
   $("reflowReader").hidden = original;
   $("reflowControls").hidden = original;
   document.querySelectorAll("[data-reading-mode]").forEach((button) => button.classList.toggle("active", (button.dataset.readingMode === "reflow") === !original));
+  document.querySelectorAll("#htmlModeSwitch [data-html-view]").forEach((button) => {
+    const active = (button.dataset.htmlView === "reflow") === !original;
+    button.setAttribute("aria-checked", String(active));
+    button.classList.toggle("active", active);
+  });
   if (original) {
     if (!htmlState.frame) {
       const frame = document.createElement("iframe");
@@ -2944,6 +3052,7 @@ function noteHtmlScroll(ratio) {
   if (!Number.isFinite(ratio)) return;
   htmlState.ratio = Math.min(1, Math.max(0, ratio));
   updateHtmlProgress();
+  updateBookmarkButton();
   clearTimeout(htmlState.saveTimer);
   htmlState.saveTimer = setTimeout(saveHtmlPosition, 400);
   markReadingActivity();
@@ -2952,6 +3061,45 @@ function goToHtmlSection(node) {
   if (htmlState.view === "original") htmlState.frame?.contentWindow?.postMessage({ paperHtml: "go", index: node.headingIndex, smooth: true }, "*");
   else scrollEpubTo(node.anchor, { smooth: true });
 }
+function htmlBookmarks(id = currentBook?.id) {
+  if (!id) return [];
+  const raw = getJSON(key(id, "html-bookmarks"), []);
+  return Array.isArray(raw)
+    ? raw
+        .filter((item) => item && Number.isFinite(Number(item.ratio)))
+        .map((item) => ({ ratio: Math.min(1, Math.max(0, Number(item.ratio))), label: String(item.label || "") }))
+    : [];
+}
+function isHtmlRatioMarked(ratio = htmlState.ratio, list = htmlBookmarks()) {
+  return list.some((item) => Math.abs(item.ratio - ratio) < 0.02);
+}
+function isCurrentBookmarked() {
+  if (!currentBook) return false;
+  if (currentBook.kind === "html") return isHtmlRatioMarked();
+  return getJSON(key(currentBook.id, "bookmarks"), []).includes(currentPage);
+}
+function goToHtmlRatio(ratio) {
+  if (currentBook?.kind !== "html") return;
+  const target = Math.min(1, Math.max(0, Number(ratio) || 0));
+  if (htmlState.view === "original") {
+    if (htmlState.frameReady && htmlState.frame?.contentWindow) {
+      htmlState.frame.contentWindow.postMessage({ paperHtml: "restore", ratio: target }, "*");
+    } else {
+      htmlState.pendingRestore = target;
+    }
+  } else {
+    const viewer = $("viewer");
+    const max = viewer.scrollHeight - viewer.clientHeight;
+    viewer.scrollTop = Math.max(0, max * target);
+  }
+  noteHtmlScroll(target);
+}
+$("htmlModeSwitch")?.addEventListener("click", (event) => {
+  const button = event.target.closest("[data-html-view]");
+  if (!button || currentBook?.kind !== "html") return;
+  setHtmlView(button.dataset.htmlView);
+  updateViewMenu();
+});
 // Mensajes del marco «Original»: solo del marco de este documento y solo los
 // que el puente envía (avance, búsqueda, encabezados, atajos y «listo»).
 window.addEventListener("message", (event) => {
@@ -3203,7 +3351,7 @@ async function openStored(id, { record = null, savePromise = null } = {}) {
     if (zoomMode === "custom" && !(storedScale > 0)) zoomMode = "auto";
     if (zoomMode !== "custom") scale = await computeZoomForMode(zoomMode);
     if (superseded()) return;
-    $("docTitle").textContent = rec.name;
+    $("docTitle").textContent = bookCustomTitle(rec.id) || rec.name;
     $("docMeta").textContent =
       `${pdfDoc.numPages} páginas · guardado localmente`;
     if (viewMode === "continuous" && !reflowMode) {
@@ -4997,7 +5145,7 @@ function paletteActions() {
     { icon: "↻", title: "Girar página", keys: "rotar", shortcut: ["R"], when: hasPdf, run: () => $("rotateBtn").click() },
     { icon: "▦", title: "Miniaturas de páginas", keys: "thumbnails vista previa", when: hasPdf, run: toggleThumbnails },
     { icon: "☰", title: "Mostrar u ocultar el panel lateral", keys: "indice sidebar contenido", when: hasDoc, run: toggleSidebar },
-    { icon: "◇", title: "Marcar o desmarcar esta página", keys: "marcador bookmark", shortcut: ["B"], when: hasPdf, run: toggleBookmark },
+    { icon: "◇", title: currentBook?.kind === "html" ? "Marcar o desmarcar esta posición" : currentBook?.kind === "epub" ? "Marcar o desmarcar este capítulo" : "Marcar o desmarcar esta página", keys: "marcador bookmark", shortcut: ["B"], when: hasPdf || currentBook?.kind === "html" || currentBook?.kind === "epub", run: toggleBookmark },
     { icon: "✐", title: "Anotar: resaltar, subrayar, dibujar, texto y firma", keys: "ink anotar marcador subrayado pluma herramientas", when: hasPdf && !reflowMode, run: () => $("markerModeBtn").click() },
     { icon: "✎", title: "Nota en un punto de la página", keys: "post-it adhesiva comentario pegar anclar", shortcut: ["N"], when: hasPdf && !reflowMode, run: () => setStickyPlacement(true) },
     { icon: "✎", title: "Nuevo apunte de esta página", keys: "nota escribir mano lapiz cuaderno", when: hasDoc, run: () => createPageNote() },
@@ -5119,7 +5267,7 @@ function buildPaletteItems(query) {
       .slice(0, 12)
       .map(({ action }) => ({ icon: action.icon, svg: ACTION_GROUP_ICONS[actionGroup(action.title)], title: action.title, subtitle: actionGroup(action.title), shortcut: action.shortcut, run: action.run }));
     push("Acciones", hits);
-    if ((pdfDoc || currentBook?.kind === "html") && raw.length >= 2 && !pageTarget) push("¿Buscabas texto?", [{ icon: "⌕", title: `Buscar «${raw}» en el documento`, shortcut: ["Tab"], keepOpen: true, run: () => setPaletteMode("search") }]);
+    if ((pdfDoc || isTextBook(currentBook)) && raw.length >= 2 && !pageTarget) push("¿Buscabas texto?", [{ icon: "⌕", title: `Buscar «${raw}» en el documento`, shortcut: ["Tab"], keepOpen: true, run: () => setPaletteMode("search") }]);
     return items;
   }
   // 1) Número de página: "12", "p 12", "pág. 12"
@@ -5164,11 +5312,12 @@ function buildPaletteItems(query) {
       } else if (!regex && searchOptions.regex) {
         push("En este documento", [{ icon: "!", title: "Expresión regular no válida", subtitle: "Revisa el patrón o desactiva .*", run: () => {} }]);
       }
-    } else if (currentBook?.kind === "html") {
-      ensureHtmlReadable();
+    } else if (isTextBook(currentBook)) {
+      if (currentBook.kind === "html") ensureHtmlReadable();
       const regex = buildSearchRegex(raw);
       if (regex) {
-        const found = collectPageMatches(markdownContent, regex, 1);
+        const searchable = currentBook.kind === "markdown" ? ($("reflowReader")?.textContent || markdownContent) : markdownContent;
+        const found = collectPageMatches(searchable, regex, 1);
         const entries = found.slice(0, 7).map((hit, occurrence) => ({
           icon: "¶",
           title: `Coincidencia ${occurrence + 1}`,
@@ -5182,7 +5331,7 @@ function buildPaletteItems(query) {
             subtitle: "Navega entre ellas con ↑ ↓ o Enter en el buscador",
             run: () => applyPaletteSearch(raw),
           });
-        } else if (htmlState.view === "original") {
+        } else if (currentBook.kind === "html" && htmlState.view === "original") {
           entries.push({
             icon: "⌕",
             title: `Buscar «${raw}» en la página`,
@@ -5208,7 +5357,7 @@ function buildPaletteItems(query) {
       title: entry.title,
       subtitle: entry.path || "",
       meta: entry.page ? [`p. ${entry.page}`] : [],
-      run: () => (entry.page ? jumpToPage(entry.page) : goToHtmlSection(entry)),
+      run: () => (pdfDoc && entry.page ? jumpToPage(entry.page) : currentBook?.kind === "epub" && entry.anchor ? scrollEpubTo(entry.anchor, { smooth: true }) : goToHtmlSection(entry)),
     }));
   push("Índice", outlineHits);
   // 4) Las acciones tienen su pestaña: aquí solo se avisa de que las hay.
@@ -5321,17 +5470,17 @@ function togglePalette(initial = "", mode = "search") {
 // lateral, resaltado en la página y navegación ↑/↓) usando el índice ya creado.
 async function applyPaletteSearch(raw, page = 0, occurrence = 0) {
   const regex = buildSearchRegex(raw);
-  if (!regex || (!pdfDoc && currentBook?.kind !== "html")) return;
+  if (!regex || (!pdfDoc && !isTextBook(currentBook))) return;
   $("searchInput").value = raw;
   searchScope = "document";
   document.querySelectorAll("[data-search-scope]").forEach((button) =>
     button.classList.toggle("active", button.dataset.searchScope === "document"),
   );
-  if (!pdfDoc && currentBook?.kind === "html") {
+  if (!pdfDoc && isTextBook(currentBook)) {
     searchSignature = "";
-    htmlState.pendingSearchJump = occurrence;
+    if (currentBook.kind === "html") htmlState.pendingSearchJump = occurrence;
     await search(raw);
-    if (htmlState.view === "reflow" && searchMatches.length) {
+    if (!(currentBook.kind === "html" && htmlState.view === "original") && searchMatches.length) {
       await openSearchMatch(Math.min(searchMatches.length - 1, occurrence));
     }
     if (!isDrawerLayout() && document.body.classList.contains("sidebar-collapsed")) toggleSidebar();
@@ -6156,6 +6305,7 @@ function applyInterfaceIcons() {
     prevBtn: "chevronLeft", nextBtn: "chevronRight", stickyNoteBtn: "sticky", notebookBtn: "notebook",
     readAloudBtn: "volume", bookmarkBtn: "bookmark", thumbBtn: "grid", rotateBtn: "rotate",
     zoomOut: "minus", zoomIn: "plus", toolbarFitBtn: "fitWidth",
+    searchClear: "close", findBarPrev: "chevronUp", findBarNext: "chevronDown", findBarClose: "close",
   };
   for (const [id, name] of Object.entries(icons)) setIcon(id, name);
   setIcon("captureBtn", "sparkles", "Asistente");
@@ -6171,9 +6321,15 @@ function applyInterfaceIcons() {
 function updateBookmarkButton() {
   const button = $("bookmarkBtn");
   if (!button) return;
-  const marked = Boolean(currentBook && getJSON(key(currentBook.id, "bookmarks"), []).includes(currentPage));
+  const marked = isCurrentBookmarked();
   button.setAttribute("aria-pressed", String(marked));
-  button.title = marked ? `Quitar marcador de la página ${currentPage} (B)` : `Marcar la página ${currentPage} (B)`;
+  if (currentBook?.kind === "html") {
+    button.title = marked ? "Quitar marcador de esta posición (B)" : "Marcar esta posición (B)";
+  } else if (currentBook?.kind === "epub") {
+    button.title = marked ? `Quitar marcador del capítulo ${currentPage} (B)` : `Marcar el capítulo ${currentPage} (B)`;
+  } else {
+    button.title = marked ? `Quitar marcador de la página ${currentPage} (B)` : `Marcar la página ${currentPage} (B)`;
+  }
   button.setAttribute("aria-label", button.title);
 }
 const ZOOM_PRESETS = [50, 75, 100, 125, 150, 200, 300];
@@ -9637,29 +9793,75 @@ function renderBookmarks() {
     $("bookmarkList").innerHTML = "";
     return;
   }
+  if (currentBook.kind === "html") {
+    const list = htmlBookmarks().sort((a, b) => a.ratio - b.ratio);
+    $("bookmarkList").innerHTML = list.length
+      ? list
+          .map(
+            (item) =>
+              `<button class="bookmark" data-ratio="${item.ratio}"><strong>${escapeHtml(item.label || `${Math.round(item.ratio * 100)} %`)}</strong><small>Ir a esta posición</small></button>`,
+          )
+          .join("")
+      : '<span style="color:var(--muted);font-size:13px">Sin marcadores.</span>';
+    document.querySelectorAll("#bookmarkList .bookmark").forEach(
+      (b) =>
+        (b.onclick = () => {
+          goToHtmlRatio(Number(b.dataset.ratio));
+          if (isDrawerLayout()) document.body.classList.remove("sidebar-open");
+        }),
+    );
+    return;
+  }
+  const isEpub = currentBook.kind === "epub";
   const list = getJSON(key(currentBook.id, "bookmarks"), []);
   $("bookmarkList").innerHTML = list.length
     ? list
         .sort((a, b) => a - b)
-        .map(
-          (p) =>
-            `<button class="bookmark" data-p="${p}"><strong>Página ${p}</strong><small>Ir al marcador</small></button>`,
-        )
+        .map((p) => {
+          const title = isEpub ? epubState.chapters[p - 1]?.title || `Capítulo ${p}` : `Página ${p}`;
+          const sub = isEpub ? `Capítulo ${p}` : "Ir al marcador";
+          return `<button class="bookmark" data-p="${p}"><strong>${escapeHtml(title)}</strong><small>${escapeHtml(sub)}</small></button>`;
+        })
         .join("")
     : '<span style="color:var(--muted);font-size:13px">Sin marcadores.</span>';
-  document
-    .querySelectorAll("#bookmarkList .bookmark")
-    .forEach((b) => (b.onclick = () => jumpToPage(Number(b.dataset.p))));
+  document.querySelectorAll("#bookmarkList .bookmark").forEach(
+    (b) =>
+      (b.onclick = () => {
+        const p = Number(b.dataset.p);
+        if (isEpub) scrollEpubTo(chapterAnchor(p - 1), { smooth: true });
+        else jumpToPage(p);
+        if (isDrawerLayout()) document.body.classList.remove("sidebar-open");
+      }),
+  );
 }
 function toggleBookmark() {
   if (!currentBook) return;
+  if (currentBook.kind === "html") {
+    let list = htmlBookmarks();
+    const existingIndex = list.findIndex((item) => Math.abs(item.ratio - htmlState.ratio) < 0.02);
+    if (existingIndex >= 0) {
+      list = list.filter((_, i) => i !== existingIndex);
+      toast("Marcador eliminado");
+    } else {
+      const percent = `${Math.round(htmlState.ratio * 100)} %`;
+      const headingIdx = htmlState.activeHeading >= 0 ? htmlState.activeHeading : htmlState.ratio < 0.02 && htmlState.headings.length ? 0 : -1;
+      const headingTitle = htmlState.headings.find((h) => h.index === headingIdx)?.title || "";
+      const label = headingTitle ? `${headingTitle} · ${percent}` : percent;
+      list.push({ ratio: Math.round(htmlState.ratio * 10000) / 10000, label });
+      toast("Posición marcada");
+    }
+    setJSON(key(currentBook.id, "html-bookmarks"), list);
+    renderBookmarks();
+    updateBookmarkButton();
+    return;
+  }
   let list = getJSON(key(currentBook.id, "bookmarks"), []);
   if (list.includes(currentPage)) {
     list = list.filter((p) => p !== currentPage);
     toast("Marcador eliminado");
   } else {
     list.push(currentPage);
-    toast("Página marcada");
+    toast(currentBook.kind === "epub" ? "Capítulo marcado" : "Página marcada");
   }
   setJSON(key(currentBook.id, "bookmarks"), list);
   renderBookmarks();
@@ -14283,7 +14485,7 @@ function renderSearchResults() {
   }
   section.hidden = false;
   const entry = (match, index) =>
-    `<button class="bookmark ${index === searchIndex ? "active" : ""}" data-search-index="${index}"><strong>${match.kind === "html" ? `Coincidencia ${index + 1}` : `Página ${match.page}`}</strong><small>${escapeHtml(match.snippet)}</small></button>`;
+    `<button class="bookmark ${index === searchIndex ? "active" : ""}" data-search-index="${index}"><strong>${match.kind === "epub" ? `Capítulo ${match.page}` : match.kind === "html" || match.kind === "markdown" ? `Coincidencia ${index + 1}` : `Página ${match.page}`}</strong><small>${escapeHtml(match.snippet)}</small></button>`;
   if (searchScope === "library") {
     const groups = new Map();
     searchMatches.forEach((match, index) => {
@@ -14351,7 +14553,7 @@ function clearReflowSearchMarks(root) {
   }
   parents.forEach((parent) => parent.normalize());
 }
-function highlightReflowMatches(root, regex) {
+function highlightReflowMatches(root, regex, kind = "html") {
   clearReflowSearchMarks(root);
   if (!root || !regex) return [];
   const re = new RegExp(regex.source, regex.flags.includes("g") ? regex.flags : `${regex.flags}g`);
@@ -14390,6 +14592,8 @@ function highlightReflowMatches(root, regex) {
   const matches = [];
   for (const [node, ranges] of plans) {
     const text = node.data;
+    const chapterEl = kind === "epub" ? node.parentElement?.closest?.(".epub-chapter") : null;
+    const page = chapterEl ? Number(chapterEl.dataset.chapter) + 1 : 1;
     const fragment = document.createDocumentFragment();
     let cursor = 0;
     for (const [start, end, hitIndex, snippet] of ranges) {
@@ -14399,7 +14603,7 @@ function highlightReflowMatches(root, regex) {
       mark.dataset.hitIndex = String(hitIndex);
       mark.textContent = text.slice(start, end);
       fragment.append(mark);
-      matches.push({ kind: "html", page: 1, hitIndex, snippet });
+      matches.push({ kind, page, hitIndex, snippet });
       cursor = end;
     }
     if (cursor < text.length) fragment.append(document.createTextNode(text.slice(cursor)));
@@ -14407,24 +14611,43 @@ function highlightReflowMatches(root, regex) {
   }
   return matches;
 }
+function updateFindBar() {
+  const bar = $("findBar");
+  if (!bar) return;
+  const active = Boolean(currentBook && searchRawQuery);
+  bar.hidden = !active;
+  if (!active) return;
+  $("findBarQuery").textContent = searchRawQuery;
+  $("findBarCount").textContent = searchMatches.length ? `${searchIndex + 1} / ${searchMatches.length}` : "0";
+  $("findBarPrev").disabled = !searchMatches.length;
+  $("findBarNext").disabled = !searchMatches.length;
+}
+function clearSearch() {
+  ++searchToken;
+  ++librarySearchToken;
+  searchSignature = "";
+  searchRawQuery = "";
+  searchQuery = "";
+  searchRegex = null;
+  searchMatches = [];
+  searchIndex = -1;
+  if ($("searchInput")) $("searchInput").value = "";
+  document
+    .querySelectorAll("#textLayer span.search-hit, #facingTextLayer span.search-hit, #continuousView .textLayer span.search-hit")
+    .forEach((span) => span.classList.remove("search-hit"));
+  if (currentBook?.kind === "html") htmlState.frame?.contentWindow?.postMessage({ paperHtml: "findClear" }, "*");
+  clearReflowSearchMarks($("reflowReader"));
+  if (pdfDoc) refreshReflowSections();
+  renderSearchResults();
+}
 async function search(query) {
   const raw = (query ?? $("searchInput").value ?? "").trim();
   if (!raw) {
-    if (currentBook?.kind === "html") {
-      clearReflowSearchMarks($("reflowReader"));
-      htmlState.frame?.contentWindow?.postMessage({ paperHtml: "findClear" }, "*");
-      searchSignature = "";
-      searchRawQuery = "";
-      searchQuery = "";
-      searchRegex = null;
-      searchMatches = [];
-      searchIndex = -1;
-      renderSearchResults();
-    }
+    clearSearch();
     return;
   }
   if (searchScope === "library") return searchLibrary(raw);
-  if (!pdfDoc && currentBook?.kind !== "html") return;
+  if (!pdfDoc && !isTextBook(currentBook)) return;
   const regex = buildSearchRegex(raw);
   if (!regex) {
     toast("Expresión regular no válida");
@@ -14443,8 +14666,8 @@ async function search(query) {
   searchRegex = regex;
   searchMatches = [];
   searchIndex = -1;
-  if (!pdfDoc && currentBook?.kind === "html") {
-    if (htmlState.view === "original") {
+  if (!pdfDoc && isTextBook(currentBook)) {
+    if (currentBook.kind === "html" && htmlState.view === "original") {
       clearReflowSearchMarks($("reflowReader"));
       const findToken = ++htmlState.findToken;
       const msg = { paperHtml: "find", token: findToken, source: regex.source, flags: regex.flags, active: htmlState.pendingSearchJump ?? 0 };
@@ -14455,9 +14678,11 @@ async function search(query) {
       }
       return;
     }
-    htmlState.pendingSearchJump = null;
-    ensureHtmlReadable();
-    searchMatches = highlightReflowMatches($("reflowReader"), regex);
+    if (currentBook.kind === "html") {
+      htmlState.pendingSearchJump = null;
+      ensureHtmlReadable();
+    }
+    searchMatches = highlightReflowMatches($("reflowReader"), regex, currentBook.kind);
     if (!searchMatches.length) {
       renderSearchResults();
       toast("Sin coincidencias");
@@ -14570,8 +14795,8 @@ async function searchLibrary(raw) {
 }
 function updateSearchCounter() {
   const counter = $("searchCounter");
-  if (!counter) return;
-  counter.textContent = searchMatches.length ? `${searchIndex + 1} / ${searchMatches.length}` : "—";
+  if (counter) counter.textContent = searchMatches.length ? `${searchIndex + 1} / ${searchMatches.length}` : "—";
+  updateFindBar();
 }
 async function openSearchMatch(index) {
   if (index < 0 || index >= searchMatches.length) return;
@@ -14585,8 +14810,8 @@ async function openSearchMatch(index) {
     searchRegex = buildSearchRegex(searchRawQuery);
     searchQuery = searchRawQuery.toLowerCase();
   }
-  if (match.kind === "html" && currentBook?.kind === "html" && !match.docId) {
-    if (htmlState.view === "original") {
+  if ((match.kind === "html" || match.kind === "epub" || match.kind === "markdown") && isTextBook(currentBook) && !match.docId) {
+    if (currentBook.kind === "html" && htmlState.view === "original") {
       htmlState.frame?.contentWindow?.postMessage({ paperHtml: "findGo", index: match.hitIndex }, "*");
     } else {
       const reader = $("reflowReader");
@@ -14595,8 +14820,14 @@ async function openSearchMatch(index) {
       if (target) {
         target.classList.add("active");
         target.scrollIntoView({ behavior: "smooth", block: "center" });
+        if (currentBook.kind === "epub") requestAnimationFrame(updateEpubChrome);
       }
     }
+    renderSearchResults();
+    return;
+  }
+  if (!pdfDoc && currentBook?.kind === "epub") {
+    scrollEpubTo(chapterAnchor(Math.max(0, (match.page || 1) - 1)), { smooth: true });
     renderSearchResults();
     return;
   }
@@ -14743,6 +14974,17 @@ $("searchWordBtn").onclick = () => toggleSearchOption("wholeWord");
 $("searchRegexBtn").onclick = () => toggleSearchOption("regex");
 $("searchPrev").onclick = () => navigateSearch(-1);
 $("searchNext").onclick = () => navigateSearch(1);
+$("searchClear").onclick = clearSearch;
+$("findBarClose").onclick = clearSearch;
+$("findBarPrev").onclick = () => navigateSearch(-1);
+$("findBarNext").onclick = () => navigateSearch(1);
+$("findBarQuery").onclick = () => openPalette(searchRawQuery, "search");
+$("findBar").addEventListener("keydown", (event) => {
+  if (event.key === "Escape") {
+    event.stopPropagation();
+    clearSearch();
+  }
+});
 document.querySelectorAll("[data-search-scope]").forEach((button) => {
   button.onclick = () => {
     searchScope = button.dataset.searchScope;
@@ -14900,7 +15142,7 @@ function mainMenuSections() {
   const hasDoc = Boolean(currentBook);
   const hasPdf = Boolean(pdfDoc);
   const pdfView = hasPdf && !reflowMode;
-  const marked = hasDoc && getJSON(key(currentBook.id, "bookmarks"), []).includes(currentPage);
+  const marked = isCurrentBookmarked();
   const mod = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent) ? "⌘" : "Ctrl";
   const sections = [
     { title: "Documento", items: [
@@ -14928,7 +15170,7 @@ function mainMenuSections() {
       { id: "sticky", icon: "sticky", label: "Nota en la página", keys: ["N"], when: pdfView, run: () => setStickyPlacement(true) },
       { id: "notes", icon: "notebook", label: "Cuaderno de notas", keys: ["C"], when: hasDoc, run: toggleNotebook },
       { id: "board", icon: "board", label: "Pizarra", keys: ["W"], when: hasDoc, active: boardOpen(), run: toggleBoard },
-      { id: "bookmark", icon: "bookmark", label: marked ? "Quitar marcador" : "Marcar esta página", keys: ["B"], when: hasDoc, active: marked, run: toggleBookmark },
+      { id: "bookmark", icon: "bookmark", label: marked ? "Quitar marcador" : currentBook?.kind === "html" ? "Marcar esta posición" : currentBook?.kind === "epub" ? "Marcar este capítulo" : "Marcar esta página", keys: ["B"], when: hasDoc, active: marked, run: toggleBookmark },
       { id: "markdown", icon: "copy", label: "Exportar notas", when: hasDoc, run: exportMarkdown },
     ] },
     { title: "Estudiar e IA", items: [
@@ -15982,7 +16224,7 @@ window.addEventListener("keydown", (e) => {
     togglePalette("", "actions");
     return;
   }
-  if (commandKey && !e.altKey && e.key.toLowerCase() === "f" && (pdfDoc || currentBook?.kind === "html")) {
+  if (commandKey && !e.altKey && e.key.toLowerCase() === "f" && (pdfDoc || isTextBook(currentBook))) {
     e.preventDefault();
     if ($("palette").hidden) openPalette(window.getSelection()?.toString().trim().slice(0, 80) || "", "search");
     else setPaletteMode("search");
