@@ -105,7 +105,7 @@ test.describe("iPad", () => {
     await expect(page.locator("#mobileMore .mm-title")).toHaveText(["Documento", "Vista", "Anotar", "Estudiar e IA", "Herramientas", "Paper Reader"]);
     const menu = page.locator("#mobileMore .mm-grid button");
     await expect(page.locator('#mobileMore .mm-section:has(.mm-title:text-is("Documento")) button')).toHaveText(["Biblioteca", "Vincular carpeta", "Buscar", "Imprimir", "Guardar PDF anotado", "Extraer páginas", "Referencias y cita"]);
-    for (const label of ["Modo lectura", "Dos PDFs a la vez", "Girar páginas", "Presentación", "Nota en la página", "Pizarra", "Estudiar tarjetas", "Reconocer texto (OCR)", "Regla de lectura", "Copia y sincronización", "Atajos de teclado", "Todas las acciones"]) await expect(menu.filter({ hasText: label })).toHaveCount(1);
+    for (const label of ["Modo lectura", "Vista dividida", "Girar páginas", "Presentación", "Nota en la página", "Pizarra", "Estudiar tarjetas", "Reconocer texto (OCR)", "Regla de lectura", "Copia y sincronización", "Atajos de teclado", "Todas las acciones"]) await expect(menu.filter({ hasText: label })).toHaveCount(1);
     // Desplegable bajo el botón, no hoja inferior.
     await page.waitForTimeout(250);
     const [button, sheet] = await Promise.all([page.locator("#mobileMoreBtn").boundingBox(), page.locator(".mm-sheet").boundingBox()]);

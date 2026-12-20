@@ -641,6 +641,7 @@ async function renameBook(id) {
   }
   toast(`Nombre guardado: «${trimmed || fallback}»`);
   renderLibrary();
+  renderFolderFiles();
 }
 function toggleBookPinned(id) {
   const pinned = !isBookPinned(id);
@@ -648,6 +649,7 @@ function toggleBookPinned(id) {
   else kv.removeItem(key(id, "pinned"));
   toast(pinned ? "Documento fijado arriba" : "Quitado de fijados");
   renderLibrary();
+  renderFolderFiles();
 }
 async function deleteBook(id) {
   if (isLinkedId(id)) return toast("Está en una carpeta vinculada: para quitarlo, bórralo o muévelo en tu ordenador (o desvincula la carpeta)", 4200);
@@ -691,14 +693,38 @@ async function removeBook(id, { quiet = false } = {}) {
 // ordenador se refleja al actualizar. Notas y anotaciones se guardan aquí,
 // como las de cualquier documento.
 const LINKED_PREFIX = "lnk:";
+const CODE_FILE_RE = /\.(tex|sty|cls|bib|py|pyw|c|h|cpp|cc|cxx|hpp|hh|java|cs|go|rs|js|mjs|cjs|jsx|ts|tsx|css|scss|json|ya?ml|xml|toml|ini|sql|sh|bash|zsh|ps1|csv|tsv|txt)$/i;
+function codeExtensionBadge(name = "") {
+  const ext = String(name || "").toLowerCase().match(/\.([a-z0-9]+)$/)?.[1] || "";
+  return ext ? ext.slice(0, 4).toUpperCase() : "TXT";
+}
+function docFormatBadge(book) {
+  if (!book) return "PDF";
+  if (book.kind === "markdown") return "MD";
+  if (book.kind === "epub") return "EPUB";
+  if (book.kind === "html") return "HTML";
+  if (book.kind === "code") return codeExtensionBadge(book.name);
+  return book.xfa ? "FORM" : "PDF";
+}
+let codeEditorModPromise = null;
+function loadCodeEditorModule() {
+  return (codeEditorModPromise ||= import("./code-editor.js?v=1"));
+}
+function dbRecordForSave(rec) {
+  if (!rec?.handle) return rec;
+  const copy = { ...rec };
+  delete copy.blob;
+  return copy;
+}
 const LINKED_KINDS = [
   [/\.pdf$/i, "pdf"],
   [/\.epub$/i, "epub"],
   [/\.(md|markdown)$/i, "markdown"],
   [/\.(html?|xhtml)$/i, "html"],
+  [CODE_FILE_RE, "code"],
 ];
 const LINKED_MAX_FILES = 5000;
-const LINKED_SKIP_DIR = /^(\.|node_modules$|\$recycle\.bin$|system volume information$|__macosx$)/i;
+const LINKED_SKIP_DIR = /^(\.|node_modules$|\$recycle\.bin$|system volume information$|__macosx$|__pycache__$|venv$|\.venv$|build$|dist$|target$|out$|coverage$)/i;
 const linkedRoots = new Map(); // id → { id, name, handle, folderId, folders: {ruta: idCarpeta}, scannedAt }
 const linkedPermission = new Map(); // id raíz → "granted" | "prompt" | "denied"
 function linkedFoldersSupported() {
@@ -726,6 +752,25 @@ async function linkedRootGranted(rootId, { interactive = false } = {}) {
   if (state !== "granted" && interactive) state = await root.handle.requestPermission({ mode: "read" }).catch(() => "denied");
   linkedPermission.set(rootId, state);
   return state === "granted";
+}
+async function linkedRootWritable(rootId, { interactive = true } = {}) {
+  const root = linkedRoots.get(rootId);
+  if (!root?.handle) return false;
+  let state = await root.handle.queryPermission?.({ mode: "readwrite" }).catch(() => "denied") ?? "granted";
+  if (state !== "granted" && interactive) state = await root.handle.requestPermission?.({ mode: "readwrite" }).catch(() => "denied");
+  return state === "granted";
+}
+async function linkedDirectoryHandleForFolder(folderId) {
+  const folder = folderById(folderId);
+  if (!folder?.linked) return null;
+  const root = linkedRoots.get(folder.linked);
+  if (!root?.handle) return null;
+  const relPath = Object.entries(root.folders || {}).find(([, id]) => id === folderId)?.[0] ?? "";
+  let dir = root.handle;
+  for (const part of relPath.split("/").filter(Boolean)) {
+    dir = await dir.getDirectoryHandle(part, { create: false });
+  }
+  return { root, dir, relPath };
 }
 class LinkedAccessError extends Error {}
 // El archivo (File) de un documento vinculado, o un error que explica por qué no.
@@ -823,7 +868,7 @@ async function syncLinkedRoot(root, { quiet = false } = {}) {
       addedAt: old?.addedAt || now,
       openedAt: old?.openedAt || 0,
       // Si el archivo ha cambiado, su portada y su número de páginas se rehacen.
-      pages: old && old.lastModified === meta.lastModified ? old.pages : file.kind === "markdown" || file.kind === "html" ? 1 : null,
+      pages: old && old.lastModified === meta.lastModified ? old.pages : file.kind === "markdown" || file.kind === "html" || file.kind === "code" ? 1 : null,
       cover: old && old.lastModified === meta.lastModified ? old.cover : null,
       coverChecked: false,
     };
@@ -861,11 +906,11 @@ async function linkComputerFolder() {
   const root = { id: `r${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, name: handle.name, handle, folders: {}, scannedAt: 0 };
   linkedRoots.set(root.id, root);
   linkedPermission.set(root.id, "granted");
-  showLoader(true, `Leyendo «${handle.name}»…`, "Buscando PDF, EPUB, HTML y Markdown en todas las subcarpetas");
+  showLoader(true, `Leyendo «${handle.name}»…`, "Buscando PDF, EPUB, HTML, Markdown y código en todas las subcarpetas");
   try {
     const result = await syncLinkedRoot(root);
     if (!result?.total) {
-      toast(`«${handle.name}» no tiene PDF, EPUB, HTML ni Markdown`);
+      toast(`«${handle.name}» no tiene documentos compatibles`);
     } else {
       toast(`«${handle.name}» vinculada: ${result.total} documento${result.total === 1 ? "" : "s"}${result.truncated ? ` (se han leído los primeros ${LINKED_MAX_FILES})` : ""}`, 3600);
     }
@@ -901,6 +946,7 @@ async function refreshLinkedRoot(rootId, { quiet = false, interactive = true } =
   } finally {
     if (!quiet) showLoader(false);
     renderLibrary();
+    renderFolderFiles();
   }
 }
 // Al arrancar y al abrir la biblioteca, las carpetas con permiso se ponen al
@@ -1671,11 +1717,12 @@ async function ensureEpubCover(rec) {
 }
 function libraryCoverHtml(book, url, large = false) {
   const isMarkdown = book.kind === "markdown";
+  const isCode = book.kind === "code";
   const name = bookDisplayTitle(book);
   const pinBadge = !large && isBookPinned(book.id) ? `<span class="lib-pin-badge" aria-hidden="true">${iconSvg("pin")}</span>` : "";
-  return `<span class="lib-cover${isMarkdown ? " is-markdown" : ""}${book.kind === "epub" ? " is-epub" : ""}${book.kind === "html" ? " is-html" : ""}${book.xfa ? " is-form" : ""}${url ? " has-image" : ""}${large ? " is-large" : ""}" data-cover-for="${encodeURIComponent(book.id)}">${
+  return `<span class="lib-cover${isMarkdown ? " is-markdown" : ""}${isCode ? " is-code" : ""}${book.kind === "epub" ? " is-epub" : ""}${book.kind === "html" ? " is-html" : ""}${book.xfa ? " is-form" : ""}${url ? " has-image" : ""}${large ? " is-large" : ""}" data-cover-for="${encodeURIComponent(book.id)}">${
     url ? `<img src="${url}" alt="" loading="lazy">` : ""
-  }<span class="lib-cover-fallback"><b>${escapeHtml(name.slice(0, 80))}</b></span><span class="lib-badge">${isMarkdown ? "MD" : book.kind === "epub" ? "EPUB" : book.kind === "html" ? "HTML" : book.xfa ? "FORM" : "PDF"}</span>${pinBadge}</span>`;
+  }<span class="lib-cover-fallback"><b>${escapeHtml(name.slice(0, 80))}</b></span><span class="lib-badge">${docFormatBadge(book)}</span>${pinBadge}</span>`;
 }
 // ---- Carpetas de la biblioteca ----
 // `paper.folders` guarda la lista de carpetas ({ id, name, parent }) y cada
@@ -1896,8 +1943,8 @@ async function openMoveBookMenu(anchor, id) {
     renderLibrary();
   };
   const pinned = isBookPinned(id);
-  // Abrir al lado: junto al PDF que se está leyendo (vista dividida).
-  const canSplit = !isTextBook(book) && pdfDoc && currentBook && window.innerWidth >= SPLIT_MIN_VIEWPORT;
+  // Abrir al lado: junto al documento que se está leyendo (vista dividida).
+  const canSplit = Boolean(currentBook && window.innerWidth >= SPLIT_MIN_VIEWPORT);
   const sideBySide = canSplit
     ? [{ label: id === currentBook.id ? "Abrir también a la derecha" : "Abrir al lado del actual", icon: "split", run: () => {
         closeLibrary();
@@ -2005,19 +2052,20 @@ async function renderLibrary() {
   const scope = folderSubtree(folder, folders);
   const inScope = (book) => !folder || scope.has(bookFolder(book.id));
   const scoped = books.filter(inScope);
-  const counts = { all: scoped.length, reading: 0, new: 0, done: 0, pinned: 0, markdown: 0, epub: 0, html: 0 };
+  const counts = { all: scoped.length, reading: 0, new: 0, done: 0, pinned: 0, markdown: 0, epub: 0, html: 0, code: 0 };
   scoped.forEach((book) => {
     counts[status.get(book.id)]++;
     if (isBookPinned(book.id)) counts.pinned++;
     if (book.kind === "markdown") counts.markdown++;
     if (book.kind === "epub") counts.epub++;
     if (book.kind === "html") counts.html++;
+    if (book.kind === "code") counts.code++;
   });
   if (libraryFilter !== "all" && !counts[libraryFilter]) libraryFilter = "all";
   const matchesFilter = (book) => libraryFilter === "all"
     || (libraryFilter === "pinned"
       ? isBookPinned(book.id)
-      : libraryFilter === "markdown" || libraryFilter === "epub" || libraryFilter === "html"
+      : libraryFilter === "markdown" || libraryFilter === "epub" || libraryFilter === "html" || libraryFilter === "code"
         ? book.kind === libraryFilter
         : status.get(book.id) === libraryFilter);
   const browsing = !query && libraryFilter === "all";
@@ -2058,6 +2106,7 @@ async function renderLibrary() {
     ...(counts.epub ? [["epub", "Libros"]] : []),
     ...(counts.markdown ? [["markdown", "Markdown"]] : []),
     ...(counts.html ? [["html", "HTML"]] : []),
+    ...(counts.code ? [["code", "Código"]] : []),
   ];
   // Ruta de carpetas («Biblioteca › Álgebra › Grupos») y «Nueva carpeta».
   const path = folderPath(folder, folders);
@@ -2084,7 +2133,7 @@ async function renderLibrary() {
           const pinned = isBookPinned(book.id);
           const displayTitle = bookDisplayTitle(book);
           const pinTag = pinned ? `<span class="lib-pin-tag" title="Fijado">${iconSvg("pin")}</span>` : "";
-          const pageInfo = book.kind === "markdown" ? "Markdown" : book.kind === "html" ? "HTML" : book.kind === "epub" ? [book.author, book.pages ? `cap. ${stats.page} de ${book.pages}` : "EPUB"].filter(Boolean).join(" · ") : book.pages ? `p. ${stats.page} de ${book.pages}` : "PDF";
+          const pageInfo = book.kind === "markdown" ? "Markdown" : book.kind === "html" ? "HTML" : book.kind === "code" ? codeExtensionBadge(book.name) : book.kind === "epub" ? [book.author, book.pages ? `cap. ${stats.page} de ${book.pages}` : "EPUB"].filter(Boolean).join(" · ") : book.pages ? `p. ${stats.page} de ${book.pages}` : "PDF";
           const detail = state === "done" ? "Terminado" : state === "new" ? `Sin empezar · ≈ ${formatReadingDuration(stats.remainingMs, true)}` : `≈ ${formatReadingDuration(stats.remainingMs, true)} restantes`;
           // Al buscar o filtrar se mezclan carpetas: se indica dónde está cada uno.
           const where = !browsing && bookFolder(book.id) && bookFolder(book.id) !== folder ? `<span class="lib-where">${iconSvg("folder")}${escapeHtml(folderPath(bookFolder(book.id), folders).map((item) => item.name).join(" › "))}</span>` : "";
@@ -2095,8 +2144,8 @@ async function renderLibrary() {
       ? `<div class="lib-empty"><span>${iconSvg("folder")}</span><strong>Carpeta vacía</strong><p>Añade un documento estando aquí o muévelo con el botón de carpeta de cada documento${window.matchMedia("(hover: hover)").matches ? " (o arrástralo hasta esta carpeta)" : ""}.</p></div>`
     : books.length
       ? `<div class="lib-empty"><strong>Nada por aquí</strong><p>${query ? `Ningún documento coincide con «${escapeHtml(query)}»${folder ? " en esta carpeta" : ""}.` : "No hay documentos con este filtro."}</p></div>`
-      : `<div class="lib-empty is-first"><span>${iconSvg("library")}</span><strong>Tu biblioteca está vacía</strong><p>Añade un PDF, un libro EPUB, una página HTML o un Markdown para empezar. Se guardan solo en este dispositivo.</p><label class="lib-add" for="fileInput">${iconSvg("plus")}<span>Añadir documento</span></label></div>`);
-  visibleBooks.filter((book) => book.kind !== "markdown" && book.kind !== "html" && !book.cover && !book.coverChecked).forEach((book) => ensureBookCover(book));
+      : `<div class="lib-empty is-first"><span>${iconSvg("library")}</span><strong>Tu biblioteca está vacía</strong><p>Añade un PDF, EPUB, HTML, Markdown o archivo de código para empezar. Se guardan solo en este dispositivo.</p><label class="lib-add" for="fileInput">${iconSvg("plus")}<span>Añadir documento</span></label></div>`);
+  visibleBooks.filter((book) => book.kind !== "markdown" && book.kind !== "html" && book.kind !== "code" && !book.cover && !book.coverChecked).forEach((book) => ensureBookCover(book));
   if (resume && !resume.cover) ensureBookCover(resume);
 }
 function openLibrary() {
@@ -2130,6 +2179,7 @@ function bindLibrary() {
     openLibraryMenu($("libraryAddMore"), [
       { heading: "Añadir a la biblioteca" },
       { label: "Documentos del ordenador…", icon: "file", run: () => $("fileInput").click() },
+      { label: "Nuevo documento…", icon: "pen", run: () => createNewTextDocument(here) },
       ...(linkedFoldersSupported() ? [{ label: "Vincular carpeta del ordenador…", icon: "link", run: linkComputerFolder }] : []),
       ...(inLinked
         ? []
@@ -2293,31 +2343,33 @@ function escapeHtml(s) {
   return String(s ?? "").replace(/[&<>"']/g, (ch) => HTML_ESCAPE[ch]);
 }
 
-async function addFile(file, open = true, { pages = null } = {}) {
+async function addFile(file, open = true, { pages = null, folderId = null, initialMode = null } = {}) {
   if (!file) return;
   const isMarkdown = /\.(md|markdown)$/i.test(file.name) || file.type === "text/markdown";
   const isEpub = /\.epub$/i.test(file.name) || file.type === "application/epub+zip";
   const isHtml = !isMarkdown && !isEpub && isHtmlFile(file);
+  const isCode = !isMarkdown && !isEpub && !isHtml && (CODE_FILE_RE.test(file.name) || file.type === "text/plain");
   if (
     !(
       file.type === "application/pdf" ||
       file.name.toLowerCase().endsWith(".pdf") ||
       isMarkdown ||
       isEpub ||
-      isHtml
+      isHtml ||
+      isCode
     )
   )
-    return toast("Selecciona un PDF, un EPUB, un HTML o un Markdown");
-  if (!isMarkdown && !isEpub && !isHtml) loadPdfEngine().catch(() => {});
-  showLoader(true, `Guardando ${isEpub ? "libro" : isMarkdown ? "Markdown" : isHtml ? "HTML" : "PDF"}…`, "Se queda solo en este dispositivo");
+    return toast("Selecciona un PDF, EPUB, HTML, Markdown o archivo de código/texto");
+  if (!isMarkdown && !isEpub && !isHtml && !isCode) loadPdfEngine().catch(() => {});
+  showLoader(true, `Guardando ${isEpub ? "libro" : isMarkdown ? "Markdown" : isHtml ? "HTML" : isCode ? "archivo" : "PDF"}…`, "Se queda solo en este dispositivo");
   try {
     const id = await (async () => {
       const buffer = await file.arrayBuffer();
       return documentIdFor(buffer, file);
     })();
     const existing = await dbGet(id);
-    const kind = isEpub ? "epub" : isMarkdown ? "markdown" : isHtml ? "html" : "pdf";
-    const resolvedPages = isMarkdown || isHtml ? 1 : existing?.pages || pages || null;
+    const kind = isEpub ? "epub" : isMarkdown ? "markdown" : isHtml ? "html" : isCode ? "code" : "pdf";
+    const resolvedPages = isMarkdown || isHtml || isCode ? 1 : existing?.pages || pages || null;
     const reuseExisting = Boolean(existing?.blob && existing.name === file.name && existing.pages === resolvedPages);
     const record = reuseExisting
       ? existing
@@ -2350,12 +2402,13 @@ async function addFile(file, open = true, { pages = null } = {}) {
         await dbPut(record);
       }
     }
-    if (!existing && !$("libraryPanel").hidden && currentLibraryFolder()) setBookFolder(id, currentLibraryFolder());
+    const targetFolder = folderId !== null ? folderId : !existing && !$("libraryPanel").hidden && currentLibraryFolder() ? currentLibraryFolder() : "";
+    if (!existing && targetFolder) setBookFolder(id, targetFolder);
     if (existing) toast(existing.name === file.name ? "Ya estaba en tu biblioteca: se conservan sus notas" : `Es el mismo documento que «${libraryDisplayName(existing.name)}»: se conservan sus notas`, 3200);
     requestPersistentStorage();
-    if (open) await openStored(id, { record, savePromise });
+    if (open) await openStored(id, { record, savePromise, initialMode });
     else {
-      ensureBookCover(record);
+      if (!isMarkdown && !isHtml && !isCode) ensureBookCover(record);
       if (!$("libraryPanel").hidden) renderLibrary();
     }
     return id;
@@ -2366,11 +2419,9 @@ async function addFile(file, open = true, { pages = null } = {}) {
     showLoader(false);
   }
 }
-// Documentos de texto (sin PDF debajo): Markdown, libros EPUB y HTML. Se leen
-// en el lector adaptable (los HTML también en su vista original) y su texto
-// completo está en `markdownContent`.
+// Documentos de texto (sin PDF debajo): Markdown, código/LaTeX/CSV, libros EPUB y HTML.
 function isTextBook(book) {
-  return book?.kind === "markdown" || book?.kind === "epub" || book?.kind === "html";
+  return book?.kind === "markdown" || book?.kind === "code" || book?.kind === "epub" || book?.kind === "html";
 }
 function markdownToHtml(source) {
   const lines = source.replace(/\r/g, "").split("\n");
@@ -2394,17 +2445,261 @@ function markdownToHtml(source) {
   closeList();
   return html.join("") || "<p>Documento Markdown vacío.</p>";
 }
-async function openMarkdownStored(rec, superseded = () => false) {
+// ---- Espacio de trabajo para Markdown, Código, LaTeX, CSV y texto ----
+const codeWorkspace = { editor: null, mod: null, docId: "", kind: "", langId: "plain", active: false, outlineTimer: 0 };
+function hydrateMathInElement(root) {
+  if (!root) return;
+  const nodes = root.querySelectorAll(".md-math, .md-math-block");
+  if (!nodes.length) return;
+  const renderAll = (katex) => {
+    if (!katex) return;
+    nodes.forEach((node) => {
+      const tex = node.dataset.math;
+      if (!tex || node.dataset.mathRendered) return;
+      try {
+        node.innerHTML = katex.renderToString(tex, {
+          displayMode: node.classList.contains("md-math-block"),
+          throwOnError: false,
+          strict: "ignore",
+          output: "htmlAndMathml",
+        });
+        node.dataset.mathRendered = "1";
+      } catch {}
+    });
+  };
+  if (globalThis.katex) renderAll(globalThis.katex);
+  else loadKatex().then(renderAll);
+}
+function applyCodeOutline(source, langId, mod) {
+  outlineGeneration++;
+  outlineTree = [];
+  activeOutlineId = "";
+  outlineExpanded.clear();
+  $("outlineTools").hidden = true;
+  $("outlineFilter").value = "";
+  const items = mod?.extractCodeOutline ? mod.extractCodeOutline(source, langId) : [];
+  if (!items.length) {
+    $("outlineFilterWrap").hidden = true;
+    $("outlineList").innerHTML = '<span class="outline-empty">Sin secciones detectadas.</span>';
+    return;
+  }
+  outlineTree = items.map((entry, idx) => ({
+    id: String(idx + 1),
+    title: entry.title,
+    depth: Math.max(0, (entry.level || 1) - 1),
+    line: entry.line,
+    page: null,
+    children: [],
+  }));
+  $("outlineFilterWrap").hidden = outlineTree.length < 12;
+  renderOutlineTree();
+}
+function closeCodeWorkspace() {
+  clearTimeout(codeWorkspace.outlineTimer);
+  codeWorkspace.active = false;
+  codeWorkspace.docId = "";
+  codeWorkspace.kind = "";
+  const host = $("codeWorkspace");
+  if (host) host.hidden = true;
+  document.body.classList.remove("is-code-doc", "is-md-doc");
+  if ($("toolbarPage")) $("toolbarPage").hidden = false;
+}
+async function saveEditableDocument(nextText) {
+  if (!currentBook || !codeWorkspace.active) return false;
+  const text = String(nextText ?? codeWorkspace.editor?.getValue() ?? "");
+  try {
+    if (currentBook.handle) {
+      const rootId = currentBook.linked?.root;
+      let granted = rootId ? await linkedRootWritable(rootId, { interactive: true }) : false;
+      if (!granted && currentBook.handle.queryPermission) {
+        let state = await currentBook.handle.queryPermission({ mode: "readwrite" }).catch(() => "denied");
+        if (state !== "granted") state = await currentBook.handle.requestPermission?.({ mode: "readwrite" }).catch(() => "denied");
+        granted = state === "granted";
+      } else if (!granted && !currentBook.handle.queryPermission) {
+        granted = true;
+      }
+      if (!granted) {
+        toast("Hace falta permiso de escritura para guardar en tu ordenador");
+        return false;
+      }
+      const writable = await currentBook.handle.createWritable();
+      await writable.write(text);
+      await writable.close();
+      const file = await currentBook.handle.getFile();
+      currentBook.size = file.size;
+      currentBook.lastModified = file.lastModified;
+      currentBook.blob = file;
+      await dbPut(dbRecordForSave(currentBook));
+      markdownContent = text;
+      codeWorkspace.editor?.markSaved(text);
+      putTextIndex(currentBook.id, [text]).catch(() => {});
+      $("docMeta").textContent = `${codeWorkspace.kind === "markdown" ? "Markdown" : codeExtensionBadge(currentBook.name)} · guardado en el ordenador`;
+      toast("Guardado en el ordenador");
+      return true;
+    }
+    const nextFile = new File([text], currentBook.name, {
+      type: currentBook.blob?.type || (currentBook.kind === "markdown" ? "text/markdown;charset=utf-8" : "text/plain;charset=utf-8"),
+      lastModified: Date.now(),
+    });
+    currentBook.blob = nextFile;
+    currentBook.size = nextFile.size;
+    currentBook.lastModified = nextFile.lastModified;
+    await dbPut(currentBook);
+    markdownContent = text;
+    codeWorkspace.editor?.markSaved(text);
+    putTextIndex(currentBook.id, [text]).catch(() => {});
+    toast("Guardado en la biblioteca");
+    return true;
+  } catch (error) {
+    console.error("No se pudo guardar el archivo", error);
+    toast("No se pudo guardar el archivo");
+    return false;
+  }
+}
+async function createNewTextDocument(folderId = "") {
+  const folder = folderId ? folderById(folderId) : null;
+  const rawName = await askName({
+    title: folder ? `Nuevo archivo en «${folder.name}»` : "Nuevo documento",
+    placeholder: "apuntes.md, main.py, tema.tex, datos.csv…",
+    action: "Crear",
+  });
+  if (!rawName) return;
+  let name = rawName.replace(/[\\/:*?"<>|]/g, "").trim();
+  if (!name) return toast("Nombre de archivo no válido");
+  if (!/\.[a-z0-9]+$/i.test(name)) name = `${name}.md`;
+  const kind = /\.(md|markdown)$/i.test(name) ? "markdown" : /\.(html?|xhtml)$/i.test(name) ? "html" : "code";
+  const stem = name.replace(/\.[^.]+$/, "");
+  const initialContent =
+    kind === "markdown"
+      ? `# ${stem}\n\n`
+      : /\.tex$/i.test(name)
+        ? `% ${stem}\n\\section{Introducción}\n\n`
+        : kind === "html"
+          ? `<!doctype html>\n<html lang="es"><head><meta charset="utf-8"><title>${escapeHtml(stem)}</title></head><body><h1>${escapeHtml(stem)}</h1></body></html>\n`
+          : "";
+  try {
+    if (folder?.linked) {
+      if (!(await linkedRootWritable(folder.linked, { interactive: true }))) {
+        return toast("Hace falta permiso de escritura para crear archivos en la carpeta vinculada");
+      }
+      const loc = await linkedDirectoryHandleForFolder(folderId);
+      if (!loc) return toast("No se encontró la carpeta en el ordenador");
+      const fileHandle = await loc.dir.getFileHandle(name, { create: true });
+      const writable = await fileHandle.createWritable();
+      await writable.write(initialContent);
+      await writable.close();
+      const file = await fileHandle.getFile();
+      const relPath = loc.relPath ? `${loc.relPath}/${name}` : name;
+      const id = `${LINKED_PREFIX}${loc.root.id}:${relPath}`;
+      const now = Date.now();
+      const record = {
+        id,
+        name,
+        kind,
+        handle: fileHandle,
+        linked: { root: loc.root.id, path: relPath },
+        size: file.size,
+        lastModified: file.lastModified,
+        addedAt: now,
+        openedAt: now,
+        pages: 1,
+        cover: null,
+        coverChecked: false,
+      };
+      await dbPut(record);
+      setBookFolder(id, folderId);
+      closeLibrary();
+      await openStored(id, { initialMode: kind === "markdown" ? "split" : "code" });
+      renderFolderFiles();
+      toast(`Archivo «${name}» creado en el ordenador`);
+      return id;
+    }
+    const mime = kind === "markdown" ? "text/markdown;charset=utf-8" : kind === "html" ? "text/html;charset=utf-8" : "text/plain;charset=utf-8";
+    const file = new File([initialContent], name, { type: mime, lastModified: Date.now() });
+    closeLibrary();
+    const id = await addFile(file, true, { folderId, initialMode: kind === "markdown" ? "split" : "code" });
+    renderFolderFiles();
+    toast(`Archivo «${name}» creado`);
+    return id;
+  } catch (error) {
+    console.error("No se pudo crear el archivo", error);
+    toast("No se pudo crear el archivo");
+    return null;
+  }
+}
+let folderFilesBound = false;
+function bindFolderFiles() {
+  if (folderFilesBound) return;
+  folderFilesBound = true;
+  $("folderNewFileBtn")?.addEventListener("click", () => {
+    const folderId = currentBook ? bookFolder(currentBook.id) : "";
+    createNewTextDocument(folderId);
+  });
+  $("folderFilesList")?.addEventListener("click", (event) => {
+    const splitBtn = event.target.closest("[data-folder-split]");
+    if (splitBtn) {
+      event.stopPropagation();
+      const id = decodeURIComponent(splitBtn.dataset.folderSplit);
+      openSplitView({ id });
+      if (isDrawerLayout()) document.body.classList.remove("sidebar-open");
+      return;
+    }
+    const openBtn = event.target.closest("[data-folder-file]");
+    if (openBtn) {
+      const id = decodeURIComponent(openBtn.dataset.folderFile);
+      openDocument(id);
+      if (isDrawerLayout()) document.body.classList.remove("sidebar-open");
+    }
+  });
+}
+async function renderFolderFiles() {
+  const section = $("folderFilesSection");
+  const list = $("folderFilesList");
+  if (!section || !list) return;
+  bindFolderFiles();
+  const folderId = currentBook ? bookFolder(currentBook.id) : "";
+  const folder = folderId ? folderById(folderId) : null;
+  if (!currentBook || !folder) {
+    section.hidden = true;
+    list.replaceChildren();
+    return;
+  }
+  const all = await dbAll();
+  const siblings = all
+    .filter((book) => bookFolder(book.id) === folderId)
+    .sort((a, b) => bookDisplayTitle(a).localeCompare(bookDisplayTitle(b), "es", { sensitivity: "base", numeric: true }));
+  if (!siblings.length) {
+    section.hidden = true;
+    list.replaceChildren();
+    return;
+  }
+  $("folderFilesLabel").textContent = folder.name;
+  const canSplit = window.innerWidth >= SPLIT_MIN_VIEWPORT;
+  list.innerHTML = siblings
+    .map((book) => {
+      const active = book.id === currentBook?.id;
+      const title = bookDisplayTitle(book);
+      const badge = docFormatBadge(book);
+      const enc = encodeURIComponent(book.id);
+      return `<div class="folder-file-row${active ? " is-active" : ""}"><button type="button" class="folder-file-open" data-folder-file="${enc}" title="${escapeHtml(book.name)}"${active ? ' aria-current="page"' : ""}><span class="folder-file-badge">${escapeHtml(badge)}</span><span class="folder-file-name">${escapeHtml(title)}</span></button>${canSplit && !active ? `<button type="button" class="folder-file-split" data-folder-split="${enc}" title="Abrir al lado (vista dividida)" aria-label="Abrir ${escapeHtml(title)} en vista dividida">${iconSvg("split")}</button>` : ""}</div>`;
+    })
+    .join("");
+  section.hidden = false;
+}
+async function openEditableTextDoc(rec, superseded = () => false, { initialMode = null } = {}) {
   flushReadingSession(true);
   flushNotebook();
   setStickyPlacement(false);
   if (activeStickyId) closeStickyEditor();
-  const text = await rec.blob.text();
+  const [text, mod] = await Promise.all([rec.blob.text(), loadCodeEditorModule()]);
+  if (superseded()) return;
   const changedMeta = rec.pages !== 1;
   touchBookOpened(rec);
   rec.pages = 1;
-  if (changedMeta && !superseded()) await dbPut(rec);
+  if (changedMeta && !superseded()) await dbPut(dbRecordForSave(rec));
   if (superseded()) return;
+  const isMarkdown = rec.kind === "markdown";
+  const lang = isMarkdown ? { id: "markdown", label: "Markdown", badge: "MD" } : mod.detectCodeLanguage(rec.name);
   markdownContent = text;
   clearSearch();
   resetRenderEngine();
@@ -2420,42 +2715,97 @@ async function openMarkdownStored(rec, superseded = () => false) {
   resetAnnotationHistory();
   migrateLegacyPageNotes();
   currentPage = 1;
-  reflowMode = true;
-  document.body.classList.add("reflow-mode");
+  reflowMode = isMarkdown;
+  document.body.classList.toggle("reflow-mode", isMarkdown);
+  document.body.classList.add("has-doc", "is-code-doc");
+  document.body.classList.toggle("is-md-doc", isMarkdown);
   $("markerModeBtn").disabled = true;
   $("eraserModeBtn").disabled = true;
-  const markdownStats = getReadingStats(rec.id);
-  markdownStats.pageChars[1] = markdownContent.replace(/[#*_`>\-]/g, "").length;
-  saveReadingStats(rec.id, markdownStats);
+  const stats = getReadingStats(rec.id);
+  stats.pageChars[1] = text.replace(/[#*_`>\-]/g, "").length;
+  saveReadingStats(rec.id, stats);
   $("emptyState").hidden = true;
   $("canvasWrap").hidden = true;
-  $("reflowReader").hidden = false;
-  document.body.classList.add("has-doc");
-  $("reflowReader").innerHTML = markdownToHtml(markdownContent);
+  $("reflowReader").hidden = true;
+  const host = $("codeWorkspace");
+  host.hidden = false;
+  codeWorkspace.mod = mod;
+  codeWorkspace.docId = rec.id;
+  codeWorkspace.kind = rec.kind;
+  codeWorkspace.langId = lang.id;
+  codeWorkspace.active = true;
+  if (!codeWorkspace.editor) {
+    codeWorkspace.editor = mod.createCodeEditor(host, {
+      onChange(nextVal) {
+        markdownContent = nextVal;
+        clearTimeout(codeWorkspace.outlineTimer);
+        codeWorkspace.outlineTimer = setTimeout(() => {
+          if (codeWorkspace.active && currentBook?.id === codeWorkspace.docId) {
+            applyCodeOutline(nextVal, codeWorkspace.langId, codeWorkspace.mod);
+          }
+        }, 280);
+      },
+      onSave(nextVal) {
+        saveEditableDocument(nextVal);
+      },
+      onModeChange() {
+        const preview = host.querySelector(".ce-preview-pane");
+        if (preview) styleReader(preview, readerPrefs());
+        if (searchRawQuery && searchRegex) {
+          const mode = codeWorkspace.editor?.getMode();
+          if (mode === "code" || mode === "split") {
+            codeWorkspace.editor?.setSearch(searchRegex, Math.max(0, searchIndex));
+          } else if (preview) {
+            highlightReflowMatches(preview, searchRegex, currentBook?.kind || "code");
+          }
+        }
+      },
+      onCursor({ line, col, lines, lang: langLabel }) {
+        if (!codeWorkspace.active) return;
+        $("pageStatus").textContent = `Línea ${line}, col ${col} · ${lines} línea${lines === 1 ? "" : "s"}`;
+        $("toolbarPageCount").textContent = `${langLabel} · ${lines} lín.`;
+      },
+      onPreviewRendered(previewEl) {
+        styleReader(previewEl, readerPrefs());
+        hydrateMathInElement(previewEl);
+      },
+    });
+  }
+  const preferredMode =
+    initialMode ||
+    (isMarkdown ? kv.getItem(key(rec.id, "md-mode")) || "preview" : lang.id === "csv" || lang.id === "tsv" ? "table" : "code");
+  codeWorkspace.editor.load({ value: text, name: rec.name, kind: rec.kind, mode: preferredMode });
   $("docTitle").textContent = bookCustomTitle(rec.id) || rec.name;
-  $("docMeta").textContent = "Markdown · guardado localmente";
-  $("pageStatus").textContent = "Modo lectura Markdown";
+  $("docMeta").textContent = `${lang.label} · ${rec.handle ? "en tu ordenador" : "guardado localmente"}`;
   $("pageStatus").hidden = false;
   $("pageTotal").textContent = "";
   $("pageJump").hidden = true;
   $("toolbarPage").value = 1;
   $("toolbarPage").disabled = true;
-  $("toolbarPageCount").textContent = "/ —";
+  $("toolbarPage").hidden = true;
   $("toolbarPrev").disabled = true;
   $("toolbarNext").disabled = true;
   $("pageScrubber").disabled = true;
   $("progressBar").style.width = "0";
-  $("reflowControls").hidden = false;
+  $("reflowControls").hidden = !isMarkdown;
   document.querySelectorAll("[data-reading-mode]").forEach((button) =>
     button.classList.toggle("active", button.dataset.readingMode === "reflow"),
   );
   applyReflowPreferences();
+  applyCodeOutline(text, lang.id, mod);
   renderBookmarks();
   updateBookmarkButton();
   renderAnnotationList();
+  renderFolderFiles();
   await renderLibrary();
   document.body.classList.remove("sidebar-open");
   markReadingActivity();
+}
+async function openMarkdownStored(rec, superseded = () => false, options = {}) {
+  return openEditableTextDoc(rec, superseded, options);
+}
+async function openCodeStored(rec, superseded = () => false, options = {}) {
+  return openEditableTextDoc(rec, superseded, options);
 }
 // ---- Libros EPUB ----
 // Se abren en el lector adaptable (con los temas y ajustes de lectura), con
@@ -2641,7 +2991,7 @@ async function openEpubStored(rec, superseded = () => false) {
   rec.pages = book.chapters.length;
   if (book.title) rec.title = book.title;
   if (book.author) rec.author = book.author;
-  if (changedMeta && !superseded()) await dbPut(rec);
+  if (changedMeta && !superseded()) await dbPut(dbRecordForSave(rec));
   if (superseded()) return closeEpubResources();
   markdownContent = texts.join("\n\n");
   clearSearch();
@@ -2706,6 +3056,7 @@ async function openEpubStored(rec, superseded = () => false) {
   renderBookmarks();
   updateBookmarkButton();
   renderAnnotationList();
+  renderFolderFiles();
   await renderLibrary();
   document.body.classList.remove("sidebar-open");
   markReadingActivity();
@@ -2891,7 +3242,7 @@ async function openHtmlStored(rec, superseded = () => false) {
   touchBookOpened(rec);
   rec.pages = 1;
   if (title) rec.title = title;
-  if (changedMeta && !superseded()) await dbPut(rec);
+  if (changedMeta && !superseded()) await dbPut(dbRecordForSave(rec));
   if (superseded()) return;
   closeHtmlView();
   markdownContent = "";
@@ -2946,6 +3297,7 @@ async function openHtmlStored(rec, superseded = () => false) {
   renderBookmarks();
   updateBookmarkButton();
   renderAnnotationList();
+  renderFolderFiles();
   await renderLibrary();
   document.body.classList.remove("sidebar-open");
   markReadingActivity();
@@ -3201,7 +3553,7 @@ function openDocument(id) {
   if (id && id === requestedDocId && currentBook?.id === id) return Promise.resolve();
   return openStored(id);
 }
-async function openStored(id, { record = null, savePromise = null } = {}) {
+async function openStored(id, { record = null, savePromise = null, initialMode = null } = {}) {
   const openToken = ++openStoredToken;
   const superseded = () => openToken !== openStoredToken;
   requestedDocId = id;
@@ -3232,12 +3584,17 @@ async function openStored(id, { record = null, savePromise = null } = {}) {
       $("reflowReader").classList.remove("is-epub");
     }
     if (rec.kind !== "html") closeHtmlView();
+    if (rec.kind !== "markdown" && rec.kind !== "code") closeCodeWorkspace();
     if (rec.kind === "html") {
       await openHtmlStored(rec, superseded);
       return;
     }
     if (rec.kind === "markdown") {
-      await openMarkdownStored(rec, superseded);
+      await openMarkdownStored(rec, superseded, { initialMode });
+      return;
+    }
+    if (rec.kind === "code") {
+      await openCodeStored(rec, superseded, { initialMode });
       return;
     }
     if (rec.kind === "epub") {
@@ -3374,6 +3731,7 @@ async function openStored(id, { record = null, savePromise = null } = {}) {
     if (!rec.cover) ensureBookCover(rec, pdfDoc);
     renderBookmarks();
     renderAnnotationList();
+    renderFolderFiles();
     if (!$("sidebarRefsPanel").hidden) renderReferencesPanel();
     renderOutline().catch((error) => console.warn("No se pudo leer el índice", error));
     scheduleStructure();
@@ -5132,7 +5490,11 @@ function paletteActions() {
     { icon: "▤", title: "Abrir biblioteca", keys: "biblioteca documentos inicio home", run: () => $("homeBtn").click() },
     { icon: "⛓", title: "Vincular una carpeta del ordenador (con sus subcarpetas)", keys: "carpeta ordenador disco vincular enlazar sincronizar universidad directorio", when: linkedFoldersSupported(), run: linkComputerFolder },
     { icon: "⛓", title: "Desvincular una carpeta del ordenador", keys: "quitar carpeta ordenador desvincular desenlazar", when: linkedRoots.size > 0, run: chooseUnlink },
-    { icon: "＋", title: "Añadir PDF, EPUB, HTML o Markdown", keys: "importar subir abrir archivo nuevo libro epub html web pagina", run: () => $("fileInput").click() },
+    { icon: "＋", title: "Añadir PDF, EPUB, HTML, Markdown o código", keys: "importar subir abrir archivo nuevo libro epub html web pagina latex python codigo", run: () => $("fileInput").click() },
+    { icon: "✎", title: "Nuevo documento en blanco…", keys: "crear archivo markdown latex python codigo notas nuevo", run: () => createNewTextDocument(currentBook ? bookFolder(currentBook.id) : currentLibraryFolder()) },
+    { icon: "💾", title: "Guardar cambios del documento", keys: "guardar salvar disco editar", shortcut: ["Ctrl", "S"], when: codeWorkspace.active, run: () => saveEditableDocument() },
+    { icon: "⇄", title: "Buscar y reemplazar en el editor", keys: "reemplazar sustituir buscar codigo markdown", shortcut: ["Ctrl", "H"], when: codeWorkspace.active, run: () => codeWorkspace.editor?.openReplace() },
+    { icon: "⌕", title: "Cambiar de documento reciente", keys: "abrir archivo rapido switcher documentos recientes carpeta", shortcut: ["Ctrl", "O"], run: () => openPalette("", "search") },
     { icon: "⤒", title: "Ir a la primera página", shortcut: ["Inicio"], when: hasPdf, run: () => jumpToPage(1) },
     { icon: "⤓", title: "Ir a la última página", shortcut: ["Fin"], when: hasPdf, run: () => jumpToPage(pdfDoc.numPages) },
     { icon: "⟲", title: "Volver a la vista anterior", shortcut: ["Alt", "←"], when: hasPdf && navBackStack.length > 0, run: navigateBack },
@@ -5186,7 +5548,7 @@ function paletteActions() {
     { icon: "✂", title: "Extraer páginas a un PDF nuevo", keys: "extraer dividir separar recortar paginas rango split", when: hasPdf, run: extractPages },
     { icon: "⇩", title: "Guardar PDF con las anotaciones dentro", keys: "exportar descargar pdf anotado acrobat zotero goodnotes compartir", when: hasPdf, run: exportAnnotatedPdf },
     { icon: "↓", title: "Exportar copia de las anotaciones (JSON)", keys: "descargar backup", when: hasDoc, run: exportAnnotations },
-    { icon: "◫", title: splitOpen() ? "Cerrar la vista dividida" : "Vista dividida (dos documentos a la vez)", keys: "split dividir comparar dos paneles lado", shortcut: ["D"], when: hasPdf, run: toggleSplitView },
+    { icon: "◫", title: splitOpen() ? "Cerrar la vista dividida" : "Vista dividida (dos documentos a la vez)", keys: "split dividir comparar dos paneles lado", shortcut: ["D"], when: hasDoc, run: toggleSplitView },
     { icon: "❝", title: "Referencias y cita del documento", keys: "bibliografia bibtex zotero doi citar referencias ris", when: hasPdf, run: openReferences },
     { icon: "⛁", title: "Copia de seguridad y sincronización", keys: "backup exportar restaurar importar sincronizar nube dropbox drive datos", run: openDataPanel },
     { icon: "⛁", title: "Sincronizar ahora", keys: "sync nube dispositivos", when: syncState.configured, run: () => runSync({ interactive: true }) },
@@ -5225,15 +5587,15 @@ function paletteHighlight(text, regex) {
 // Antes iba todo mezclado en una sola lista.
 let paletteMode = "search";
 const PALETTE_MODES = {
-  search: { placeholder: "Buscar en el documento, una sección o un número de página…", empty: "Escribe una palabra o frase para buscarla en el documento." },
+  search: { placeholder: "Buscar texto, sección, página o cambiar de archivo…", empty: "Escribe para buscar en el documento o cambiar de archivo." },
   actions: { placeholder: "¿Qué quieres hacer? Imprimir, girar, resumir…", empty: "" },
 };
 const ACTION_GROUPS = [
   ["Asistente IA", /\bIA\b|Asistente|Recortar una zona/],
-  ["Documento", /biblioteca|Añadir PDF|Imprimir|Extraer páginas|Guardar PDF|Exportar|Referencias|Copia de seguridad|Sincronizar/i],
+  ["Documento", /biblioteca|Añadir PDF|Nuevo documento|Guardar cambios|Imprimir|Extraer páginas|Guardar PDF|Exportar|Referencias|Copia de seguridad|Sincronizar/i],
   ["Anotar y estudiar", /Anotar:|Nota|apunte|notas|Deshacer|Pizarra|tarjeta|Estudiar|Marcar o desmarcar/i],
   ["Vista", /Diseño|Temas|Tema |Modo lectura|PDF original|Presentación|enfoque|Zoom|Ajustar|Página completa|Acercar|Alejar|Girar|dividida|panel lateral|Miniaturas/i],
-  ["Navegar", /Ir a|Volver a la vista/i],
+  ["Navegar", /Ir a|Volver a la vista|Cambiar de documento/i],
   ["Herramientas", /./],
 ];
 const ACTION_GROUP_ICONS = { "Asistente IA": "sparkles", Documento: "file", "Anotar y estudiar": "highlighter", Vista: "sliders", Navegar: "forward", Herramientas: "scan" };
@@ -5323,7 +5685,10 @@ function buildPaletteItems(query) {
       if (currentBook.kind === "html") ensureHtmlReadable();
       const regex = buildSearchRegex(raw);
       if (regex) {
-        const searchable = currentBook.kind === "markdown" ? ($("reflowReader")?.textContent || markdownContent) : markdownContent;
+        const searchable =
+          currentBook.kind === "markdown" && codeWorkspace.active && codeWorkspace.editor?.getMode() === "preview"
+            ? $("codeWorkspace")?.querySelector(".ce-preview-pane")?.textContent || markdownContent
+            : markdownContent;
         const found = collectPageMatches(searchable, regex, 1);
         const entries = found.slice(0, 7).map((hit, occurrence) => ({
           icon: "¶",
@@ -5363,24 +5728,39 @@ function buildPaletteItems(query) {
       icon: "§",
       title: entry.title,
       subtitle: entry.path || "",
-      meta: entry.page ? [`p. ${entry.page}`] : [],
-      run: () => (pdfDoc && entry.page ? jumpToPage(entry.page) : currentBook?.kind === "epub" && entry.anchor ? scrollEpubTo(entry.anchor, { smooth: true }) : goToHtmlSection(entry)),
+      meta: entry.page ? [`p. ${entry.page}`] : entry.line ? [`L${entry.line}`] : [],
+      run: () =>
+        pdfDoc && entry.page
+          ? jumpToPage(entry.page)
+          : entry.line && codeWorkspace.active
+            ? codeWorkspace.editor?.jumpToLine(entry.line)
+            : currentBook?.kind === "epub" && entry.anchor
+              ? scrollEpubTo(entry.anchor, { smooth: true })
+              : goToHtmlSection(entry),
     }));
   push("Índice", outlineHits);
   // 4) Las acciones tienen su pestaña: aquí solo se avisa de que las hay.
   const actionCount = raw ? paletteActions().filter((action) => paletteScore(raw, `${action.title} ${action.keys || ""}`) >= 40).length : 0;
   const actionPointer = actionCount ? [{ icon: "⌘", title: actionCount === 1 ? `1 acción coincide con «${raw}»` : `${actionCount} acciones coinciden con «${raw}»`, subtitle: "Verlas en la pestaña Acciones", shortcut: ["Tab"], keepOpen: true, run: () => setPaletteMode("actions") }] : [];
-  // 5) Biblioteca
+  // 5) Biblioteca (priorizando archivos en la misma carpeta y documentos recientes)
+  const currentFolderId = currentBook ? bookFolder(currentBook.id) : "";
+  const folders = libraryFolders();
   const libraryHits = paletteLibrary
     .filter((record) => record.id !== currentBook?.id)
-    .map((record) => ({ record, score: paletteScore(raw, record.name) }))
+    .map((record) => {
+      const fId = bookFolder(record.id);
+      const folderName = fId ? folderPath(fId, folders).map((f) => f.name).join(" › ") : "";
+      const sameFolder = Boolean(currentFolderId && fId === currentFolderId);
+      const score = raw ? paletteScore(raw, `${bookDisplayTitle(record)} ${record.name} ${folderName}`) : sameFolder ? 50 : 10;
+      return { record, folderName, sameFolder, score };
+    })
     .filter((hit) => hit.score > (raw ? 11 : 0))
     .sort((a, b) => b.score - a.score || (b.record.openedAt || 0) - (a.record.openedAt || 0))
-    .slice(0, raw ? 5 : 4)
-    .map(({ record }) => ({
-      icon: record.kind === "markdown" ? "MD" : record.kind === "epub" ? "EPUB" : record.kind === "html" ? "HTML" : "PDF",
-      title: record.name,
-      subtitle: record.pages ? `${record.pages} páginas` : "Documento local",
+    .slice(0, raw ? 7 : 8)
+    .map(({ record, folderName, sameFolder }) => ({
+      icon: docFormatBadge(record),
+      title: bookDisplayTitle(record),
+      subtitle: folderName ? (sameFolder ? `En esta carpeta · ${folderName}` : folderName) : record.pages && !isTextBook(record) ? `${record.pages} páginas` : "Biblioteca",
       run: () => openDocument(record.id),
     }));
   push(raw ? "Otros documentos" : "Abrir otro documento", libraryHits);
@@ -5520,7 +5900,8 @@ async function applyPaletteSearch(raw, page = 0, occurrence = 0) {
 }
 // ---- Atajos de teclado ----
 const SHORTCUT_GROUPS = [
-  ["Navegación", [["Página siguiente / anterior", ["→", "←"]], ["Primera / última página", ["Inicio", "Fin"]], ["Vista anterior / siguiente", ["Alt", "←/→"]], ["Buscar en el documento", ["Ctrl", "F"]], ["Todas las acciones", ["Ctrl", "K"]], ["Coincidencia siguiente / anterior", ["Enter", "⇧ Enter"]]]],
+  ["Navegación", [["Página siguiente / anterior", ["→", "←"]], ["Primera / última página", ["Inicio", "Fin"]], ["Vista anterior / siguiente", ["Alt", "←/→"]], ["Buscar en el documento", ["Ctrl", "F"]], ["Cambiar de archivo rápido", ["Ctrl", "O"]], ["Todas las acciones", ["Ctrl", "K"]], ["Coincidencia siguiente / anterior", ["Enter", "⇧ Enter"]]]],
+  ["Editor y código", [["Guardar cambios", ["Ctrl", "S"]], ["Buscar y reemplazar", ["Ctrl", "H"]], ["Indentar / desindentar selección", ["Tab", "⇧ Tab"]]]],
   ["Lectura", [["Regla de lectura", ["G"]], ["Mover la regla", ["↑", "↓"]], ["Desplazamiento automático", ["A"]], ["Pausar / velocidad (auto-scroll)", ["Espacio", "[", "]"]], ["Modo enfoque", ["F"]], ["Presentación", ["P"]], ["Vista dividida", ["D"]], ["Modo lectura adaptable", ["L"]], ["Acercar / alejar", ["+", "−"]], ["Girar página", ["R"]], ["Marcar página", ["B"]]]],
   ["Notas y anotaciones", [["Nota en un punto de la página", ["N"]], ["Ventana de notas", ["C"]], ["Pizarra a mano junto al documento", ["W"]], ["Editar anotaciones", ["S"]], ["Deshacer", ["Ctrl", "Z"]], ["Rehacer", ["Ctrl", "⇧", "Z"]]]],
   ["Asistente IA", [["Abrir o cerrar el asistente", ["I"]], ["Recortar una zona (se pueden añadir varias)", ["X"]], ["Enviar pregunta / nueva línea", ["Enter", "⇧ Enter"]], ["Detener la respuesta o cerrar", ["Esc"]]]],
@@ -8471,7 +8852,7 @@ function bindReferencesPanel() {
 // biblioteca o el mismo en otra página (la bibliografía, una figura…).
 // Cada lado tiene al menos SPLIT_MIN_SIDE px; el ancho del panel derecho se
 // guarda en este dispositivo (y lo comparte la pizarra).
-const split = { id: "", doc: null, own: false, zoom: 1, scale: 1, observer: null, rendered: new Set(), token: 0, frame: 0 };
+const split = { id: "", doc: null, own: false, kind: "pdf", zoom: 1, scale: 1, observer: null, rendered: new Set(), token: 0, frame: 0 };
 const SPLIT_MIN_VIEWPORT = 600;
 const SPLIT_MIN_SIDE = 240;
 function splitOpen() {
@@ -8495,19 +8876,19 @@ function setSplitWidth(width, save = true) {
   return value;
 }
 // Al pulsar «Dividir»: el último documento que estuvo al lado o, si no, el
-// PDF abierto más recientemente (que no sea el de la izquierda).
+// abierto más recientemente (que no sea el de la izquierda).
 async function defaultSplitDocId() {
-  const pdfs = (await dbAll()).filter((record) => !isTextBook(record));
+  const docs = await dbAll();
   const remembered = kv.getItem("paper.split-doc");
-  if (remembered && remembered !== currentBook?.id && pdfs.some((record) => record.id === remembered)) return remembered;
-  const other = pdfs.filter((record) => record.id !== currentBook?.id).sort((a, b) => (b.openedAt || 0) - (a.openedAt || 0))[0];
+  if (remembered && remembered !== currentBook?.id && docs.some((record) => record.id === remembered)) return remembered;
+  const other = docs.filter((record) => record.id !== currentBook?.id).sort((a, b) => (b.openedAt || 0) - (a.openedAt || 0))[0];
   return other?.id || currentBook?.id;
 }
 function savedPageOf(id) {
   return Math.max(1, Number(kv.getItem(key(id, "page")) || 1));
 }
 async function openSplitView({ id, page } = {}) {
-  if (!currentBook || !pdfDoc) return toast("Abre un PDF primero");
+  if (!currentBook) return toast("Abre un documento primero");
   if (window.innerWidth < SPLIT_MIN_VIEWPORT) return toast("La vista dividida necesita una pantalla más ancha: gira el dispositivo");
   if (boardOpen()) closeBoard();
   id ||= await defaultSplitDocId();
@@ -8523,8 +8904,8 @@ async function openSplitView({ id, page } = {}) {
 async function swapSplitSides() {
   if (!splitOpen() || !currentBook || !split.id || split.id === currentBook.id) return toast("Elige otro documento en el lado derecho para intercambiarlos");
   const left = { id: currentBook.id, page: currentPage };
-  const right = { id: split.id, page: splitCurrentPage() };
-  kv.setItem(key(right.id, "page"), String(right.page));
+  const right = { id: split.id, page: split.doc ? splitCurrentPage() : 1 };
+  if (split.doc) kv.setItem(key(right.id, "page"), String(right.page));
   await openDocument(right.id);
   if (!splitOpen()) return;
   await loadSplitDocument(left.id, left.page);
@@ -8534,12 +8915,11 @@ function pickSplitFile() {
   let input = $("splitFileInput");
   if (!input) {
     input = document.createElement("input");
-    Object.assign(input, { type: "file", id: "splitFileInput", accept: "application/pdf,.pdf", hidden: true });
+    Object.assign(input, { type: "file", id: "splitFileInput", accept: $("fileInput")?.accept || "application/pdf,.pdf", hidden: true });
     input.addEventListener("change", async () => {
       const file = input.files?.[0];
       input.value = "";
       if (!file) return;
-      if (!(file.type === "application/pdf" || /\.pdf$/i.test(file.name))) return toast("En la vista dividida se abren PDFs");
       const id = await addFile(file, false);
       if (id && splitOpen()) await loadSplitDocument(id, 1);
       else if (id) await openSplitView({ id, page: 1 });
@@ -8552,7 +8932,8 @@ function closeSplitView() {
   split.token++;
   teardownSplitPages();
   if (split.own) split.doc?.destroy?.();
-  Object.assign(split, { id: "", doc: null, own: false });
+  Object.assign(split, { id: "", doc: null, own: false, kind: "pdf" });
+  $("splitPane").classList.remove("split-is-text");
   $("splitPane").hidden = true;
   document.body.classList.remove("split-open");
   $("splitViewBtn")?.setAttribute("aria-pressed", "false");
@@ -8568,9 +8949,61 @@ function teardownSplitPages() {
   $("splitPages").replaceChildren();
 }
 async function populateSplitSelect() {
-  const records = (await dbAll()).filter((record) => !isTextBook(record)).sort((a, b) => libraryDisplayName(a.name).localeCompare(libraryDisplayName(b.name), "es", { numeric: true }));
-  $("splitDoc").innerHTML = `<optgroup label="Biblioteca">${records.map((record) => `<option value="${escapeHtml(record.id)}"${record.id === split.id ? " selected" : ""}>${escapeHtml(libraryDisplayName(record.name))}${record.id === currentBook?.id ? " (el de la izquierda)" : ""}</option>`).join("")}</optgroup><option value="__file">Abrir otro archivo…</option>`;
+  const records = (await dbAll()).sort((a, b) => libraryDisplayName(a.name).localeCompare(libraryDisplayName(b.name), "es", { numeric: true }));
+  $("splitDoc").innerHTML = `<optgroup label="Biblioteca">${records
+    .map((record) => {
+      const tag = record.kind && record.kind !== "pdf" ? ` · ${docFormatBadge(record)}` : "";
+      return `<option value="${escapeHtml(record.id)}"${record.id === split.id ? " selected" : ""}>${escapeHtml(libraryDisplayName(record.name))}${tag}${record.id === currentBook?.id ? " (el de la izquierda)" : ""}</option>`;
+    })
+    .join("")}</optgroup><option value="__file">Abrir otro archivo…</option>`;
   $("splitSwap").disabled = !split.id || split.id === currentBook?.id;
+}
+async function renderSplitTextDocument(record, token) {
+  teardownSplitPages();
+  $("splitPane").classList.add("split-is-text");
+  $("splitZoomLevel").textContent = `${Math.round(split.zoom * 100)} %`;
+  const container = document.createElement("div");
+  container.className = "split-text-doc";
+  container.style.fontSize = `${Math.round(14 * split.zoom)}px`;
+  try {
+    if (record.kind === "markdown" || record.kind === "code") {
+      const [text, mod] = await Promise.all([record.blob.text(), loadCodeEditorModule()]);
+      if (token !== split.token) return;
+      if (record.kind === "markdown") {
+        container.innerHTML = mod.renderRichMarkdown(text);
+        hydrateMathInElement(container);
+      } else {
+        const lang = mod.detectCodeLanguage(record.name);
+        if (lang.id === "csv" || lang.id === "tsv") {
+          container.innerHTML = mod.renderCsvTable(text, lang.id === "tsv" ? "\t" : ",");
+        } else {
+          container.innerHTML = `<pre class="split-code-pre"><code>${mod.highlightCode(text, lang.id)}</code></pre>`;
+        }
+      }
+    } else if (record.kind === "html") {
+      const source = decodeHtml(await record.blob.arrayBuffer());
+      if (token !== split.token) return;
+      container.innerHTML = htmlToReadable(source)?.html || "<p>Documento HTML vacío.</p>";
+    } else if (record.kind === "epub") {
+      const book = await openEpub(await record.blob.arrayBuffer());
+      if (token !== split.token) return;
+      const chapterIndexByHref = new Map(book.chapters.map((chapter, index) => [chapter.href, index]));
+      for (const [index, chapter] of book.chapters.entries()) {
+        const xhtml = (await book.readText(chapter.href)) || "";
+        if (token !== split.token) return;
+        const section = document.createElement("section");
+        section.className = "epub-chapter";
+        section.append(cleanChapter(xhtml, { chapterIndex: index, chapterHref: chapter.href, chapterIndexByHref }));
+        container.append(section);
+      }
+    }
+  } catch (error) {
+    console.warn("No se pudo abrir en vista dividida", error);
+    container.innerHTML = "<p>No se pudo mostrar este documento en la vista dividida.</p>";
+  }
+  if (token !== split.token) return;
+  $("splitPages").replaceChildren(container);
+  $("splitScroll").scrollTop = 0;
 }
 async function loadSplitDocument(id, page = 1) {
   const token = ++split.token;
@@ -8579,7 +9012,25 @@ async function loadSplitDocument(id, page = 1) {
   if (id === currentBook?.id && pdfDoc) doc = pdfDoc;
   else {
     const record = await dbGet(id);
-    if (!record || isTextBook(record)) return toast("La vista dividida solo admite PDFs");
+    if (!record) return toast("Documento no encontrado");
+    if (record.handle && !record.blob) {
+      try {
+        record.blob = await linkedFile(record, { interactive: true });
+      } catch (error) {
+        if (token === split.token) toast(error.message || "No se pudo leer el archivo vinculado");
+        populateSplitSelect();
+        return;
+      }
+      if (token !== split.token) return;
+    }
+    if (isTextBook(record)) {
+      if (split.own && split.doc) split.doc.destroy?.();
+      Object.assign(split, { id, doc: null, own: false, kind: record.kind });
+      if (id !== currentBook?.id) kv.setItem("paper.split-doc", id);
+      populateSplitSelect();
+      await renderSplitTextDocument(record, token);
+      return;
+    }
     try {
       doc = await openPdfBlob(record.blob, { askPassword: (retry) => askPdfPassword(record, retry), readAll: true, shouldPause: renderIsBusy });
     } catch (error) {
@@ -8594,7 +9045,8 @@ async function loadSplitDocument(id, page = 1) {
     return;
   }
   if (split.own && split.doc && split.doc !== doc) split.doc.destroy?.();
-  Object.assign(split, { id, doc, own });
+  Object.assign(split, { id, doc, own, kind: "pdf" });
+  $("splitPane").classList.remove("split-is-text");
   if (id !== currentBook?.id) kv.setItem("paper.split-doc", id);
   populateSplitSelect();
   await buildSplitPages(page);
@@ -8746,10 +9198,15 @@ function bindSplitView() {
   $("splitNext").onclick = () => splitScrollTo(splitCurrentPage() + 1);
   $("splitPage").onchange = (event) => splitScrollTo(Number(event.target.value) || 1);
   const rezoom = (factor) => {
-    const page = splitCurrentPage();
     split.zoom = Math.max(0.4, Math.min(3, split.zoom * factor));
     if (Math.abs(split.zoom - 1) < 0.04) split.zoom = 1;
-    buildSplitPages(page);
+    if (split.doc) {
+      buildSplitPages(splitCurrentPage());
+    } else {
+      $("splitZoomLevel").textContent = `${Math.round(split.zoom * 100)} %`;
+      const textDoc = $("splitPages").querySelector(".split-text-doc");
+      if (textDoc) textDoc.style.fontSize = `${Math.round(14 * split.zoom)}px`;
+    }
   };
   $("splitZoomOut").onclick = () => rezoom(1 / 1.2);
   $("splitZoomIn").onclick = () => rezoom(1.2);
@@ -10129,10 +10586,11 @@ function flattenOutline(nodes = outlineTree, out = []) {
 function outlineEntries() {
   const byId = new Map(flattenOutline().map((node) => [node.id, node]));
   return [...byId.values()]
-    .filter((node) => node.page || (currentBook?.kind === "html" && node.headingIndex !== undefined))
+    .filter((node) => node.page || node.line || (currentBook?.kind === "html" && node.headingIndex !== undefined))
     .map((node) => ({
       title: node.title,
       page: node.page,
+      line: node.line,
       headingIndex: node.headingIndex,
       anchor: node.anchor,
       depth: node.depth,
@@ -10160,7 +10618,8 @@ function renderOutlineTree() {
     const hasChildren = node.children.length > 0;
     const expanded = hasChildren && (query ? childHtml.length > 0 : outlineExpanded.has(node.id));
     const classes = ["outline-node", `depth-${Math.min(node.depth, 3)}`, node.id === activeOutlineId ? "is-active" : "", activePath.has(node.id) ? "in-path" : ""].filter(Boolean).join(" ");
-    return `<li class="${classes}" role="treeitem"${hasChildren ? ` aria-expanded="${expanded}"` : ""}><div class="outline-row" style="--depth:${node.depth}">${hasChildren ? `<button class="outline-toggle" data-outline-toggle="${node.id}" aria-label="${expanded ? "Contraer" : "Expandir"} ${escapeHtml(node.title)}">${iconSvg("chevronRight")}</button>` : '<span class="outline-toggle-spacer"></span>'}<button class="outline-item${node.id === activeOutlineId ? " active" : ""}" data-outline-id="${node.id}"${node.page ? ` data-page="${node.page}"` : ""} title="${escapeHtml(node.title)}"><span class="outline-name">${titleHtml(node.title)}</span>${node.page ? `<span class="outline-page">${node.page}</span>` : ""}</button></div>${expanded ? `<ul role="group">${childHtml.join("")}</ul>` : ""}</li>`;
+    const badge = node.page ? `<span class="outline-page">${node.page}</span>` : node.line ? `<span class="outline-page">L${node.line}</span>` : "";
+    return `<li class="${classes}" role="treeitem"${hasChildren ? ` aria-expanded="${expanded}"` : ""}><div class="outline-row" style="--depth:${node.depth}">${hasChildren ? `<button class="outline-toggle" data-outline-toggle="${node.id}" aria-label="${expanded ? "Contraer" : "Expandir"} ${escapeHtml(node.title)}">${iconSvg("chevronRight")}</button>` : '<span class="outline-toggle-spacer"></span>'}<button class="outline-item${node.id === activeOutlineId ? " active" : ""}" data-outline-id="${node.id}"${node.page ? ` data-page="${node.page}"` : ""}${node.line ? ` data-line="${node.line}"` : ""} title="${escapeHtml(node.title)}"><span class="outline-name">${titleHtml(node.title)}</span>${badge}</button></div>${expanded ? `<ul role="group">${childHtml.join("")}</ul>` : ""}</li>`;
   };
   const html = outlineTree.map(renderNode).filter(Boolean).join("");
   root.innerHTML = html ? `<ul class="outline-tree" role="tree" aria-label="Índice del documento">${html}</ul>` : '<span class="outline-empty">Ninguna sección coincide.</span>';
@@ -10232,6 +10691,12 @@ function bindOutline() {
     const item = event.target.closest(".outline-item");
     if (!item) return;
     let page = Number(item.dataset.page);
+    if ((currentBook?.kind === "markdown" || currentBook?.kind === "code") && codeWorkspace.active) {
+      const line = Number(item.dataset.line);
+      if (line) codeWorkspace.editor?.jumpToLine(line);
+      if (isDrawerLayout()) document.body.classList.remove("sidebar-open");
+      return;
+    }
     if (currentBook?.kind === "html") {
       const node = flattenOutline().find((entry) => entry.id === item.dataset.outlineId);
       if (node) goToHtmlSection(node);
@@ -14798,6 +15263,10 @@ function clearSearch() {
   document.querySelectorAll("#continuousView .textLayer").forEach((layer) => clearTextLayerSearchMarks(layer));
   if (currentBook?.kind === "html") htmlState.frame?.contentWindow?.postMessage({ paperHtml: "findClear" }, "*");
   clearReflowSearchMarks($("reflowReader"));
+  if (codeWorkspace.active) {
+    codeWorkspace.editor?.setSearch(null, -1);
+    clearReflowSearchMarks($("codeWorkspace")?.querySelector(".ce-preview-pane"));
+  }
   if (pdfDoc) refreshReflowSections();
   renderSearchResults();
 }
@@ -14828,6 +15297,31 @@ async function search(query) {
   searchMatches = [];
   searchIndex = -1;
   if (!pdfDoc && isTextBook(currentBook)) {
+    if (codeWorkspace.active && (currentBook.kind === "markdown" || currentBook.kind === "code")) {
+      const mode = codeWorkspace.editor?.getMode();
+      const preview = $("codeWorkspace")?.querySelector(".ce-preview-pane");
+      if (mode === "code" || mode === "split") {
+        clearReflowSearchMarks(preview);
+        searchMatches = collectPageMatches(markdownContent, regex, 1).map((m, hitIndex) => ({
+          ...m,
+          kind: currentBook.kind,
+          hitIndex,
+        }));
+      } else {
+        codeWorkspace.editor?.setSearch(null, -1);
+        searchMatches = highlightReflowMatches(preview, regex, currentBook.kind);
+      }
+      if (!searchMatches.length) {
+        codeWorkspace.editor?.setSearch(null, -1);
+        renderSearchResults();
+        toast("Sin coincidencias");
+        return;
+      }
+      searchIndex = 0;
+      await openSearchMatch(0);
+      toast(`${searchMatches.length} coincidencia${searchMatches.length > 1 ? "s" : ""}`);
+      return;
+    }
     if (currentBook.kind === "html" && htmlState.view === "original") {
       clearReflowSearchMarks($("reflowReader"));
       const findToken = ++htmlState.findToken;
@@ -14913,7 +15407,7 @@ async function searchLibrary(raw) {
         // índice de texto guardado.
         let pages = record.id === currentBook?.id ? currentDocPages() : null;
         if (!pages) pages = (await getTextIndex(record.id))?.pages || null;
-        if (!pages && record.kind === "markdown") pages = [await record.blob.text()];
+        if (!pages && (record.kind === "markdown" || record.kind === "code")) pages = [await record.blob.text()];
         if (!pages && record.kind === "epub") pages = await epubPlainPages(record);
         if (!pages && record.kind === "html") pages = await htmlPlainPages(record);
         if (!pages) {
@@ -14970,7 +15464,23 @@ async function openSearchMatch(index) {
     searchRegex = buildSearchRegex(searchRawQuery);
     searchQuery = searchRawQuery.toLowerCase();
   }
-  if ((match.kind === "html" || match.kind === "epub" || match.kind === "markdown") && isTextBook(currentBook) && !match.docId) {
+  if ((match.kind === "html" || match.kind === "epub" || match.kind === "markdown" || match.kind === "code") && isTextBook(currentBook) && !match.docId) {
+    if (codeWorkspace.active && (currentBook.kind === "markdown" || currentBook.kind === "code")) {
+      const mode = codeWorkspace.editor?.getMode();
+      if (mode === "code" || mode === "split") {
+        codeWorkspace.editor?.setSearch(searchRegex, match.hitIndex ?? index);
+      } else {
+        const preview = $("codeWorkspace")?.querySelector(".ce-preview-pane");
+        preview?.querySelector("mark.search-hit.active")?.classList.remove("active");
+        const target = preview?.querySelector(`mark.search-hit[data-hit-index="${match.hitIndex}"]`);
+        if (target) {
+          target.classList.add("active");
+          target.scrollIntoView({ behavior: "smooth", block: "center" });
+        }
+      }
+      renderSearchResults();
+      return;
+    }
     if (currentBook.kind === "html" && htmlState.view === "original") {
       htmlState.frame?.contentWindow?.postMessage({ paperHtml: "findGo", index: match.hitIndex }, "*");
     } else {
@@ -15053,6 +15563,8 @@ function navigateSearch(direction) {
 function showEmpty() {
   if (ttsActive) stopReadAloud();
   closeHtmlView();
+  closeCodeWorkspace();
+  renderFolderFiles();
   document.body.classList.remove("has-doc");
   setStickyPlacement(false);
   if (!$("notebookPanel").hidden) closeNotebook();
@@ -15368,7 +15880,7 @@ function mainMenuSections() {
     { title: "Vista", items: [
       { id: "reflow", icon: "type", label: reflowMode ? (hasPdf ? "Ver el PDF original" : "Ver original") : "Modo lectura", when: hasPdf || currentBook?.kind === "html", active: reflowMode, run: () => setReadingMode(reflowMode ? "pdf" : "reflow") },
       { id: "themes", icon: "textSize", label: "Temas y ajustes", when: hasDoc, run: openThemeSheet },
-      { id: "split", icon: "split", label: splitOpen() ? "Cerrar la vista dividida" : "Dos PDFs a la vez", keys: ["D"], when: hasPdf && window.innerWidth >= SPLIT_MIN_VIEWPORT, active: splitOpen(), run: toggleSplitView },
+      { id: "split", icon: "split", label: splitOpen() ? "Cerrar la vista dividida" : "Vista dividida", keys: ["D"], when: hasDoc && window.innerWidth >= SPLIT_MIN_VIEWPORT, active: splitOpen(), run: toggleSplitView },
       { id: "rotate", icon: "rotate", label: "Girar páginas", keys: ["R"], when: pdfView, run: () => $("rotateBtn").click() },
       { id: "thumbs", icon: "grid", label: "Miniaturas", when: pdfView, run: toggleThumbnails },
       { id: "layers", icon: "layers", label: "Capas", when: pdfView && Boolean(layerConfig), run: openLayers },
@@ -15838,6 +16350,8 @@ function applyReflowPreferences() {
   const anchor = reflowReadingAnchor();
   const prefs = readerPrefs();
   styleReader($("reflowReader"), prefs);
+  const mdPreview = $("codeWorkspace")?.querySelector(".ce-preview-pane");
+  if (mdPreview && codeWorkspace.kind === "markdown") styleReader(mdPreview, prefs);
   if (reflowMode && $("zoomLabel")) {
     $("zoomLabel").textContent = `${prefs.size}px`;
     $("zoomLabel").title = `Tamaño de lectura ${prefs.size}px`;
@@ -16434,6 +16948,21 @@ window.addEventListener("keydown", (e) => {
     togglePalette("", "actions");
     return;
   }
+  if (commandKey && !e.altKey && e.key.toLowerCase() === "o") {
+    e.preventDefault();
+    openPalette("", "search");
+    return;
+  }
+  if (commandKey && !e.altKey && e.key.toLowerCase() === "s" && codeWorkspace.active) {
+    e.preventDefault();
+    saveEditableDocument();
+    return;
+  }
+  if (commandKey && !e.altKey && e.key.toLowerCase() === "h" && codeWorkspace.active) {
+    e.preventDefault();
+    codeWorkspace.editor?.openReplace();
+    return;
+  }
   if (commandKey && !e.altKey && e.key.toLowerCase() === "f" && (pdfDoc || isTextBook(currentBook))) {
     e.preventDefault();
     if ($("palette").hidden) openPalette(window.getSelection()?.toString().trim().slice(0, 80) || "", "search");
@@ -16546,7 +17075,7 @@ window.addEventListener("keydown", (e) => {
     e.preventDefault();
     toggleNotebook();
   }
-  if ((e.key === "d" || e.key === "D") && pdfDoc) {
+  if ((e.key === "d" || e.key === "D") && currentBook) {
     e.preventDefault();
     toggleSplitView();
   }
@@ -16823,6 +17352,13 @@ document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "hidden") kv.flush().catch(() => {});
 });
 readingStatsRefreshTimer = setInterval(() => flushReadingSession(false), 15_000);
+
+window.addEventListener("beforeunload", (event) => {
+  if (codeWorkspace.active && codeWorkspace.editor?.isDirty()) {
+    event.preventDefault();
+    event.returnValue = "";
+  }
+});
 
 (async function init() {
   if (kv.getItem("paper.design-version") !== "4") {
