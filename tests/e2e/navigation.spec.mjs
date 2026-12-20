@@ -96,12 +96,26 @@ test("el tema se cambia desde Vista, la biblioteca y el menú; «Automático» s
   await page.click("#homeBtn");
   await page.click("#librarySettingsBtn");
   await expect(page.locator("#libraryMenu button.is-checked")).toHaveText("Automático");
-  await page.locator("#libraryMenu button", { hasText: "Sepia" }).click();
+  // Los temas de color se eligen en «Temas y ajustes», agrupados en claros y oscuros.
+  await page.locator("#libraryMenu button", { hasText: "Temas de color" }).click();
+  await expect(page.locator("#themeSheet .theme-card")).toHaveCount(17);
+  await page.click('#themeSheet .theme-card[data-app-theme="sepia"]');
   expect(await theme()).toBe("sepia");
+  await expect(page.locator('#themeSheet .theme-card[data-app-theme="sepia"]')).toHaveAttribute("aria-checked", "true");
+  // Un tema oscuro de color: base oscura y su paleta aplicada a los tokens.
+  await page.click('#themeSheet .theme-card[data-app-theme="nordico"]');
+  expect(await theme()).toBe("dark");
+  expect(await page.evaluate(() => document.documentElement.dataset.palette)).toBe("nordico");
+  expect(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--chrome").trim())).toBe("#2b303b");
+  await expect(page.locator('#themeSheet [data-app-theme="dark"]')).toHaveAttribute("aria-checked", "true");
   // Se recuerda al recargar.
   await page.waitForTimeout(800);
   await page.reload();
-  await expect.poll(theme).toBe("sepia");
+  await expect.poll(() => page.evaluate(() => document.documentElement.dataset.palette)).toBe("nordico");
+  // Volver a Claro quita la paleta.
+  await page.evaluate(() => document.querySelector('#viewThemeSwitch [data-app-theme="light"]').click());
+  expect(await theme()).toBe("light");
+  expect(await page.evaluate(() => document.documentElement.dataset.palette)).toBeUndefined();
 });
 
 test("Ctrl F resalta la coincidencia exacta en el PDF (página única y scroll continuo)", async ({ page }) => {

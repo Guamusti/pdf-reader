@@ -1787,7 +1787,11 @@ function setHtml(element, html) {
 let libraryCoverQueue = Promise.resolve();
 const libraryCoverPending = new Set();
 function libraryDisplayName(name) {
-  return String(name || "Documento").replace(/\.(pdf|md|markdown|epub|html?|xhtml)$/i, "").replace(/[_]+/g, " ").replace(/\s{2,}/g, " ").trim();
+  const raw = String(name || "Documento");
+  // Los archivos de código conservan su nombre exacto (simula_car.c): ahí el
+  // guion bajo forma parte del nombre y la extensión dice qué es.
+  if (/\.[a-z0-9]+$/i.test(raw) && !/\.(pdf|md|markdown|epub|html?|xhtml)$/i.test(raw)) return raw.trim();
+  return raw.replace(/\.(pdf|md|markdown|epub|html?|xhtml)$/i, "").replace(/[_]+/g, " ").replace(/\s{2,}/g, " ").trim();
 }
 function relativeTime(timestamp) {
   if (!timestamp) return "";
@@ -2690,7 +2694,8 @@ function bindLibrary() {
     if ($("libraryMenu")) return closeLibraryMenu();
     openLibraryMenu($("librarySettingsBtn"), [
       { heading: "Tema de la app" },
-      ...APP_THEMES.map(([id, label, icon]) => ({ label, icon, checked: id === themeChoice, run: () => setTheme(id) })),
+      ...APP_THEMES.map(([id, label, icon]) => ({ label, icon, checked: !findPalette(themeChoice) && id === themeChoice, run: () => setTheme(id) })),
+      { label: findPalette(themeChoice) ? `Tema de color: ${themeLabel()}` : "Temas de color…", icon: "palette", checked: Boolean(findPalette(themeChoice)), run: () => openThemeSheet({ section: "app" }) },
       { heading: "Tus datos" },
       { label: "Copia de seguridad y sincronización", icon: "database", run: openDataPanel },
     ]);
@@ -2707,6 +2712,8 @@ function bindLibrary() {
   if (sort) $("librarySort").value = sort;
   $("homeBtn").onclick = openLibrary;
   $("emptyLibraryBtn").onclick = openLibrary;
+  if ($("sidebarEmpty")) $("sidebarEmpty").querySelector(".sidebar-empty-icon").innerHTML = iconSvg("library");
+  document.querySelectorAll(".palette-input-icon").forEach((holder) => (holder.innerHTML = iconSvg("search")));
   $("closeLibrary").onclick = closeLibrary;
   $("librarySearch").addEventListener("input", () => {
     ++libraryRenderToken;
@@ -4228,7 +4235,7 @@ async function openStored(id, { record = null, savePromise = null, initialMode =
     if (superseded()) return;
     $("docTitle").textContent = bookCustomTitle(rec.id) || rec.name;
     $("docMeta").textContent =
-      `${pdfDoc.numPages} páginas · guardado localmente`;
+      `${pdfDoc.numPages === 1 ? "1 página" : `${pdfDoc.numPages} páginas`} · ${rec.handle ? "en tu ordenador" : "guardado localmente"}`;
     if (viewMode === "continuous" && !reflowMode) {
       updatePageColor();
       updateZoomLabel();
@@ -6056,7 +6063,9 @@ function paletteActions() {
     { icon: "✦", title: "Preguntar al documento (IA local)", keys: "asistente ia chat pregunta", when: hasDoc, run: () => openAssistant({ context: { kind: "document" }, focus: true }) },
     { icon: "☀", title: "Tema claro", keys: "apariencia color", run: () => setTheme("light") },
     { icon: "☾", title: "Tema oscuro", keys: "apariencia noche", run: () => setTheme("dark") },
-    { icon: "◐", title: "Tema sepia", keys: "apariencia papel", run: () => setTheme("sepia") },
+    { icon: "◐", title: "Tema automático (según el dispositivo)", keys: "apariencia sistema auto", run: () => setTheme("auto") },
+    { icon: "◑", title: "Temas de color…", keys: "apariencia paleta colores sepia nordico medianoche", run: () => openThemeSheet({ section: "app" }) },
+    ...APP_PALETTES.map((palette) => ({ icon: "●", title: `Tema de color: ${palette.name}`, keys: `apariencia paleta ${palette.base === "dark" ? "oscuro" : "claro"}`, run: () => setTheme(palette.id) })),
     { icon: "↗", title: "Exportar anotaciones a Markdown", keys: "descargar notas md", when: hasDoc, run: exportMarkdown },
     { icon: "⌗", title: "Reconocer texto (OCR) de esta página", keys: "ocr escaneado escaneo reconocer texto imagen", when: hasPdf, run: () => runOcr([currentPage]) },
     { icon: "⌗", title: "Reconocer texto (OCR) de todo el documento", keys: "ocr escaneado libro reconocer texto todas paginas", when: hasPdf, run: () => runOcr("all") },
@@ -6290,7 +6299,7 @@ function buildPaletteItems(query) {
   const topLibraryHits = libraryHits.slice(0, raw ? 7 : 8).map(({ record, title, folderName, sameFolder }) => ({
     icon: docFormatBadge(record),
     title,
-    subtitle: folderName ? (sameFolder ? `En esta carpeta · ${folderName}` : folderName) : record.pages && !isTextBook(record) ? `${record.pages} páginas` : "Biblioteca",
+    subtitle: folderName ? (sameFolder ? `En esta carpeta · ${folderName}` : folderName) : record.pages && !isTextBook(record) ? (record.pages === 1 ? "1 página" : `${record.pages} páginas`) : "Biblioteca",
     run: () => openDocument(record.id),
   }));
   push(raw ? "Otros documentos" : "Abrir otro documento", topLibraryHits);
@@ -10955,7 +10964,7 @@ function renderBookmarks() {
               `<button class="bookmark" data-ratio="${item.ratio}"><strong>${escapeHtml(item.label || `${Math.round(item.ratio * 100)} %`)}</strong><small>Ir a esta posición</small></button>`,
           )
           .join("")
-      : '<span style="color:var(--muted);font-size:13px">Sin marcadores.</span>';
+      : '<span class="outline-empty">Sin marcadores.</span>';
     document.querySelectorAll("#bookmarkList .bookmark").forEach(
       (b) =>
         (b.onclick = () => {
@@ -10976,7 +10985,7 @@ function renderBookmarks() {
           return `<button class="bookmark" data-p="${p}"><strong>${escapeHtml(title)}</strong><small>${escapeHtml(sub)}</small></button>`;
         })
         .join("")
-    : '<span style="color:var(--muted);font-size:13px">Sin marcadores.</span>';
+    : '<span class="outline-empty">Sin marcadores.</span>';
   document.querySelectorAll("#bookmarkList .bookmark").forEach(
     (b) =>
       (b.onclick = () => {
@@ -14416,7 +14425,7 @@ function renderAssistantDock() {
 function assistantEmptyHtml() {
   const capability = assistantCapability;
   const unavailable = capability?.kind === "none";
-  return `<div class="as-empty"><div class="as-empty-mark">${iconSvg("sparkles")}</div><strong>Tu asistente de lectura</strong><p>Elige sobre qué trabajar —una <b>selección</b>, la <b>página</b> o <b>todo el PDF</b>— y pulsa una acción o escribe una pregunta.</p><ul><li><b>Selecciona texto</b> en el documento y usa los botones que aparecen junto a él.</li><li>Las respuestas citan las páginas: pulsa <span class="as-cite">p. 4</span> para ir allí.</li><li>Todo se procesa en este dispositivo. Nada sale de tu navegador.</li></ul>${
+  return `<div class="as-empty"><div class="as-empty-mark">${iconSvg("sparkles")}</div><strong>Tu asistente de lectura</strong><p>${pdfDoc && !isTextBook(currentBook) ? "Elige sobre qué trabajar —una <b>selección</b>, la <b>página</b> o <b>todo el documento</b>— y pulsa una acción o escribe una pregunta." : "Elige sobre qué trabajar —una <b>selección</b> o <b>todo el documento</b>— y pulsa una acción o escribe una pregunta."}</p><ul><li><b>Selecciona texto</b> en el documento y usa los botones que aparecen junto a él.</li><li>Las respuestas citan las páginas: pulsa <span class="as-cite">p. 4</span> para ir allí.</li><li>Todo se procesa en este dispositivo. Nada sale de tu navegador.</li></ul>${
     unavailable ? `<div class="as-warning"><strong>IA local no disponible</strong><p>${escapeHtml(capability.reason)}</p><p>Funciona en Chrome o Edge actualizados (IA integrada o WebGPU).</p></div>` : ""
   }</div>`;
 }
@@ -16345,22 +16354,73 @@ $("shortcutsPanel").addEventListener("pointerdown", (event) => {
 });
 // Tema de la app: claro, sepia, oscuro o «Automático» (sigue al sistema: claro
 // de día y oscuro cuando el dispositivo está en modo oscuro).
-const APP_THEMES = [["auto", "Automático", "contrast"], ["light", "Claro", "sun"], ["sepia", "Sepia", "file"], ["dark", "Oscuro", "moon"]];
+// Lo básico son Claro y Oscuro (y «Automático», que alterna entre ellos según
+// el dispositivo). Además hay temas de color: cada uno se apoya en la base
+// clara u oscura (para que todo lo que depende de ella siga igual) y cambia
+// solo la paleta con seis colores, de los que reader-v7.css deriva el resto.
+const APP_THEMES = [["auto", "Automático", "contrast"], ["light", "Claro", "sun"], ["dark", "Oscuro", "moon"]];
+// c = [fondo, superficie, texto, secundario, acento, error]
+const APP_PALETTES = [
+  { id: "sepia", name: "Sepia", base: "sepia", c: ["#f6eddb", "#e9dfca", "#43342a", "#7d6a58", "#9a5a24", "#b5432f"] },
+  { id: "papel", name: "Papel", base: "light", c: ["#f2f0ea", "#e6e3da", "#26262b", "#a3a097", "#2f55d4", "#d43d2f"] },
+  { id: "arena", name: "Arena", base: "light", c: ["#f4ede1", "#e9dfcf", "#3a3128", "#958676", "#b85f22", "#b8323a"] },
+  { id: "lino", name: "Lino", base: "light", c: ["#f3f1e7", "#e6e3d4", "#2f3327", "#8f8e78", "#4f7d32", "#c0503a"] },
+  { id: "menta", name: "Menta", base: "light", c: ["#e9f3ee", "#d9e9e1", "#1f3a30", "#8fb0a2", "#0f8a68", "#d1493f"] },
+  { id: "cielo", name: "Cielo", base: "light", c: ["#eef4fb", "#dde8f5", "#1f2d3d", "#7d91a8", "#2672d6", "#d6455d"] },
+  { id: "sakura", name: "Sakura", base: "light", c: ["#f7eef0", "#efdfe3", "#4a3540", "#b99aa5", "#c23d6f", "#8a2be2"] },
+  { id: "medianoche", name: "Medianoche", base: "dark", c: ["#14161f", "#1c1f2b", "#e4e6f0", "#5a607a", "#8fb4ff", "#ff6b81"] },
+  { id: "nordico", name: "Nórdico", base: "dark", c: ["#2b303b", "#343b48", "#e5e9f0", "#6f7a8f", "#88c0d0", "#d9727b"] },
+  { id: "pizarra", name: "Pizarra", base: "dark", c: ["#22272e", "#2d333b", "#cdd9e5", "#66717e", "#6cb6ff", "#f47067"] },
+  { id: "oceano", name: "Océano", base: "dark", c: ["#0b1a2a", "#10263b", "#dbe8f5", "#4e6a85", "#5ec2ff", "#ff7a85"] },
+  { id: "bosque", name: "Bosque", base: "dark", c: ["#141c17", "#1b2620", "#dbe6d6", "#5c7364", "#9bd67a", "#f07a5a"] },
+  { id: "lavanda", name: "Lavanda", base: "dark", c: ["#221d2e", "#2c2640", "#ece6f7", "#74698f", "#c6a0ff", "#ff7096"] },
+  { id: "ambar", name: "Ámbar", base: "dark", c: ["#1d1a17", "#27231e", "#ede4d3", "#7a6f5f", "#f2b24a", "#e5604d"] },
+  { id: "cafe", name: "Café", base: "dark", c: ["#1f1813", "#2a211a", "#eadbc8", "#7d6a58", "#d7b085", "#e8715c"] },
+  { id: "solarizado", name: "Solarizado", base: "dark", c: ["#002b36", "#073642", "#eee8d5", "#5d7a83", "#e0b326", "#e5534b"] },
+  { id: "carbon", name: "Carbón", base: "dark", c: ["#111111", "#1b1b1b", "#f2f2f2", "#5c5c5c", "#ffffff", "#ff5c5c"] },
+];
+const PALETTE_VARS = ["--p-bg", "--p-alt", "--p-text", "--p-sub", "--p-accent", "--p-err"];
 const systemDark = window.matchMedia("(prefers-color-scheme: dark)");
 let themeChoice = "light";
+const findPalette = (id) => APP_PALETTES.find((palette) => palette.id === id);
+const isThemeChoice = (id) => APP_THEMES.some(([themeId]) => themeId === id) || Boolean(findPalette(id));
+function themeLabel(choice = themeChoice) {
+  return findPalette(choice)?.name || APP_THEMES.find(([id]) => id === choice)?.[1] || "Claro";
+}
 function resolveTheme(choice) {
-  return choice === "auto" ? (systemDark.matches ? "dark" : "light") : choice;
+  if (choice === "auto") return systemDark.matches ? "dark" : "light";
+  return findPalette(choice)?.base || choice;
 }
 function setTheme(choice) {
-  themeChoice = APP_THEMES.some(([id]) => id === choice) ? choice : "light";
+  themeChoice = isThemeChoice(choice) ? choice : "light";
   const theme = resolveTheme(themeChoice);
-  document.documentElement.dataset.theme = theme;
+  const palette = findPalette(themeChoice);
+  const root = document.documentElement;
+  root.dataset.theme = theme;
+  // Sepia es un tema completo de reader-v7.css; los demás se derivan de su paleta.
+  if (palette && palette.base !== "sepia") {
+    root.dataset.palette = palette.id;
+    PALETTE_VARS.forEach((name, index) => root.style.setProperty(name, palette.c[index]));
+  } else {
+    delete root.dataset.palette;
+    PALETTE_VARS.forEach((name) => root.style.removeProperty(name));
+  }
   kv.setItem("paper.theme", themeChoice);
   syncThemeColor();
   $("themeSelect").value = theme;
   if ($("appearanceTheme")) $("appearanceTheme").value = theme;
   document.querySelectorAll("[data-theme-choice]").forEach((button) => button.classList.toggle("active", button.dataset.themeChoice === theme));
-  document.querySelectorAll("[data-app-theme]").forEach((button) => button.setAttribute("aria-checked", String(button.dataset.appTheme === themeChoice)));
+  // Claro / Oscuro se ven elegidos también con un tema de color de esa base.
+  const baseChoice = palette ? (palette.base === "dark" ? "dark" : "light") : themeChoice;
+  document.querySelectorAll("[data-app-theme]").forEach((button) => {
+    const id = button.dataset.appTheme;
+    button.setAttribute("aria-checked", String(findPalette(id) ? id === themeChoice : id === baseChoice));
+  });
+  document.querySelectorAll("[data-theme-current]").forEach((label) => {
+    label.textContent = palette ? palette.name : "";
+    label.style.setProperty("--tc-bg", palette?.c[0] || "");
+    label.style.setProperty("--tc-accent", palette?.c[4] || "");
+  });
   const toggle = $("libraryThemeBtn");
   if (toggle) toggle.innerHTML = iconSvg(theme === "dark" ? "moon" : "sun");
 }
@@ -16368,14 +16428,26 @@ systemDark.addEventListener?.("change", () => themeChoice === "auto" && setTheme
 document.addEventListener("click", (event) => {
   const option = event.target.closest?.("[data-app-theme]");
   if (option) setTheme(option.dataset.appTheme);
+  if (event.target.closest?.("[data-open-themes]")) {
+    closeViewMenu();
+    openThemeSheet({ section: "app" });
+  }
 });
 function appThemeSwitchHtml() {
-  return `<div class="vm-segmented vm-small app-theme-switch" role="radiogroup" aria-label="Tema de la app">${APP_THEMES.map(([id, label, icon]) => `<button type="button" role="radio" data-app-theme="${id}" aria-checked="${id === themeChoice}" title="${id === "auto" ? "Claro u oscuro según tu dispositivo" : `Tema ${label.toLowerCase()}`}">${iconSvg(icon)}<span>${label}</span></button>`).join("")}</div>`;
+  return `<div class="vm-segmented vm-small app-theme-switch" role="radiogroup" aria-label="Tema de la app">${APP_THEMES.map(([id, label, icon]) => `<button type="button" role="radio" data-app-theme="${id}" aria-checked="${id === themeChoice}" title="${id === "auto" ? "Automático: claro u oscuro según tu dispositivo" : `Tema ${label.toLowerCase()}`}" aria-label="${label}">${iconSvg(icon)}<span>${id === "auto" ? "Auto" : label}</span></button>`).join("")}</div>`;
+}
+// Tarjetas de los temas de color, agrupadas en claros y oscuros.
+function appPaletteGridHtml() {
+  const card = (palette) =>
+    `<button type="button" role="radio" class="theme-card" data-app-theme="${palette.id}" aria-checked="${palette.id === themeChoice}" style="--tc-bg:${palette.c[0]};--tc-alt:${palette.c[1]};--tc-text:${palette.c[2]};--tc-sub:${palette.c[3]};--tc-accent:${palette.c[4]};--tc-err:${palette.c[5]}"><span class="theme-card-name">${palette.name}</span><span class="theme-card-lines" aria-hidden="true"><i></i><i></i></span><span class="theme-card-dots" aria-hidden="true"><i></i><i></i><i></i></span></button>`;
+  const group = (title, list) => `<div class="theme-group"><div class="theme-group-title">${title}</div><div class="theme-cards" role="radiogroup" aria-label="Temas ${title.toLowerCase()}">${list.map(card).join("")}</div></div>`;
+  return group("Claros", APP_PALETTES.filter((palette) => palette.base !== "dark")) + group("Oscuros", APP_PALETTES.filter((palette) => palette.base === "dark"));
 }
 function nextTheme() {
   const order = APP_THEMES.map(([id]) => id);
-  setTheme(order[(order.indexOf(themeChoice) + 1) % order.length]);
-  toast(`Tema: ${APP_THEMES.find(([id]) => id === themeChoice)[1]}`);
+  const current = order.includes(themeChoice) ? themeChoice : resolveTheme(themeChoice) === "dark" ? "dark" : "light";
+  setTheme(order[(order.indexOf(current) + 1) % order.length]);
+  toast(`Tema: ${themeLabel()}`);
 }
 // ---- Menú «Más» del móvil ----
 // La cabecera del móvil solo muestra buscar, IA, Ink y Vista; el resto de
@@ -16448,7 +16520,8 @@ function mainMenuSections() {
       { id: "diagnose", icon: "gauge", label: "Diagnóstico de la página", when: hasPdf, run: diagnosePage },
     ] },
     { title: "Paper Reader", items: [
-      { id: "theme", icon: document.documentElement.dataset.theme === "dark" ? "moon" : "sun", label: `Tema: ${APP_THEMES.find(([id]) => id === themeChoice)[1]}`, run: nextTheme },
+      { id: "theme", icon: document.documentElement.dataset.theme === "dark" ? "moon" : "sun", label: `Tema: ${themeLabel()}`, run: nextTheme },
+      { id: "appthemes", icon: "palette", label: "Temas de color", run: () => openThemeSheet({ section: "app" }) },
       { id: "backup", icon: "database", label: "Copia y sincronización", run: openDataPanel },
       { id: "shortcuts", icon: "keyboard", label: "Atajos de teclado", keys: ["?"], run: openShortcuts },
       { id: "actions", icon: "command", label: "Todas las acciones", keys: [mod, "K"], run: () => openPalette("", "actions") },
@@ -16947,7 +17020,7 @@ function themeSheetHtml() {
   const range = (name, label, min, max, step, minLabel, maxLabel) => `<label class="ts-range"><span class="ts-range-head"><span>${label}</span><output data-ts-output="${name}"></output></span><span class="ts-range-row"><small>${minLabel}</small><input type="range" data-ts-range="${name}" min="${min}" max="${max}" step="${step}" aria-label="${label}"><small>${maxLabel}</small></span></label>`;
   const toggle = (name, label, hint = "") => `<button type="button" class="ts-toggle" data-ts-toggle="${name}" role="switch" aria-checked="false"><span><strong>${label}</strong>${hint ? `<small>${hint}</small>` : ""}</span><i aria-hidden="true"></i></button>`;
   const segmented = (name, label, options) => `<div class="ts-row"><span class="ts-row-label">${label}</span><div class="ts-segmented" role="radiogroup" aria-label="${label}">${options.map(([value, text]) => `<button type="button" role="radio" data-ts-choice="${name}" data-value="${value}">${text}</button>`).join("")}</div></div>`;
-  return `<div class="ts-backdrop" data-ts-close></div><section class="ts-card" role="dialog" aria-modal="true" aria-labelledby="themeSheetTitle"><header class="ts-head"><strong id="themeSheetTitle">Temas y ajustes</strong><button type="button" class="ts-close" data-ts-close aria-label="Cerrar">${iconSvg("close")}</button></header><div class="ts-preview" id="themePreview" aria-label="Vista previa"></div><div class="ts-scroll"><div class="ts-presets" role="radiogroup" aria-label="Temas">${READER_PRESETS.map((preset) => `<button type="button" role="radio" class="ts-preset" data-ts-preset="${preset.id}" data-reader-theme="${preset.theme}"><span class="ts-preset-aa${preset.bold ? " is-bold" : ""}" data-font-sample="${preset.font}">Aa</span><span class="ts-preset-name">${preset.label}</span></button>`).join("")}</div><div class="ts-section-title">Texto</div><p class="ts-note" id="themePdfNote" hidden>Letra, tamaño y espaciado se aplican en el Modo lectura, los Markdown y los EPUB. <button type="button" data-ts-reflow>Leer este PDF en Modo lectura</button></p><div class="ts-size"><button type="button" data-ts-size="-1" aria-label="Letra más pequeña">A</button><input type="range" data-ts-range="size" min="12" max="40" step="1" aria-label="Tamaño de letra"><button type="button" data-ts-size="1" aria-label="Letra más grande">A</button><output class="ts-size-value" data-ts-output="size"></output></div><div class="ts-fonts" role="radiogroup" aria-label="Tipo de letra">${READER_FONTS.map((font) => `<button type="button" role="radio" data-ts-choice="font" data-value="${font.id}"><span data-font-sample="${font.id}">Aa</span><small>${font.label}</small></button>`).join("")}</div>${toggle("bold", "Texto en negrita")}${range("leading", "Interlineado", 1.1, 2.4, 0.05, "Junto", "Amplio")}${range("letter", "Espacio entre letras", 0, 0.15, 0.005, "Normal", "Abierto")}${range("word", "Espacio entre palabras", 0, 0.5, 0.02, "Normal", "Abierto")}${range("measure", "Ancho de línea", 480, 1280, 20, "Estrecho", "Ancho")}${segmented("alignment", "Alineación", [["left", "Izquierda"], ["justify", "Justificado"]])}${toggle("hyphens", "Separar palabras", "Guiones al final de línea")}${segmented("columns", "Columnas", [["auto", "Auto"], ["1", "Una"], ["2", "Dos"]])}<div class="ts-section-title">Color de página</div><div class="ts-tones" role="radiogroup" aria-label="Color de página">${PAGE_TONES.map((tone) => `<button type="button" role="radio" data-page-color="${tone.id}" aria-label="${tone.label}"><i></i><small>${tone.label}</small></button>`).join("")}</div><div class="ts-custom" id="themeCustom" hidden><label><input type="color" data-ts-color="bg" aria-label="Color del fondo"><span><strong>Fondo</strong><small data-ts-color-value="bg"></small></span></label><label><input type="color" data-ts-color="fg" aria-label="Color del texto"><span><strong>Texto</strong><small data-ts-color-value="fg"></small></span></label><p>El fondo se aplica también a las páginas del PDF; el color del texto, al Modo lectura y los EPUB.</p></div><p class="ts-hint">Se aplica a los PDF y al Modo lectura (también a los EPUB).</p><div class="ts-section-title">Interfaz</div><div class="ts-segmented ts-ui" role="radiogroup" aria-label="Tema de la interfaz"><button type="button" role="radio" data-ts-ui="light">Claro</button><button type="button" role="radio" data-ts-ui="sepia">Sepia</button><button type="button" role="radio" data-ts-ui="dark">Oscuro</button></div><button type="button" class="ts-reset" data-ts-reset>Restablecer ajustes de lectura</button></div></section>`;
+  return `<div class="ts-backdrop" data-ts-close></div><section class="ts-card" role="dialog" aria-modal="true" aria-labelledby="themeSheetTitle"><header class="ts-head"><strong id="themeSheetTitle">Temas y ajustes</strong><button type="button" class="ts-close" data-ts-close aria-label="Cerrar">${iconSvg("close")}</button></header><div class="ts-preview" id="themePreview" aria-label="Vista previa"></div><div class="ts-scroll"><div class="ts-presets" role="radiogroup" aria-label="Temas">${READER_PRESETS.map((preset) => `<button type="button" role="radio" class="ts-preset" data-ts-preset="${preset.id}" data-reader-theme="${preset.theme}"><span class="ts-preset-aa${preset.bold ? " is-bold" : ""}" data-font-sample="${preset.font}">Aa</span><span class="ts-preset-name">${preset.label}</span></button>`).join("")}</div><div class="ts-section-title">Texto</div><p class="ts-note" id="themePdfNote" hidden>Letra, tamaño y espaciado se aplican en el Modo lectura, los Markdown y los EPUB. <button type="button" data-ts-reflow>Leer este PDF en Modo lectura</button></p><div class="ts-size"><button type="button" data-ts-size="-1" aria-label="Letra más pequeña">A</button><input type="range" data-ts-range="size" min="12" max="40" step="1" aria-label="Tamaño de letra"><button type="button" data-ts-size="1" aria-label="Letra más grande">A</button><output class="ts-size-value" data-ts-output="size"></output></div><div class="ts-fonts" role="radiogroup" aria-label="Tipo de letra">${READER_FONTS.map((font) => `<button type="button" role="radio" data-ts-choice="font" data-value="${font.id}"><span data-font-sample="${font.id}">Aa</span><small>${font.label}</small></button>`).join("")}</div>${toggle("bold", "Texto en negrita")}${range("leading", "Interlineado", 1.1, 2.4, 0.05, "Junto", "Amplio")}${range("letter", "Espacio entre letras", 0, 0.15, 0.005, "Normal", "Abierto")}${range("word", "Espacio entre palabras", 0, 0.5, 0.02, "Normal", "Abierto")}${range("measure", "Ancho de línea", 480, 1280, 20, "Estrecho", "Ancho")}${segmented("alignment", "Alineación", [["left", "Izquierda"], ["justify", "Justificado"]])}${toggle("hyphens", "Separar palabras", "Guiones al final de línea")}${segmented("columns", "Columnas", [["auto", "Auto"], ["1", "Una"], ["2", "Dos"]])}<div class="ts-section-title">Color de página</div><div class="ts-tones" role="radiogroup" aria-label="Color de página">${PAGE_TONES.map((tone) => `<button type="button" role="radio" data-page-color="${tone.id}" aria-label="${tone.label}"><i></i><small>${tone.label}</small></button>`).join("")}</div><div class="ts-custom" id="themeCustom" hidden><label><input type="color" data-ts-color="bg" aria-label="Color del fondo"><span><strong>Fondo</strong><small data-ts-color-value="bg"></small></span></label><label><input type="color" data-ts-color="fg" aria-label="Color del texto"><span><strong>Texto</strong><small data-ts-color-value="fg"></small></span></label><p>El fondo se aplica también a las páginas del PDF; el color del texto, al Modo lectura y los EPUB.</p></div><p class="ts-hint">Se aplica a los PDF y al Modo lectura (también a los EPUB).</p><div class="ts-section-title" id="themeSheetApp">Tema de la app</div>${appThemeSwitchHtml().replace("vm-small ", "ts-app-modes ")}<p class="ts-hint ts-app-hint">O elige un tema de color. Se aplica a toda la app.</p><div class="ts-palettes">${appPaletteGridHtml()}</div><button type="button" class="ts-reset" data-ts-reset>Restablecer ajustes de lectura</button></div></section>`;
 }
 let themePreviewToken = 0;
 function refreshThemeSheet({ sample = false } = {}) {
@@ -16963,8 +17036,6 @@ function refreshThemeSheet({ sample = false } = {}) {
   sheet.querySelectorAll("[data-ts-choice]").forEach((button) => button.setAttribute("aria-checked", String(String(prefs[button.dataset.tsChoice]) === button.dataset.value)));
   const preset = activeReaderPreset(prefs);
   sheet.querySelectorAll("[data-ts-preset]").forEach((button) => button.setAttribute("aria-checked", String(button.dataset.tsPreset === preset)));
-  const theme = document.documentElement.dataset.theme;
-  sheet.querySelectorAll("[data-ts-ui]").forEach((button) => button.setAttribute("aria-checked", String(button.dataset.tsUi === theme)));
   const tone = currentPageTone();
   sheet.querySelectorAll("[data-page-color]").forEach((button) => {
     button.classList.toggle("active", button.dataset.pageColor === tone);
@@ -17000,7 +17071,8 @@ function refreshThemeSheet({ sample = false } = {}) {
   }
   if (!pdfPage) preview.querySelector(".ts-page")?.remove();
 }
-function openThemeSheet() {
+function openThemeSheet(options = {}) {
+  const section = options?.section;
   let sheet = $("themeSheet");
   if (!sheet) {
     sheet = document.createElement("div");
@@ -17026,10 +17098,7 @@ function openThemeSheet() {
         setPageColor(target.dataset.pageColor);
         return refreshThemeSheet();
       }
-      if (target.dataset.tsUi) {
-        setTheme(target.dataset.tsUi);
-        return refreshThemeSheet();
-      }
+      if (target.dataset.appTheme) return requestAnimationFrame(() => refreshThemeSheet());
       if (target.matches("[data-ts-reflow]")) {
         return setReadingMode("reflow").then(() => refreshThemeSheet({ sample: true }));
       }
@@ -17056,6 +17125,8 @@ function openThemeSheet() {
   refreshThemeSheet({ sample: true });
   requestAnimationFrame(() => sheet.classList.add("is-open"));
   sheet.querySelector(".ts-close").focus({ preventScroll: true });
+  setTheme(themeChoice);
+  if (section === "app") requestAnimationFrame(() => $("themeSheetApp")?.scrollIntoView({ block: "start" }));
 }
 function closeThemeSheet() {
   const sheet = $("themeSheet");

@@ -325,13 +325,83 @@ html.ui4 :is(.data-card, .study-card, .ai-card, .notes-window, .lib-panel, .side
 html.ui4 :is(.data-card, .study-card) button:is(.is-primary, .primary, .primary-action):not(:disabled) small { color: color-mix(in srgb, var(--accent-ink) 78%, transparent) !important; }
 
 /* ---- 17. Selector de tema de la app ----------------------------------- */
-html.ui4 .vm-theme-row { margin-top: 10px; }
-html.ui4 .app-theme-switch { display: flex !important; }
-html.ui4 .app-theme-switch > button { display: inline-flex !important; align-items: center; justify-content: center; gap: 6px; min-width: 34px; min-height: 30px; padding: 0 8px !important; }
-html.ui4 .app-theme-switch > button .ui-icon { width: 15px; height: 15px; }
-html.ui4 .app-theme-switch > button span { display: none; font-size: 12.5px; }
-html.ui4 .app-theme-switch > button[aria-checked="true"] span { display: inline; }
-html.ui4 .app-theme-switch > button[aria-checked="true"] { color: var(--accent) !important; }
+/* Claro / Oscuro / Automático: tres botones iguales con icono y nombre
+   siempre visibles (antes solo el elegido mostraba el nombre y se salía). */
+html.ui4 .vm-theme { display: grid; gap: 8px; margin-top: 12px; }
+html.ui4 .vm-theme-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 24px; color: var(--muted); font-size: 13px; }
+html.ui4 .vm-theme-more { display: inline-flex; align-items: center; gap: 6px; min-height: 26px; margin-right: -6px; padding: 0 4px 0 8px; border: 0; border-radius: var(--r-sm); background: transparent; color: var(--accent); font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; }
+html.ui4 .vm-theme-more:hover { background: var(--accent-soft); }
+html.ui4 .vm-theme-more .ui-icon { width: 14px; height: 14px; }
+html.ui4 .vm-theme-current { display: inline-flex; align-items: center; gap: 5px; max-width: 110px; overflow: hidden; color: var(--muted); font-weight: 550; white-space: nowrap; text-overflow: ellipsis; }
+html.ui4 .vm-theme-current:empty { display: none; }
+html.ui4 .vm-theme-current::before { content: ""; flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--tc-accent, var(--accent)); box-shadow: 0 0 0 2px var(--tc-bg, var(--bg)), 0 0 0 3px var(--line-strong); }
+html.ui4 .vm-theme-current:not(:empty) + span { display: none; }
+html.ui4 .app-theme-switch { display: grid !important; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2px; width: 100%; }
+html.ui4 .app-theme-switch > button { display: inline-flex !important; align-items: center; justify-content: center; gap: 6px; min-width: 0; min-height: 32px; padding: 0 8px !important; font-size: 12.5px; white-space: nowrap; }
+html.ui4 .app-theme-switch > button .ui-icon { flex: none; width: 15px; height: 15px; }
+html.ui4 .app-theme-switch > button span { overflow: hidden; text-overflow: ellipsis; }
+html.ui4 .app-theme-switch > button[aria-checked="true"] { background: var(--surface-solid) !important; color: var(--text) !important; box-shadow: var(--shadow-1) !important; font-weight: 650 !important; }
+html.ui4 .app-theme-switch > button[aria-checked="true"] .ui-icon { color: var(--accent); }
+html.ui4 .ts-app-modes { background: var(--soft-2) !important; border-radius: var(--r-md) !important; padding: 3px !important; }
+html.ui4 .ts-app-modes > button { min-height: 36px; border: 0 !important; border-radius: var(--r-sm) !important; background: transparent !important; color: var(--muted) !important; font-size: 13px; cursor: pointer; }
+html.ui4 .ts-app-hint { margin: 12px 2px 0 !important; }
+
+/* Temas de color: cada tarjeta se pinta con su propia paleta. */
+html.ui4 .ts-palettes { display: grid; gap: 14px; margin-top: 10px; }
+html.ui4 .theme-group-title { margin: 0 2px 7px; color: var(--muted); font-size: 12px; font-weight: 600; }
+html.ui4 .theme-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(124px, 1fr)); gap: 8px; }
+html.ui4 .theme-card {
+  position: relative; display: grid; grid-template-rows: auto 1fr auto; gap: 8px; min-height: 84px; padding: 11px 12px 10px; overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--tc-text) 14%, var(--tc-bg)); border-radius: var(--r-md);
+  background: linear-gradient(180deg, var(--tc-bg), color-mix(in srgb, var(--tc-alt) 70%, var(--tc-bg)));
+  color: var(--tc-text); font: inherit; text-align: left; cursor: pointer;
+  transition: transform .14s var(--ease), box-shadow .14s var(--ease), border-color .14s var(--ease);
+}
+html.ui4 .theme-card:hover { transform: translateY(-1px); box-shadow: var(--shadow-2); }
+html.ui4 .theme-card[aria-checked="true"] { border-color: var(--tc-accent); box-shadow: 0 0 0 2px var(--surface-solid), 0 0 0 4px var(--tc-accent); }
+html.ui4 .theme-card[aria-checked="true"]::after { content: ""; position: absolute; top: 9px; right: 9px; width: 18px; height: 18px; border-radius: 50%; background: var(--tc-accent) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='3.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12.5l4.5 4.5L19 7.5'/%3E%3C/svg%3E") center / 12px no-repeat; }
+html.ui4 .theme-card-name { font-size: 13px; font-weight: 650; letter-spacing: -.005em; }
+html.ui4 .theme-card-lines { display: grid; align-content: start; gap: 5px; }
+html.ui4 .theme-card-lines i { display: block; height: 4px; border-radius: 2px; background: color-mix(in srgb, var(--tc-text) 30%, transparent); }
+html.ui4 .theme-card-lines i:last-child { width: 62%; background: color-mix(in srgb, var(--tc-sub) 60%, transparent); }
+html.ui4 .theme-card-dots { display: flex; gap: 5px; }
+html.ui4 .theme-card-dots i { width: 12px; height: 12px; border-radius: 50%; background: var(--tc-accent); }
+html.ui4 .theme-card-dots i:nth-child(2) { background: var(--tc-err); }
+html.ui4 .theme-card-dots i:nth-child(3) { background: var(--tc-text); opacity: .75; }
+
+/* Paleta del tema de color: reader-v7 deriva todos los tokens de seis colores
+   (fondo, superficie, texto, secundario, acento y error) que fija app.js. */
+html.ui4[data-theme][data-palette] {
+  --text: var(--p-text);
+  --muted: color-mix(in srgb, var(--p-text) 64%, var(--p-bg));
+  --faint: color-mix(in srgb, var(--p-text) 44%, var(--p-bg));
+  --accent: var(--p-accent);
+  --accent-soft: color-mix(in srgb, var(--p-accent) 15%, transparent);
+  --accent-line: color-mix(in srgb, var(--p-accent) 40%, transparent);
+  --danger: var(--p-err);
+}
+html.ui4[data-theme="dark"][data-palette] {
+  --bg: color-mix(in srgb, var(--p-bg) 78%, #000);
+  --chrome: var(--p-bg);
+  --surface-solid: var(--p-alt);
+  --surface: color-mix(in srgb, var(--p-alt) 95%, transparent);
+  --line: color-mix(in srgb, var(--p-text) 11%, var(--p-bg));
+  --line-strong: color-mix(in srgb, var(--p-text) 19%, var(--p-bg));
+  --soft: color-mix(in srgb, var(--p-text) 6%, var(--p-alt));
+  --soft-2: color-mix(in srgb, var(--p-text) 10%, var(--p-alt));
+  --accent-ink: var(--p-bg);
+}
+html.ui4[data-theme="light"][data-palette] {
+  --bg: color-mix(in srgb, var(--p-alt) 72%, var(--p-bg));
+  --chrome: color-mix(in srgb, var(--p-bg) 55%, #fff);
+  --surface-solid: color-mix(in srgb, var(--p-bg) 22%, #fff);
+  --surface: color-mix(in srgb, var(--p-bg) 22%, rgba(255, 255, 255, .94));
+  --line: color-mix(in srgb, var(--p-text) 11%, var(--p-bg));
+  --line-strong: color-mix(in srgb, var(--p-text) 19%, var(--p-bg));
+  --soft: color-mix(in srgb, var(--p-text) 4%, var(--p-bg));
+  --soft-2: color-mix(in srgb, var(--p-text) 8%, var(--p-bg));
+  --accent-ink: #fff;
+}
 
 /* ---- 18. Biblioteca: segunda pasada ----------------------------------- */
 html.ui4 .lib-shell { width: min(1320px, 100%) !important; }
@@ -646,36 +716,40 @@ html.ui4 .ce-input { z-index: 1; background: transparent; color: transparent; -w
 html.ui4 .ce-input::selection { background: color-mix(in srgb, var(--accent) 32%, transparent); }
 html.ui4 .ce-highlight mark.search-hit { background: rgba(255, 208, 60, .42); color: inherit; border-radius: 2px; }
 html.ui4 .ce-highlight mark.search-hit.active { background: rgba(255, 138, 36, .62); box-shadow: 0 0 0 1px rgba(235, 98, 0, .9); }
-/* Tokens de sintaxis (oscuro / claro / sepia) */
-.tok-kw { color: #c792ea; font-weight: 600; }
-.tok-str { color: #9ccc65; }
-.tok-com { color: #7f8c9b; font-style: italic; }
-.tok-num { color: #f78c6c; }
-.tok-cmd { color: #82aaff; }
-.tok-key { color: #ffcb6b; }
-.tok-tag { color: #f07178; }
-.tok-head { color: #82aaff; font-weight: 700; }
-:root[data-theme="light"] .tok-kw { color: #7c3aed; }
-:root[data-theme="light"] .tok-str { color: #15803d; }
-:root[data-theme="light"] .tok-com { color: #64748b; }
-:root[data-theme="light"] .tok-num { color: #c2410c; }
-:root[data-theme="light"] .tok-cmd { color: #1d4ed8; }
-:root[data-theme="light"] .tok-key { color: #b45309; }
-:root[data-theme="light"] .tok-tag { color: #be123c; }
-:root[data-theme="light"] .tok-head { color: #1d4ed8; }
-:root[data-theme="sepia"] .tok-kw { color: #6d28d9; }
-:root[data-theme="sepia"] .tok-str { color: #166534; }
-:root[data-theme="sepia"] .tok-com { color: #78716c; }
-:root[data-theme="sepia"] .tok-num { color: #b45309; }
-:root[data-theme="sepia"] .tok-cmd { color: #1e40af; }
-:root[data-theme="sepia"] .tok-key { color: #9a3412; }
-:root[data-theme="sepia"] .tok-tag { color: #9f1239; }
-:root[data-theme="sepia"] .tok-head { color: #1e40af; }
+/* Tokens de sintaxis (oscuro / claro / sepia). Van en variables para que la
+   vista previa de Markdown use los de su propio papel (claro u oscuro), no los
+   de la app: un bloque de código sobre papel blanco con la app en oscuro debe
+   leerse igual de bien. */
+:root { --tk-kw: #c792ea; --tk-str: #9ccc65; --tk-com: #7f8c9b; --tk-num: #f78c6c; --tk-cmd: #82aaff; --tk-key: #ffcb6b; --tk-tag: #f07178; --tk-head: #82aaff; }
+:root[data-theme="light"], html.ui4 :is(.ce-preview-pane, .reflow-reader):not([data-reader-dark]) { --tk-kw: #7c3aed; --tk-str: #15803d; --tk-com: #64748b; --tk-num: #c2410c; --tk-cmd: #1d4ed8; --tk-key: #b45309; --tk-tag: #be123c; --tk-head: #1d4ed8; }
+:root[data-theme="sepia"] { --tk-kw: #6d28d9; --tk-str: #166534; --tk-com: #78716c; --tk-num: #b45309; --tk-cmd: #1e40af; --tk-key: #9a3412; --tk-tag: #9f1239; --tk-head: #1e40af; }
+html.ui4 :is(.ce-preview-pane, .reflow-reader)[data-reader-dark] { --tk-kw: #c792ea; --tk-str: #9ccc65; --tk-com: #8f9cab; --tk-num: #f78c6c; --tk-cmd: #82aaff; --tk-key: #ffcb6b; --tk-tag: #f07178; --tk-head: #82aaff; }
+/* En los temas de color oscuros, el acento del tema tiñe las palabras clave. */
+html.ui4[data-theme="dark"][data-palette] { --tk-kw: color-mix(in srgb, var(--p-accent) 70%, #c792ea); --tk-cmd: var(--p-accent); --tk-head: var(--p-accent); }
+.tok-kw { color: var(--tk-kw); font-weight: 600; }
+.tok-str { color: var(--tk-str); }
+.tok-com { color: var(--tk-com); font-style: italic; }
+.tok-num { color: var(--tk-num); }
+.tok-cmd { color: var(--tk-cmd); }
+.tok-key { color: var(--tk-key); }
+.tok-tag { color: var(--tk-tag); }
+.tok-head { color: var(--tk-head); font-weight: 700; }
 /* Vista previa Markdown y tablas CSV */
 html.ui4 .ce-preview-pane { flex: 1 1 50%; min-width: 0; min-height: 0; overflow: auto; max-width: none !important; width: auto !important; margin: 0 !important; border: 0 !important; border-radius: 0 !important; box-shadow: none !important; padding: 28px clamp(20px, 5vw, 64px) 64px !important; }
 html.ui4 .ce-preview-pane[hidden] { display: none !important; }
-html.ui4 .ce-preview-pane > :not(.csv-table-wrap):not(.md-table-wrap):not(.md-code-block) { max-width: 74ch; margin-inline: auto; }
-html.ui4 .ce-preview-pane .md-code-block, html.ui4 .ce-preview-pane .md-table-wrap { max-width: 86ch; margin: 16px auto; }
+/* Una sola columna para todo (títulos, párrafos, código y tablas): antes el
+   ancho iba en «ch», que crece con el tamaño de letra, y los títulos quedaban
+   más a la izquierda que el texto. */
+html.ui4 .ce-preview-pane > :not(.csv-table-wrap) { width: 100%; max-width: min(var(--reflow-width, 720px), 100%); margin-inline: auto; box-sizing: border-box; }
+html.ui4 .ce-preview-pane > :is(.md-code-block, .md-table-wrap) { margin-block: 18px; }
+/* Código y tablas sobre el papel: colores sacados del propio texto del papel. */
+html.ui4 :is(.ce-preview-pane, .reflow-reader) .md-code-block { background: color-mix(in srgb, currentColor 5%, transparent); border-color: color-mix(in srgb, currentColor 13%, transparent); color: inherit; }
+html.ui4 :is(.ce-preview-pane, .reflow-reader) .md-table-wrap { border-color: color-mix(in srgb, currentColor 14%, transparent); }
+html.ui4 :is(.ce-preview-pane, .reflow-reader) .md-table-wrap :is(th, td) { border-bottom-color: color-mix(in srgb, currentColor 11%, transparent); color: inherit; }
+html.ui4 :is(.ce-preview-pane, .reflow-reader) .md-table-wrap th { background: color-mix(in srgb, currentColor 5%, transparent); }
+html.ui4 :is(.ce-preview-pane, .reflow-reader) blockquote { margin-inline: 0; padding: 2px 0 2px 16px; border-left: 3px solid color-mix(in srgb, currentColor 22%, transparent); color: color-mix(in srgb, currentColor 78%, transparent); }
+/* Sin ligaduras en el código: «---», «->» o «!=» se ven tal cual se escriben. */
+html.ui4 :is(.ce-editor-pane, .md-code-block, .csv-table) { font-variant-ligatures: none; font-feature-settings: "liga" 0, "calt" 0; }
 html.ui4 .md-code-block { padding: 14px 16px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--soft); overflow-x: auto; font-family: ui-monospace, "Cascadia Code", "JetBrains Mono", Consolas, monospace; font-size: .88em; line-height: 1.55; }
 html.ui4 .md-code-block code { background: transparent; padding: 0; border: 0; color: inherit; font: inherit; }
 html.ui4 .md-table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: var(--r-md); }
@@ -725,3 +799,28 @@ html.ui4 .lib-book, html.ui4 .lib-folder { content-visibility: auto; contain-int
 html.ui4 .lib-grid[data-view="list"] :is(.lib-book, .lib-folder) { contain-intrinsic-size: 100% 62px; }
 html.ui4 .folder-file-row { content-visibility: auto; contain-intrinsic-size: 100% 30px; }
 html.ui4 .folder-file-row.is-active .folder-file-split { display: none; }
+
+/* ---- 30. Pulido general ------------------------------------------------ */
+/* Pestañas del panel lateral: mismo ancho para todas, también si alguna se oculta. */
+html.ui4 .sidebar-tabs { display: grid !important; grid-template-columns: none !important; grid-auto-flow: column; grid-auto-columns: minmax(max-content, 1fr); }
+html.ui4 .sidebar-tabs > button { min-width: 0; padding-inline: 8px !important; white-space: nowrap; }
+html.ui4 .sidebar-tabs > button[hidden] { display: none !important; }
+/* Mensajes vacíos del panel lateral, todos con la misma sangría. */
+html.ui4 .sidebar .outline-empty { display: block; padding: 2px 8px 6px !important; color: var(--faint) !important; font-size: 12.5px !important; line-height: 1.45; }
+/* Sin documento abierto: un aviso en el panel lateral en vez de secciones vacías,
+   y sin el pie de páginas y zoom, que no hacen nada. */
+html.ui4 .sidebar-empty { display: none; }
+html.ui4 body:not(.has-doc) .sidebar :is(.sidebar-tabs, .sidebar-panel) { display: none !important; }
+html.ui4 body:not(.has-doc) .sidebar-empty { display: grid; justify-items: start; gap: 6px; margin: 18px 6px 0; padding: 16px; border: 1px dashed var(--line-strong); border-radius: var(--r-md); color: var(--muted); }
+html.ui4 .sidebar-empty-icon { display: grid; place-items: center; width: 34px; height: 34px; margin-bottom: 4px; border-radius: var(--r-sm); background: var(--accent-soft); color: var(--accent); }
+html.ui4 .sidebar-empty-icon .ui-icon { width: 18px; height: 18px; }
+html.ui4 .sidebar-empty strong { color: var(--text); font-size: 13.5px; font-weight: 650; }
+html.ui4 .sidebar-empty p { margin: 0; font-size: 12.5px; line-height: 1.5; }
+html.ui4 body:not(.has-doc) .footer { display: none !important; }
+/* «Abrir documento»: la flecha con su espacio. */
+html.ui4 .empty-open-btn { gap: 8px; }
+html.ui4 .empty-open-btn::after { content: "→" !important; transition: transform .16s var(--ease); }
+html.ui4 .empty-open-btn:hover::after { transform: translateX(2px); }
+/* Icono de búsqueda de la paleta de comandos (antes un carácter suelto). */
+html.ui4 .palette-input-icon { display: grid; place-items: center; color: var(--faint); }
+html.ui4 .palette-input-icon .ui-icon { width: 17px; height: 17px; }
