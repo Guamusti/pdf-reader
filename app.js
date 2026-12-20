@@ -42,6 +42,27 @@ const STORE = "pdfs";
 // Notas, anotaciones, tarjetas, progreso y preferencias: caché síncrona sobre
 // IndexedDB (ver storage.js). Se carga antes de cualquier lectura.
 const kv = new KvStore();
+// Versión de metadatos que afectan al árbol de biblioteca/carpetas (no se
+// incrementa al cambiar de carpeta abierta o filtro visual).
+let kvMetaVersion = 0;
+const _kvSetItem = kv.setItem.bind(kv);
+const _kvRemoveItem = kv.removeItem.bind(kv);
+const isLibraryMetaKey = (k) =>
+  k === "paper.folders" ||
+  (typeof k === "string" &&
+    k.startsWith("paper.") &&
+    k !== "paper.library-folder" &&
+    k !== "paper.library-filter" &&
+    k !== "paper.library-sort" &&
+    k !== "paper.library-view");
+kv.setItem = (k, v) => {
+  if (isLibraryMetaKey(k) && kv.getItem(k) !== String(v)) kvMetaVersion++;
+  return _kvSetItem(k, v);
+};
+kv.removeItem = (k) => {
+  if (isLibraryMetaKey(k) && kv.getItem(k) !== null) kvMetaVersion++;
+  return _kvRemoveItem(k);
+};
 let db = null;
 try {
   db = await openDatabase({
@@ -55,6 +76,7 @@ try {
 }
 // Cambios hechos en otra pestaña: se refleja lo que afecta al documento abierto.
 kv.onRemoteChange = (keys) => {
+  if (keys.some(isLibraryMetaKey)) kvMetaVersion++;
   if (currentBook && keys.some((k) => k.startsWith(`paper.${currentBook.id}.`))) refreshCurrentDocumentData();
 };
 kv.onError = (error) => {
@@ -227,8 +249,10 @@ function key(id, suffix) {
   return `paper.${id}.${suffix}`;
 }
 function getJSON(k, d) {
+  const raw = kv.getItem(k);
+  if (raw == null || raw === "") return d;
   try {
-    return JSON.parse(kv.getItem(k) || JSON.stringify(d));
+    return JSON.parse(raw);
   } catch {
     return d;
   }
@@ -261,16 +285,27 @@ function touchBookOpened(rec) {
   return now;
 }
 
+const EMPTY_READING_STATS = Object.freeze({
+  totalMs: 0,
+  pageMs: Object.freeze({}),
+  pageChars: Object.freeze({}),
+  sessions: 0,
+  lastReadAt: 0,
+});
 function getReadingStats(id) {
-  return getJSON(key(id, "reading-stats"), {
-    totalMs: 0,
-    pageMs: {},
-    pageChars: {},
-    sessions: 0,
-    lastReadAt: 0,
-  });
+  const raw = kv.getItem(key(id, "reading-stats"));
+  if (!raw) {
+    return { totalMs: 0, pageMs: {}, pageChars: {}, sessions: 0, lastReadAt: 0 };
+  }
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return { totalMs: 0, pageMs: {}, pageChars: {}, sessions: 0, lastReadAt: 0 };
+  }
 }
+const readingEstimateCache = new Map();
 function saveReadingStats(id, stats) {
+  readingEstimateCache.delete(id);
   setJSON(key(id, "reading-stats"), stats);
 }
 function flushReadingSession(pause = false) {
@@ -335,43 +370,74 @@ function formatReadingDuration(ms, compact = false) {
   return compact ? `${hours} h${rest ? ` ${rest} min` : ""}` : `${hours} h${rest ? ` ${rest} min` : ""}`;
 }
 function readingEstimate(book) {
-  const stats = getReadingStats(book.id);
-  const page = Math.max(1, Math.min(Number(kv.getItem(key(book.id, "page")) || 1), book.pages || 1));
-  const pageTimes = Object.entries(stats.pageMs || {}).filter(([, ms]) => Number(ms) >= 5_000);
-  const knownChars = Object.values(stats.pageChars || {}).map(Number).filter((value) => value > 0);
-  const averageChars = knownChars.length ? knownChars.reduce((a, b) => a + b, 0) / knownChars.length : 1_900;
-  const observedMs = pageTimes.reduce((sum, [, ms]) => sum + Number(ms), 0);
-  const observedChars = pageTimes.reduce((sum, [p]) => sum + Number(stats.pageChars?.[p] || averageChars), 0);
-  const msPerChar = observedChars > 0 && pageTimes.length
-    ? Math.max(18, Math.min(220, observedMs / observedChars))
-    : DEFAULT_PAGE_READING_MS / averageChars;
-  const averagePageMs = pageTimes.length
-    ? Math.max(30_000, Math.min(600_000, observedMs / pageTimes.length))
-    : DEFAULT_PAGE_READING_MS;
+  const rawStats = kv.getItem(key(book.id, "reading-stats")) || "";
+  const pageRaw = kv.getItem(key(book.id, "page")) || "";
   const totalPages = Number(book.pages || 1);
-  const unreadTotal = Math.max(0, totalPages - page);
-  const defaultDensity = averageChars * msPerChar;
-  const defaultPageEstimate = pageTimes.length ? Math.max(averagePageMs * 0.45, Math.min(averagePageMs * 2.2, defaultDensity)) : defaultDensity;
-  let remainingMs = 0;
-  let knownUnread = 0;
-  for (const [pStr, rawChars] of Object.entries(stats.pageChars || {})) {
-    const p = Number(pStr);
-    const chars = Number(rawChars);
-    if (!Number.isInteger(p) || p <= page || p > totalPages || !(chars > 0)) continue;
-    knownUnread++;
-    const densityEstimate = chars * msPerChar;
-    remainingMs += pageTimes.length ? Math.max(averagePageMs * 0.45, Math.min(averagePageMs * 2.2, densityEstimate)) : densityEstimate;
+  const cached = readingEstimateCache.get(book.id);
+  if (cached && cached.rawStats === rawStats && cached.pageRaw === pageRaw && cached.totalPages === totalPages) {
+    return cached.value;
   }
-  remainingMs += Math.max(0, unreadTotal - knownUnread) * defaultPageEstimate;
-  if (page < totalPages) remainingMs += averagePageMs * 0.45;
-  return {
-    ...stats,
-    page,
-    progress: totalPages ? Math.round((page / totalPages) * 100) : 0,
-    averagePageMs,
-    averageChars,
-    remainingMs,
-  };
+  const page = Math.max(1, Math.min(Number(pageRaw || 1), totalPages));
+  let value;
+  if (!rawStats) {
+    const unreadTotal = Math.max(0, totalPages - page);
+    const remainingMs = unreadTotal * DEFAULT_PAGE_READING_MS + (page < totalPages ? DEFAULT_PAGE_READING_MS * 0.45 : 0);
+    value = {
+      totalMs: 0,
+      pageMs: EMPTY_READING_STATS.pageMs,
+      pageChars: EMPTY_READING_STATS.pageChars,
+      sessions: 0,
+      lastReadAt: 0,
+      page,
+      progress: totalPages ? Math.round((page / totalPages) * 100) : 0,
+      averagePageMs: DEFAULT_PAGE_READING_MS,
+      averageChars: 1_900,
+      remainingMs,
+    };
+  } else {
+    let stats = EMPTY_READING_STATS;
+    try {
+      stats = JSON.parse(rawStats);
+    } catch {
+      stats = EMPTY_READING_STATS;
+    }
+    const pageTimes = Object.entries(stats.pageMs || {}).filter(([, ms]) => Number(ms) >= 5_000);
+    const knownChars = Object.values(stats.pageChars || {}).map(Number).filter((v) => v > 0);
+    const averageChars = knownChars.length ? knownChars.reduce((a, b) => a + b, 0) / knownChars.length : 1_900;
+    const observedMs = pageTimes.reduce((sum, [, ms]) => sum + Number(ms), 0);
+    const observedChars = pageTimes.reduce((sum, [p]) => sum + Number(stats.pageChars?.[p] || averageChars), 0);
+    const msPerChar = observedChars > 0 && pageTimes.length
+      ? Math.max(18, Math.min(220, observedMs / observedChars))
+      : DEFAULT_PAGE_READING_MS / averageChars;
+    const averagePageMs = pageTimes.length
+      ? Math.max(30_000, Math.min(600_000, observedMs / pageTimes.length))
+      : DEFAULT_PAGE_READING_MS;
+    const unreadTotal = Math.max(0, totalPages - page);
+    const defaultDensity = averageChars * msPerChar;
+    const defaultPageEstimate = pageTimes.length ? Math.max(averagePageMs * 0.45, Math.min(averagePageMs * 2.2, defaultDensity)) : defaultDensity;
+    let remainingMs = 0;
+    let knownUnread = 0;
+    for (const [pStr, rawChars] of Object.entries(stats.pageChars || {})) {
+      const p = Number(pStr);
+      const chars = Number(rawChars);
+      if (!Number.isInteger(p) || p <= page || p > totalPages || !(chars > 0)) continue;
+      knownUnread++;
+      const densityEstimate = chars * msPerChar;
+      remainingMs += pageTimes.length ? Math.max(averagePageMs * 0.45, Math.min(averagePageMs * 2.2, densityEstimate)) : densityEstimate;
+    }
+    remainingMs += Math.max(0, unreadTotal - knownUnread) * defaultPageEstimate;
+    if (page < totalPages) remainingMs += averagePageMs * 0.45;
+    value = {
+      ...stats,
+      page,
+      progress: totalPages ? Math.round((page / totalPages) * 100) : 0,
+      averagePageMs,
+      averageChars,
+      remainingMs,
+    };
+  }
+  readingEstimateCache.set(book.id, { rawStats, pageRaw, totalPages, value });
+  return value;
 }
 
 function openDb() {
@@ -394,6 +460,22 @@ function putRecord(record) {
     tx.oncomplete = resolve;
     tx.onerror = () => reject(tx.error || new Error("No se pudo escribir en la base de datos"));
     tx.onabort = () => reject(tx.error || new Error("Escritura cancelada"));
+  });
+}
+function putRecordsBatch(records) {
+  if (!records.length) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    let tx;
+    try {
+      tx = db.transaction(STORE, "readwrite");
+      const store = tx.objectStore(STORE);
+      for (const record of records) store.put(record);
+    } catch (error) {
+      return reject(error);
+    }
+    tx.oncomplete = resolve;
+    tx.onerror = () => reject(tx.error || new Error("No se pudo escribir el lote en la base de datos"));
+    tx.onabort = () => reject(tx.error || new Error("Escritura por lote cancelada"));
   });
 }
 const BLOB_FIELDS = ["blob", "cover"];
@@ -420,48 +502,137 @@ function withBlob(record) {
   return record;
 }
 const pendingDbPuts = new Map();
+// Caché en memoria de los registros de la biblioteca: evita leer toda la store
+// de IndexedDB en cada clic de subcarpeta, búsqueda, cambio de archivo o Ctrl+O.
+let libraryCache = null; // Map<id, record> | null
+let libraryCachePromise = null;
+let libraryCacheVersion = 0;
+function stripLinkedBlob(record) {
+  if (record?.handle && record.blob) {
+    const { blob, ...rest } = record;
+    return rest;
+  }
+  return record;
+}
 async function dbPut(record) {
   // Un documento de una carpeta vinculada no se copia: se guarda su acceso
   // al archivo del ordenador y se lee de allí cada vez.
-  if (record?.handle && record.blob) {
-    const { blob, ...rest } = record;
-    record = rest;
-  }
+  record = stripLinkedBlob(record);
   if (blobStorageWorks) {
     try {
-      return await putRecord(record);
+      await putRecord(record);
+      if (libraryCache && record?.id) libraryCache.set(record.id, record);
+      libraryCacheVersion++;
+      return;
     } catch (error) {
       if (!BLOB_FIELDS.some((field) => record?.[field] instanceof Blob)) throw error;
       blobStorageWorks = false;
       console.warn("Este navegador no guarda archivos en IndexedDB; se guardan como bytes", error);
     }
   }
-  return putRecord(await asBytesRecord(record));
+  await putRecord(await asBytesRecord(record));
+  if (libraryCache && record?.id) libraryCache.set(record.id, record);
+  libraryCacheVersion++;
+}
+async function dbPutMany(records) {
+  if (!records?.length) return;
+  const clean = records.map(stripLinkedBlob);
+  if (blobStorageWorks) {
+    try {
+      await putRecordsBatch(clean);
+      if (libraryCache) for (const r of clean) if (r?.id) libraryCache.set(r.id, r);
+      libraryCacheVersion++;
+      return;
+    } catch (error) {
+      if (!clean.some((r) => BLOB_FIELDS.some((f) => r?.[f] instanceof Blob))) throw error;
+      blobStorageWorks = false;
+      console.warn("Este navegador no guarda archivos en IndexedDB; se guardan como bytes", error);
+    }
+  }
+  const converted = await Promise.all(clean.map(asBytesRecord));
+  await putRecordsBatch(converted);
+  if (libraryCache) for (const r of clean) if (r?.id) libraryCache.set(r.id, r);
+  libraryCacheVersion++;
 }
 async function dbGet(id) {
   if (pendingDbPuts.has(id)) await pendingDbPuts.get(id).catch(() => {});
-  const record = await new Promise((resolve, reject) => {
-    const r = db.transaction(STORE).objectStore(STORE).get(id);
-    r.onsuccess = () => resolve(withBlob(r.result));
-    r.onerror = () => reject(r.error);
-  });
+  let record;
+  if (libraryCache?.has(id)) {
+    record = { ...libraryCache.get(id) };
+  } else {
+    record = await new Promise((resolve, reject) => {
+      const r = db.transaction(STORE).objectStore(STORE).get(id);
+      r.onsuccess = () => resolve(withBlob(r.result));
+      r.onerror = () => reject(r.error);
+    });
+    if (libraryCache && record?.id) {
+      libraryCache.set(record.id, record);
+      libraryCacheVersion++;
+    }
+  }
   // De una carpeta vinculada: el archivo se pide al ordenador (si hay permiso).
   if (record?.handle && !record.blob) record.blob = await linkedFile(record).catch(() => null);
   return record;
 }
-async function dbAll() {
+async function ensureLibraryCache(fresh = false) {
   if (pendingDbPuts.size) await Promise.allSettled(pendingDbPuts.values());
-  return new Promise((resolve, reject) => {
+  if (!fresh && libraryCache) return libraryCache;
+  if (!fresh && libraryCachePromise) {
+    await libraryCachePromise;
+    return libraryCache;
+  }
+  libraryCachePromise = new Promise((resolve, reject) => {
     const r = db.transaction(STORE).objectStore(STORE).getAll();
-    r.onsuccess = () => resolve((r.result || []).map(withBlob));
+    r.onsuccess = () => {
+      const list = (r.result || []).map(withBlob);
+      const map = new Map();
+      for (const rec of list) if (rec?.id) map.set(rec.id, rec);
+      libraryCache = map;
+      libraryCacheVersion++;
+      resolve(map);
+    };
     r.onerror = () => reject(r.error);
   });
+  try {
+    return await libraryCachePromise;
+  } finally {
+    libraryCachePromise = null;
+  }
+}
+async function dbAllReadonly() {
+  const map = await ensureLibraryCache(false);
+  return [...map.values()];
+}
+async function dbAll({ fresh = false } = {}) {
+  const map = await ensureLibraryCache(fresh);
+  const out = new Array(map.size);
+  let i = 0;
+  for (const rec of map.values()) out[i++] = { ...rec };
+  return out;
 }
 function dbDelete(id) {
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE, "readwrite");
     tx.objectStore(STORE).delete(id);
-    tx.oncomplete = resolve;
+    tx.oncomplete = () => {
+      libraryCache?.delete(id);
+      libraryCacheVersion++;
+      resolve();
+    };
+    tx.onerror = () => reject(tx.error);
+  });
+}
+function dbDeleteMany(ids) {
+  if (!ids?.length) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE, "readwrite");
+    const store = tx.objectStore(STORE);
+    for (const id of ids) store.delete(id);
+    tx.oncomplete = () => {
+      if (libraryCache) for (const id of ids) libraryCache.delete(id);
+      libraryCacheVersion++;
+      resolve();
+    };
     tx.onerror = () => reject(tx.error);
   });
 }
@@ -727,6 +898,8 @@ const LINKED_MAX_FILES = 5000;
 const LINKED_SKIP_DIR = /^(\.|node_modules$|\$recycle\.bin$|system volume information$|__macosx$|__pycache__$|venv$|\.venv$|build$|dist$|target$|out$|coverage$)/i;
 const linkedRoots = new Map(); // id → { id, name, handle, folderId, folders: {ruta: idCarpeta}, scannedAt }
 const linkedPermission = new Map(); // id raíz → "granted" | "prompt" | "denied"
+const linkedPermissionCheckedAt = new Map(); // id raíz → timestamp
+let linkedRootsVersion = 0;
 function linkedFoldersSupported() {
   return typeof window.showDirectoryPicker === "function";
 }
@@ -741,16 +914,22 @@ async function loadLinkedRoots() {
   const saved = (await metaGet("linked-roots")) || [];
   linkedRoots.clear();
   for (const root of saved) if (root?.id && root.handle) linkedRoots.set(root.id, root);
+  linkedRootsVersion++;
 }
 async function saveLinkedRoots() {
   await metaSet("linked-roots", [...linkedRoots.values()]);
 }
-async function linkedRootGranted(rootId, { interactive = false } = {}) {
+async function linkedRootGranted(rootId, { interactive = false, force = false } = {}) {
   const root = linkedRoots.get(rootId);
   if (!root?.handle) return false;
+  const now = Date.now();
+  if (!interactive && !force && linkedPermission.get(rootId) === "granted" && now - (linkedPermissionCheckedAt.get(rootId) || 0) < 15_000) {
+    return true;
+  }
   let state = await root.handle.queryPermission?.({ mode: "read" }).catch(() => "denied") ?? "granted";
   if (state !== "granted" && interactive) state = await root.handle.requestPermission({ mode: "read" }).catch(() => "denied");
   linkedPermission.set(rootId, state);
+  linkedPermissionCheckedAt.set(rootId, Date.now());
   return state === "granted";
 }
 async function linkedRootWritable(rootId, { interactive = true } = {}) {
@@ -790,23 +969,36 @@ async function recordBlob(record) {
   if (!record?.handle) return (await dbGet(record?.id))?.blob || null;
   return linkedFile(record).catch(() => null);
 }
-// Recorre la carpeta: devuelve { files: [{ path, dir, name, kind, handle }], dirs: Set(rutas con documentos) }.
+// Recorre la carpeta en paralelo (hasta 8 subcarpetas a la vez):
+// devuelve { files: [{ path, dir, name, kind, handle }], dirs: Set(rutas con documentos) }.
 async function scanDirectory(handle, onProgress) {
   const files = [];
-  const walk = async (dir, path) => {
-    for await (const [name, entry] of dir.entries()) {
-      if (files.length >= LINKED_MAX_FILES) return;
-      if (entry.kind === "directory") {
-        if (!LINKED_SKIP_DIR.test(name)) await walk(entry, path ? `${path}/${name}` : name);
-      } else {
-        const kind = linkedKind(name);
-        if (!kind || name.startsWith("~$") || name.startsWith(".")) continue;
-        files.push({ path: path ? `${path}/${name}` : name, dir: path, name, kind, handle: entry });
-        if (files.length % 25 === 0) onProgress?.(files.length);
+  const queue = [{ dir: handle, path: "" }];
+  let lastReported = 0;
+  const worker = async () => {
+    while (queue.length && files.length < LINKED_MAX_FILES) {
+      const { dir, path } = queue.shift();
+      for await (const [name, entry] of dir.entries()) {
+        if (files.length >= LINKED_MAX_FILES) return;
+        if (entry.kind === "directory") {
+          if (!LINKED_SKIP_DIR.test(name)) queue.push({ dir: entry, path: path ? `${path}/${name}` : name });
+        } else {
+          const kind = linkedKind(name);
+          if (!kind || name.startsWith("~$") || name.startsWith(".")) continue;
+          files.push({ path: path ? `${path}/${name}` : name, dir: path, name, kind, handle: entry });
+          if (files.length - lastReported >= 40) {
+            lastReported = files.length;
+            onProgress?.(files.length);
+          }
+        }
       }
     }
   };
-  await walk(handle, "");
+  await worker();
+  if (queue.length && files.length < LINKED_MAX_FILES) {
+    const runners = Array.from({ length: Math.min(8, queue.length) }, () => worker());
+    await Promise.all(runners);
+  }
   const dirs = new Set([""]);
   for (const file of files) {
     const parts = file.dir ? file.dir.split("/") : [];
@@ -816,7 +1008,7 @@ async function scanDirectory(handle, onProgress) {
 }
 // Crea o actualiza las carpetas de la biblioteca y los documentos de una raíz.
 async function syncLinkedRoot(root, { quiet = false } = {}) {
-  if (!(await linkedRootGranted(root.id))) return null;
+  if (!(await linkedRootGranted(root.id, { force: true }))) return null;
   const { files, dirs, truncated } = await scanDirectory(root.handle, (count) => {
     if (!quiet) $("loaderText").textContent = `${count} documentos encontrados…`;
   });
@@ -825,6 +1017,7 @@ async function syncLinkedRoot(root, { quiet = false } = {}) {
   const byId = new Map(folders.map((folder) => [folder.id, folder]));
   root.folders ||= {};
   const now = Date.now();
+  let foldersChanged = false;
   const ensureFolder = (path) => {
     const existing = root.folders[path] && byId.get(root.folders[path]);
     if (existing) return existing.id;
@@ -834,59 +1027,76 @@ async function syncLinkedRoot(root, { quiet = false } = {}) {
     folders.push(folder);
     byId.set(folder.id, folder);
     root.folders[path] = folder.id;
+    foldersChanged = true;
     return folder.id;
   };
   [...dirs].sort((a, b) => a.split("/").length - b.split("/").length).forEach(ensureFolder);
   // Subcarpetas que ya no tienen documentos (o que se borraron) desaparecen.
+  const removedFolderIds = new Set();
   for (const [path, id] of Object.entries(root.folders)) {
     if (dirs.has(path)) continue;
-    folders = folders.filter((folder) => folder.id !== id);
+    removedFolderIds.add(id);
     delete root.folders[path];
+    foldersChanged = true;
   }
+  if (removedFolderIds.size) folders = folders.filter((folder) => !removedFolderIds.has(folder.id));
   root.folderId = root.folders[""];
-  saveLibraryFolders(folders);
-  // Documentos.
+  if (foldersChanged) saveLibraryFolders(folders);
+  // Documentos: lectura paralela de metadatos y escritura en una sola transacción IndexedDB.
   const existing = new Map((await dbAll()).filter((record) => record.linked?.root === root.id).map((record) => [record.id, record]));
   let added = 0,
     updated = 0;
-  for (const file of files) {
-    const id = `${LINKED_PREFIX}${root.id}:${file.path}`;
-    const meta = await file.handle.getFile().then((f) => ({ size: f.size, lastModified: f.lastModified })).catch(() => null);
-    if (!meta) continue;
-    const old = existing.get(id);
-    existing.delete(id);
-    if (old && old.size === meta.size && old.lastModified === meta.lastModified) continue;
-    const record = {
-      ...(old || {}),
-      id,
-      name: file.name,
-      kind: file.kind,
-      handle: file.handle,
-      linked: { root: root.id, path: file.path },
-      size: meta.size,
-      lastModified: meta.lastModified,
-      addedAt: old?.addedAt || now,
-      openedAt: old?.openedAt || 0,
-      // Si el archivo ha cambiado, su portada y su número de páginas se rehacen.
-      pages: old && old.lastModified === meta.lastModified ? old.pages : file.kind === "markdown" || file.kind === "html" || file.kind === "code" ? 1 : null,
-      cover: old && old.lastModified === meta.lastModified ? old.cover : null,
-      coverChecked: false,
-    };
-    if (old) {
-      updated++;
-      await deleteTextIndex(id).catch(() => {});
-    } else {
-      added++;
-      setBookFolder(id, root.folders[file.dir] || root.folderId);
+  const toPut = [];
+  const toClearIndex = [];
+  const BATCH = 16;
+  for (let offset = 0; offset < files.length; offset += BATCH) {
+    const slice = files.slice(offset, offset + BATCH);
+    const metas = await Promise.all(
+      slice.map((file) => file.handle.getFile().then((f) => ({ size: f.size, lastModified: f.lastModified })).catch(() => null)),
+    );
+    for (let j = 0; j < slice.length; j++) {
+      const file = slice[j];
+      const meta = metas[j];
+      if (!meta) continue;
+      const id = `${LINKED_PREFIX}${root.id}:${file.path}`;
+      const old = existing.get(id);
+      existing.delete(id);
+      if (old && old.size === meta.size && old.lastModified === meta.lastModified) continue;
+      const record = {
+        ...(old || {}),
+        id,
+        name: file.name,
+        kind: file.kind,
+        handle: file.handle,
+        linked: { root: root.id, path: file.path },
+        size: meta.size,
+        lastModified: meta.lastModified,
+        addedAt: old?.addedAt || now,
+        openedAt: old?.openedAt || 0,
+        // Si el archivo ha cambiado, su portada y su número de páginas se rehacen.
+        pages: old && old.lastModified === meta.lastModified ? old.pages : file.kind === "markdown" || file.kind === "html" || file.kind === "code" ? 1 : null,
+        cover: old && old.lastModified === meta.lastModified ? old.cover : null,
+        coverChecked: false,
+      };
+      if (old) {
+        updated++;
+        toClearIndex.push(id);
+      } else {
+        added++;
+        setBookFolder(id, root.folders[file.dir] || root.folderId);
+      }
+      toPut.push(record);
     }
-    await dbPut(record);
   }
+  if (toClearIndex.length) await Promise.all(toClearIndex.map((id) => deleteTextIndex(id).catch(() => {})));
+  if (toPut.length) await dbPutMany(toPut);
   // Lo que ya no está en el ordenador sale de la biblioteca; sus notas se
   // conservan por si el archivo vuelve.
-  for (const id of existing.keys()) await dbDelete(id);
+  const removedIds = [...existing.keys()];
+  if (removedIds.length) await dbDeleteMany(removedIds);
   root.scannedAt = Date.now();
   await saveLinkedRoots();
-  return { added, updated, removed: existing.size, total: files.length, truncated };
+  return { added, updated, removed: removedIds.length, total: files.length, truncated };
 }
 async function linkComputerFolder() {
   if (!linkedFoldersSupported()) return toast("Vincular carpetas del ordenador solo funciona en Chrome o Edge de ordenador", 4200);
@@ -905,7 +1115,9 @@ async function linkComputerFolder() {
   }
   const root = { id: `r${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, name: handle.name, handle, folders: {}, scannedAt: 0 };
   linkedRoots.set(root.id, root);
+  linkedRootsVersion++;
   linkedPermission.set(root.id, "granted");
+  linkedPermissionCheckedAt.set(root.id, Date.now());
   showLoader(true, `Leyendo «${handle.name}»…`, "Buscando PDF, EPUB, HTML, Markdown y código en todas las subcarpetas");
   try {
     const result = await syncLinkedRoot(root);
@@ -919,6 +1131,7 @@ async function linkComputerFolder() {
   } catch (error) {
     console.error(error);
     linkedRoots.delete(root.id);
+    linkedRootsVersion++;
     await saveLinkedRoots().catch(() => {});
     toast("No se pudo leer la carpeta");
   } finally {
@@ -928,14 +1141,16 @@ async function linkComputerFolder() {
 async function refreshLinkedRoot(rootId, { quiet = false, interactive = true } = {}) {
   const root = linkedRoots.get(rootId);
   if (!root) return;
-  if (!(await linkedRootGranted(rootId, { interactive }))) {
+  if (!(await linkedRootGranted(rootId, { interactive, force: true }))) {
     if (!quiet) toast(`Sin permiso para leer «${root.name}»`);
     renderLibrary();
     return;
   }
   if (!quiet) showLoader(true, `Actualizando «${root.name}»…`, "Buscando documentos nuevos, cambiados o borrados");
+  let changed = false;
   try {
     const result = await syncLinkedRoot(root, { quiet });
+    changed = Boolean(result && (result.added || result.updated || result.removed));
     if (!quiet && result) {
       const parts = [result.added && `${result.added} nuevo${result.added === 1 ? "" : "s"}`, result.updated && `${result.updated} cambiado${result.updated === 1 ? "" : "s"}`, result.removed && `${result.removed} ya no está${result.removed === 1 ? "" : "n"}`].filter(Boolean);
       toast(parts.length ? `«${root.name}»: ${parts.join(", ")}` : `«${root.name}» está al día`);
@@ -945,8 +1160,10 @@ async function refreshLinkedRoot(rootId, { quiet = false, interactive = true } =
     if (!quiet) toast(`No se pudo leer «${root.name}»`);
   } finally {
     if (!quiet) showLoader(false);
-    renderLibrary();
-    renderFolderFiles();
+    if (changed || !quiet) {
+      renderLibrary();
+      renderFolderFiles();
+    }
   }
 }
 // Al arrancar y al abrir la biblioteca, las carpetas con permiso se ponen al
@@ -962,7 +1179,7 @@ async function unlinkComputerFolder(rootId) {
   if (!root) return;
   if (!confirm(`¿Quitar «${root.name}» de la biblioteca?\n\nLos archivos de tu ordenador no se tocan. Las notas y anotaciones se conservan por si la vuelves a vincular.`)) return;
   const records = (await dbAll()).filter((record) => record.linked?.root === rootId);
-  for (const record of records) await dbDelete(record.id);
+  await dbDeleteMany(records.map((record) => record.id));
   if (records.some((record) => record.id === currentBook?.id)) {
     resetRenderEngine();
     pdfDoc = null;
@@ -971,6 +1188,9 @@ async function unlinkComputerFolder(rootId) {
   }
   saveLibraryFolders(getJSON("paper.folders", []).filter((folder) => folder.linked !== rootId));
   linkedRoots.delete(rootId);
+  linkedRootsVersion++;
+  linkedPermission.delete(rootId);
+  linkedPermissionCheckedAt.delete(rootId);
   await saveLinkedRoots();
   if (libraryFolder && !folderById(libraryFolder)) openLibraryFolder("");
   else renderLibrary();
@@ -1643,7 +1863,9 @@ async function ensureBookCover(rec, doc = null) {
   libraryCoverQueue = libraryCoverQueue.then(async () => {
     let own = null;
     try {
+      if (!doc && $("libraryPanel").hidden) return;
       await whenRenderIdle();
+      if (!doc && $("libraryPanel").hidden) return;
       const blob = doc ? null : await recordBlob(rec);
       if (!doc && !blob) return;
       const source = doc || (own = await openPdfBlob(blob));
@@ -1729,29 +1951,81 @@ function libraryCoverHtml(book, url, large = false) {
 // documento su carpeta en `paper.<id>.folder`: así se copian y sincronizan con
 // el resto de datos, y al borrar un documento su carpeta se olvida sola.
 let libraryFolder = kv.getItem("paper.library-folder") || "";
+let folderIndexCache = { raw: null, rootsVersion: -1, list: [], byId: new Map(), childrenByParent: new Map() };
+function folderIndex() {
+  const raw = kv.getItem("paper.folders") || "";
+  if (folderIndexCache.raw === raw && folderIndexCache.rootsVersion === linkedRootsVersion) {
+    return folderIndexCache;
+  }
+  let parsed = [];
+  if (raw) {
+    try {
+      const value = JSON.parse(raw);
+      if (Array.isArray(value)) parsed = value;
+    } catch {}
+  }
+  const list = parsed.filter((folder) => folder?.id && folder.name && (!folder.linked || linkedRoots.has(folder.linked)));
+  const byId = new Map();
+  const childrenByParent = new Map();
+  for (const folder of list) {
+    byId.set(folder.id, folder);
+    const parentKey = folder.parent || "";
+    let arr = childrenByParent.get(parentKey);
+    if (!arr) {
+      arr = [];
+      childrenByParent.set(parentKey, arr);
+    }
+    arr.push(folder);
+  }
+  for (const arr of childrenByParent.values()) {
+    arr.sort((a, b) => a.name.localeCompare(b.name, "es", { sensitivity: "base", numeric: true }));
+  }
+  folderIndexCache = { raw, rootsVersion: linkedRootsVersion, list, byId, childrenByParent };
+  return folderIndexCache;
+}
 function libraryFolders() {
   // Las carpetas vinculadas a un ordenador solo se ven en ese dispositivo.
-  return getJSON("paper.folders", []).filter((folder) => folder?.id && folder.name && (!folder.linked || linkedRoots.has(folder.linked)));
+  return folderIndex().list;
 }
 function saveLibraryFolders(folders) {
   setJSON("paper.folders", folders);
 }
 function folderById(id) {
-  return id ? libraryFolders().find((folder) => folder.id === id) || null : null;
+  return id ? folderIndex().byId.get(id) || null : null;
 }
 function bookFolder(id) {
   const folder = kv.getItem(key(id, "folder")) || "";
-  return folderById(folder) ? folder : "";
+  return folder && folderIndex().byId.has(folder) ? folder : "";
 }
 function setBookFolder(id, folder) {
   if (folder) kv.setItem(key(id, "folder"), folder);
   else kv.removeItem(key(id, "folder"));
 }
-function folderChildren(parent, folders = libraryFolders()) {
+function folderChildren(parent, folders) {
+  const idx = folderIndex();
+  if (!folders || folders === idx.list) return idx.childrenByParent.get(parent || "") || [];
   return folders.filter((folder) => (folder.parent || "") === (parent || "")).sort((a, b) => a.name.localeCompare(b.name, "es", { sensitivity: "base", numeric: true }));
 }
-// Carpeta y todas las que cuelgan de ella.
-function folderSubtree(id, folders = libraryFolders()) {
+// Carpeta y todas las que cuelgan de ella (BFS O(|subárbol|)).
+function folderSubtree(id, folders) {
+  const idx = folderIndex();
+  if (!folders || folders === idx.list) {
+    if (!id) return new Set(idx.byId.keys());
+    const out = new Set([id]);
+    const stack = [id];
+    while (stack.length) {
+      const cur = stack.pop();
+      const kids = idx.childrenByParent.get(cur);
+      if (!kids) continue;
+      for (const child of kids) {
+        if (!out.has(child.id)) {
+          out.add(child.id);
+          stack.push(child.id);
+        }
+      }
+    }
+    return out;
+  }
   const out = new Set(id ? [id] : folders.map((folder) => folder.id));
   if (!id) return out;
   let grown = true;
@@ -1761,10 +2035,12 @@ function folderSubtree(id, folders = libraryFolders()) {
   }
   return out;
 }
-function folderPath(id, folders = libraryFolders()) {
+function folderPath(id, folders) {
+  const idx = folderIndex();
+  const byId = !folders || folders === idx.list ? idx.byId : new Map(folders.map((f) => [f.id, f]));
   const path = [];
   const seen = new Set();
-  for (let folder = folders.find((f) => f.id === id); folder && !seen.has(folder.id); folder = folders.find((f) => f.id === folder.parent)) {
+  for (let folder = byId.get(id); folder && !seen.has(folder.id); folder = byId.get(folder.parent)) {
     seen.add(folder.id);
     path.unshift(folder);
   }
@@ -2003,35 +2279,70 @@ function openFolderMenu(anchor, id) {
     { label: "Eliminar carpeta", icon: "trash", danger: true, run: () => deleteFolder(id) },
   ]);
 }
-function folderTileHtml(folder, books, coverUrl) {
-  const subtree = folderSubtree(folder.id);
-  const inside = books.filter((book) => subtree.has(bookFolder(book.id)));
-  const direct = books.filter((book) => bookFolder(book.id) === folder.id).length;
-  const subfolders = folderChildren(folder.id).length;
-  const thumbs = inside
-    .map((book) => coverUrl(book))
-    .filter(Boolean)
-    .slice(0, 3)
-    .map((url) => `<img src="${url}" alt="" loading="lazy">`)
-    .join("");
-  const meta = [inside.length ? `${inside.length} documento${inside.length === 1 ? "" : "s"}` : "", subfolders ? `${subfolders} carpeta${subfolders === 1 ? "" : "s"}` : ""].filter(Boolean).join(" · ");
-  const linkedRoot = folder.linked ? linkedRoots.get(folder.linked) : null;
-  const isLinkedRoot = linkedRoot && linkedRoot.folderId === folder.id;
-  return `<article class="lib-folder${folder.linked ? " is-linked" : ""}" data-folder-drop="${escapeHtml(folder.id)}"><button class="lib-folder-open" data-folder-open="${escapeHtml(folder.id)}" title="${escapeHtml(folder.name)}"><span class="lib-folder-art"><span class="lib-folder-tab"></span><span class="lib-folder-body${thumbs ? " has-thumbs" : ""}">${thumbs ? `<span class="lib-folder-thumbs">${thumbs}</span>` : ""}<span class="lib-folder-icon">${iconSvg(folder.linked ? "link" : "folder")}</span></span></span><span class="lib-info"><strong class="lib-name">${escapeHtml(folder.name)}</strong><span class="lib-meta">${meta || "Vacía"}</span>${isLinkedRoot ? `<span class="lib-detail lib-linked-tag">${iconSvg("link")}En tu ordenador</span>` : direct && direct !== inside.length ? `<span class="lib-detail">${direct} aquí</span>` : ""}</span></button><button class="lib-more" data-folder-menu="${escapeHtml(folder.id)}" aria-label="Opciones de la carpeta ${escapeHtml(folder.name)}" title="Opciones de la carpeta">${iconSvg("more")}</button></article>`;
+// Agregados de carpetas en una sola pasada O(N + F): evita O(K · N) al pintar
+// subcarpetas dentro de una carpeta vinculada grande.
+function computeFolderAggregates(books, fIdx, coverUrl) {
+  const bookFolderMap = new Map();
+  const directBooks = new Map();
+  const directCount = new Map();
+  const directThumbs = new Map();
+  for (const book of books) {
+    const raw = kv.getItem(key(book.id, "folder")) || "";
+    const fid = raw && fIdx.byId.has(raw) ? raw : "";
+    bookFolderMap.set(book.id, fid);
+    let bucket = directBooks.get(fid);
+    if (!bucket) {
+      bucket = [];
+      directBooks.set(fid, bucket);
+    }
+    bucket.push(book);
+    if (!fid) continue;
+    directCount.set(fid, (directCount.get(fid) || 0) + 1);
+    const arr = directThumbs.get(fid);
+    if (!arr || arr.length < 3) {
+      const url = coverUrl(book);
+      if (url) {
+        if (arr) arr.push(url);
+        else directThumbs.set(fid, [url]);
+      }
+    }
+  }
+  const totalCount = new Map();
+  const thumbs = new Map();
+  const visited = new Set();
+  const computeNode = (fid) => {
+    if (visited.has(fid)) return;
+    visited.add(fid);
+    let total = directCount.get(fid) || 0;
+    const myThumbs = [...(directThumbs.get(fid) || [])];
+    const kids = fIdx.childrenByParent.get(fid) || [];
+    for (const child of kids) {
+      computeNode(child.id);
+      total += totalCount.get(child.id) || 0;
+      if (myThumbs.length < 3) {
+        for (const url of thumbs.get(child.id) || []) {
+          myThumbs.push(url);
+          if (myThumbs.length >= 3) break;
+        }
+      }
+    }
+    totalCount.set(fid, total);
+    thumbs.set(fid, myThumbs);
+  };
+  for (const folder of fIdx.list) computeNode(folder.id);
+  return { bookFolderMap, directBooks, directCount, totalCount, thumbs };
 }
-let libraryRenderToken = 0;
-let librarySearchTimer = 0;
-async function renderLibrary() {
-  const token = ++libraryRenderToken;
-  clearTimeout(librarySearchTimer);
-  // Al abrirse se vuelve a leer IndexedDB; no hace falta reconstruir cientos
-  // de tarjetas ni generar portadas mientras el usuario está leyendo.
-  if ($("libraryPanel").hidden) return;
-  flushReadingSession(false);
-  const books = await dbAll();
-  if (linkedRoots.size) await Promise.all([...linkedRoots.keys()].map((id) => linkedRootGranted(id)));
-  if (token !== libraryRenderToken || $("libraryPanel").hidden) return;
-  renderLinkedNotice();
+let librarySnapshotCache = null;
+async function getLibrarySnapshot() {
+  const books = await dbAllReadonly();
+  if (
+    librarySnapshotCache &&
+    librarySnapshotCache.dbVer === libraryCacheVersion &&
+    librarySnapshotCache.kvVer === kvMetaVersion &&
+    librarySnapshotCache.rootsVer === linkedRootsVersion
+  ) {
+    return librarySnapshotCache;
+  }
   const present = new Set(books.map((book) => book.id));
   for (const [id, entry] of libraryCoverCache) {
     if (!present.has(id)) {
@@ -2039,54 +2350,184 @@ async function renderLibrary() {
       libraryCoverCache.delete(id);
     }
   }
+  const estimates = new Map();
+  const status = new Map();
+  const pinnedSet = new Set();
+  let totalMs = 0;
+  let remainingMs = 0;
+  for (const book of books) {
+    const est = readingEstimate(book);
+    const st = libraryStatus(book, est);
+    estimates.set(book.id, est);
+    status.set(book.id, st);
+    if (isBookPinned(book.id)) pinnedSet.add(book.id);
+    totalMs += Number(est.totalMs || 0);
+    if (st !== "done") remainingMs += Number(est.remainingMs || 0);
+  }
+  const fIdx = folderIndex();
+  const agg = computeFolderAggregates(books, fIdx, libraryCoverUrl);
+  librarySnapshotCache = {
+    dbVer: libraryCacheVersion,
+    kvVer: kvMetaVersion,
+    rootsVer: linkedRootsVersion,
+    books,
+    estimates,
+    status,
+    pinnedSet,
+    totalMs,
+    remainingMs,
+    fIdx,
+    agg,
+  };
+  return librarySnapshotCache;
+}
+function folderTileHtml(folder, agg, fIdx) {
+  const insideCount = agg.totalCount.get(folder.id) || 0;
+  const direct = agg.directCount.get(folder.id) || 0;
+  const subfolders = (fIdx.childrenByParent.get(folder.id) || []).length;
+  const thumbs = (agg.thumbs.get(folder.id) || []).map((url) => `<img src="${url}" alt="" loading="lazy">`).join("");
+  const meta = [insideCount ? `${insideCount} documento${insideCount === 1 ? "" : "s"}` : "", subfolders ? `${subfolders} carpeta${subfolders === 1 ? "" : "s"}` : ""].filter(Boolean).join(" · ");
+  const linkedRoot = folder.linked ? linkedRoots.get(folder.linked) : null;
+  const isLinkedRoot = linkedRoot && linkedRoot.folderId === folder.id;
+  return `<article class="lib-folder${folder.linked ? " is-linked" : ""}" data-folder-drop="${escapeHtml(folder.id)}"><button class="lib-folder-open" data-folder-open="${escapeHtml(folder.id)}" title="${escapeHtml(folder.name)}"><span class="lib-folder-art"><span class="lib-folder-tab"></span><span class="lib-folder-body${thumbs ? " has-thumbs" : ""}">${thumbs ? `<span class="lib-folder-thumbs">${thumbs}</span>` : ""}<span class="lib-folder-icon">${iconSvg(folder.linked ? "link" : "folder")}</span></span></span><span class="lib-info"><strong class="lib-name">${escapeHtml(folder.name)}</strong><span class="lib-meta">${meta || "Vacía"}</span>${isLinkedRoot ? `<span class="lib-detail lib-linked-tag">${iconSvg("link")}En tu ordenador</span>` : direct && direct !== insideCount ? `<span class="lib-detail">${direct} aquí</span>` : ""}</span></button><button class="lib-more" data-folder-menu="${escapeHtml(folder.id)}" aria-label="Opciones de la carpeta ${escapeHtml(folder.name)}" title="Opciones de la carpeta">${iconSvg("more")}</button></article>`;
+}
+let libraryRenderToken = 0;
+let librarySearchTimer = 0;
+let libraryChunkFrame = 0;
+let libraryCoverObserver = null;
+let libraryCoverDebounce = 0;
+const libraryCoverTargets = new WeakMap();
+const LIBRARY_INITIAL_CHUNK = 48;
+const LIBRARY_NEXT_CHUNK = 64;
+function resetLibraryCoverObserver() {
+  clearTimeout(libraryCoverDebounce);
+  libraryCoverDebounce = 0;
+  libraryCoverObserver?.disconnect();
+  libraryCoverObserver = null;
+}
+function observePendingLibraryCovers(grid, bookById, token) {
+  const panel = $("libraryPanel");
+  if (!panel || panel.hidden || !("IntersectionObserver" in window)) return;
+  const queued = [];
+  if (!libraryCoverObserver) {
+    libraryCoverObserver = new IntersectionObserver(
+      (entries) => {
+        if (token !== libraryRenderToken || panel.hidden) return;
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          const book = libraryCoverTargets.get(entry.target);
+          libraryCoverObserver?.unobserve(entry.target);
+          if (book && !book.cover && !book.coverChecked) queued.push(book);
+        }
+        if (queued.length && !libraryCoverDebounce) {
+          libraryCoverDebounce = setTimeout(() => {
+            libraryCoverDebounce = 0;
+            if (token !== libraryRenderToken || panel.hidden) return;
+            for (const book of queued.splice(0)) ensureBookCover(book);
+          }, 220);
+        }
+      },
+      { root: panel, rootMargin: "240px 0px" },
+    );
+  }
+  grid.querySelectorAll(".lib-book[data-need-cover]").forEach((card) => {
+    card.removeAttribute("data-need-cover");
+    const book = bookById.get(decodeURIComponent(card.dataset.bookDrag || ""));
+    if (!book) return;
+    libraryCoverTargets.set(card, book);
+    libraryCoverObserver.observe(card);
+  });
+}
+async function renderLibrary({ checkPermissions = false } = {}) {
+  const token = ++libraryRenderToken;
+  clearTimeout(librarySearchTimer);
+  cancelAnimationFrame(libraryChunkFrame);
+  libraryChunkFrame = 0;
+  // Al abrirse se vuelve a leer IndexedDB; no hace falta reconstruir cientos
+  // de tarjetas ni generar portadas mientras el usuario está leyendo.
+  if ($("libraryPanel").hidden) return;
+  flushReadingSession(false);
+  const snap = await getLibrarySnapshot();
+  if (linkedRoots.size) {
+    await Promise.all([...linkedRoots.keys()].map((id) => linkedRootGranted(id, { force: checkPermissions })));
+  }
+  if (token !== libraryRenderToken || $("libraryPanel").hidden) return;
+  renderLinkedNotice();
+  const { books, estimates, status, pinnedSet, totalMs, remainingMs, fIdx, agg } = snap;
   const coverUrl = libraryCoverUrl;
   const query = ($("librarySearch")?.value || "").trim().toLocaleLowerCase();
   const sort = $("librarySort")?.value || kv.getItem("paper.library-sort") || "recent";
   const view = kv.getItem("paper.library-view") || "grid";
-  const estimates = new Map(books.map((book) => [book.id, readingEstimate(book)]));
-  const status = new Map(books.map((book) => [book.id, libraryStatus(book, estimates.get(book.id))]));
   // Carpeta abierta: sin búsqueda ni filtro se ve su contenido (subcarpetas y
   // documentos); al buscar o filtrar, todo lo que cuelga de ella.
-  const folders = libraryFolders();
+  const folders = fIdx.list;
   const folder = currentLibraryFolder();
-  const scope = folderSubtree(folder, folders);
-  const inScope = (book) => !folder || scope.has(bookFolder(book.id));
-  const scoped = books.filter(inScope);
+  const browsing = !query && libraryFilter === "all";
+  let scoped;
+  if (!folder) {
+    scoped = books;
+  } else {
+    const scope = folderSubtree(folder, folders);
+    scoped = [];
+    for (const fid of scope) {
+      const list = agg.directBooks.get(fid);
+      if (list) for (const b of list) scoped.push(b);
+    }
+  }
   const counts = { all: scoped.length, reading: 0, new: 0, done: 0, pinned: 0, markdown: 0, epub: 0, html: 0, code: 0 };
-  scoped.forEach((book) => {
+  for (const book of scoped) {
     counts[status.get(book.id)]++;
-    if (isBookPinned(book.id)) counts.pinned++;
+    if (pinnedSet.has(book.id)) counts.pinned++;
     if (book.kind === "markdown") counts.markdown++;
-    if (book.kind === "epub") counts.epub++;
-    if (book.kind === "html") counts.html++;
-    if (book.kind === "code") counts.code++;
-  });
+    else if (book.kind === "epub") counts.epub++;
+    else if (book.kind === "html") counts.html++;
+    else if (book.kind === "code") counts.code++;
+  }
   if (libraryFilter !== "all" && !counts[libraryFilter]) libraryFilter = "all";
-  const matchesFilter = (book) => libraryFilter === "all"
-    || (libraryFilter === "pinned"
-      ? isBookPinned(book.id)
+  const matchesFilter = (book) =>
+    libraryFilter === "all" ||
+    (libraryFilter === "pinned"
+      ? pinnedSet.has(book.id)
       : libraryFilter === "markdown" || libraryFilter === "epub" || libraryFilter === "html" || libraryFilter === "code"
         ? book.kind === libraryFilter
         : status.get(book.id) === libraryFilter);
-  const browsing = !query && libraryFilter === "all";
-  const visibleBooks = scoped
-    .filter((book) => (!browsing || bookFolder(book.id) === folder) && (!query || `${bookCustomTitle(book.id)} ${book.title || ""} ${book.author || ""}`.toLocaleLowerCase().includes(query) || book.name.toLocaleLowerCase().includes(query) || libraryDisplayName(book.name).toLocaleLowerCase().includes(query)) && matchesFilter(book))
-    .sort((a, b) => {
-      const pinDiff = Number(isBookPinned(b.id)) - Number(isBookPinned(a.id));
-      if (pinDiff) return pinDiff;
-      if (sort === "name") return bookDisplayTitle(a).localeCompare(bookDisplayTitle(b), "es", { sensitivity: "base", numeric: true });
-      if (sort === "progress") return estimates.get(b.id).progress - estimates.get(a.id).progress;
-      if (sort === "remaining") return estimates.get(a.id).remainingMs - estimates.get(b.id).remainingMs;
-      if (sort === "added") return (b.addedAt || bookOpenedAt(b)) - (a.addedAt || bookOpenedAt(a));
-      return bookOpenedAt(b) - bookOpenedAt(a);
-    });
-  const totalMs = [...estimates.values()].reduce((sum, stats) => sum + Number(stats.totalMs || 0), 0);
-  const remainingMs = books.reduce((sum, book) => sum + (status.get(book.id) === "done" ? 0 : Number(estimates.get(book.id).remainingMs || 0)), 0);
+  const directCandidates = browsing ? [...(agg.directBooks.get(folder) || [])] : scoped;
+  const visibleBooks = browsing
+    ? directCandidates
+    : directCandidates.filter((book) => {
+        if (query) {
+          const hay = `${bookCustomTitle(book.id)} ${book.title || ""} ${book.author || ""} ${book.name} ${libraryDisplayName(book.name)}`.toLocaleLowerCase();
+          if (!hay.includes(query)) return false;
+        }
+        return matchesFilter(book);
+      });
+  const titleCache = sort === "name" ? new Map(visibleBooks.map((b) => [b.id, bookDisplayTitle(b)])) : null;
+  const openedCache = sort === "recent" || sort === "added" ? new Map(visibleBooks.map((b) => [b.id, bookOpenedAt(b)])) : null;
+  visibleBooks.sort((a, b) => {
+    const pinDiff = Number(pinnedSet.has(b.id)) - Number(pinnedSet.has(a.id));
+    if (pinDiff) return pinDiff;
+    if (sort === "name") return titleCache.get(a.id).localeCompare(titleCache.get(b.id), "es", { sensitivity: "base", numeric: true });
+    if (sort === "progress") return estimates.get(b.id).progress - estimates.get(a.id).progress;
+    if (sort === "remaining") return estimates.get(a.id).remainingMs - estimates.get(b.id).remainingMs;
+    if (sort === "added") return (b.addedAt || openedCache.get(b.id)) - (a.addedAt || openedCache.get(a.id));
+    return openedCache.get(b.id) - openedCache.get(a.id);
+  });
   $("librarySummary").textContent = books.length
     ? [`${books.length} documento${books.length === 1 ? "" : "s"}`, totalMs >= 60000 ? `${formatReadingDuration(totalMs, true)} leídos` : "", remainingMs >= 60000 ? `≈ ${formatReadingDuration(remainingMs, true)} por leer` : ""].filter(Boolean).join(" · ")
     : "Tus PDFs, privados y siempre a mano";
   // Continuar leyendo: el documento en curso más reciente.
-  const resume = !query && libraryFilter === "all" && !folder ? [...books].filter((book) => status.get(book.id) === "reading").sort((a, b) => bookOpenedAt(b) - bookOpenedAt(a))[0] : null;
+  let resume = null;
+  if (!query && libraryFilter === "all" && !folder) {
+    let bestAt = -1;
+    for (const book of books) {
+      if (status.get(book.id) !== "reading") continue;
+      const at = bookOpenedAt(book);
+      if (at > bestAt) {
+        bestAt = at;
+        resume = book;
+      }
+    }
+  }
   const continueBox = $("libraryContinue");
   if (resume) {
     const stats = estimates.get(resume.id);
@@ -2123,40 +2564,93 @@ async function renderLibrary() {
   $("libraryPanel").classList.toggle("is-empty", !books.length);
   const grid = $("library");
   grid.dataset.view = view;
-  const folderTiles = browsing ? folderChildren(folder, folders).map((item) => folderTileHtml(item, books, coverUrl)).join("") : "";
-  setHtml(grid, visibleBooks.length || folderTiles
-    ? folderTiles + visibleBooks
-        .map((book) => {
-          const stats = estimates.get(book.id);
-          const state = status.get(book.id);
-          const isCurrent = currentBook?.id === book.id;
-          const pinned = isBookPinned(book.id);
-          const displayTitle = bookDisplayTitle(book);
-          const pinTag = pinned ? `<span class="lib-pin-tag" title="Fijado">${iconSvg("pin")}</span>` : "";
-          const pageInfo = book.kind === "markdown" ? "Markdown" : book.kind === "html" ? "HTML" : book.kind === "code" ? codeExtensionBadge(book.name) : book.kind === "epub" ? [book.author, book.pages ? `cap. ${stats.page} de ${book.pages}` : "EPUB"].filter(Boolean).join(" · ") : book.pages ? `p. ${stats.page} de ${book.pages}` : "PDF";
-          const detail = state === "done" ? "Terminado" : state === "new" ? `Sin empezar · ≈ ${formatReadingDuration(stats.remainingMs, true)}` : `≈ ${formatReadingDuration(stats.remainingMs, true)} restantes`;
-          // Al buscar o filtrar se mezclan carpetas: se indica dónde está cada uno.
-          const where = !browsing && bookFolder(book.id) && bookFolder(book.id) !== folder ? `<span class="lib-where">${iconSvg("folder")}${escapeHtml(folderPath(bookFolder(book.id), folders).map((item) => item.name).join(" › "))}</span>` : "";
-          return `<article class="lib-book${isCurrent ? " is-current" : ""}${pinned ? " is-pinned" : ""} is-${state}" draggable="true" data-book-drag="${encodeURIComponent(book.id)}"><button class="lib-open" data-id="${encodeURIComponent(book.id)}" title="${escapeHtml(displayTitle)}">${libraryCoverHtml(book, coverUrl(book))}<span class="lib-info"><strong class="lib-name">${escapeHtml(displayTitle)}</strong>${where}<span class="lib-meta">${pinTag}${pageInfo}${state === "reading" ? ` · ${stats.progress}%` : ""}</span><span class="lib-detail">${isCurrent ? "Abierto ahora" : detail}</span><span class="lib-when">${relativeTime(bookOpenedAt(book))}</span><i class="lib-progress"><b style="width:${stats.progress}%"></b></i></span></button><button class="lib-move" data-move-book="${encodeURIComponent(book.id)}" aria-label="Opciones de ${escapeHtml(displayTitle)}" title="Fijar, renombrar o mover a una carpeta">${iconSvg("more")}</button><button class="lib-remove" data-remove-book="${encodeURIComponent(book.id)}" aria-label="Eliminar ${escapeHtml(displayTitle)}" title="Eliminar de la biblioteca">${iconSvg("trash")}</button></article>`;
-        })
-        .join("")
-    : folder && browsing
-      ? `<div class="lib-empty"><span>${iconSvg("folder")}</span><strong>Carpeta vacía</strong><p>Añade un documento estando aquí o muévelo con el botón de carpeta de cada documento${window.matchMedia("(hover: hover)").matches ? " (o arrástralo hasta esta carpeta)" : ""}.</p></div>`
-    : books.length
-      ? `<div class="lib-empty"><strong>Nada por aquí</strong><p>${query ? `Ningún documento coincide con «${escapeHtml(query)}»${folder ? " en esta carpeta" : ""}.` : "No hay documentos con este filtro."}</p></div>`
-      : `<div class="lib-empty is-first"><span>${iconSvg("library")}</span><strong>Tu biblioteca está vacía</strong><p>Añade un PDF, EPUB, HTML, Markdown o archivo de código para empezar. Se guardan solo en este dispositivo.</p><label class="lib-add" for="fileInput">${iconSvg("plus")}<span>Añadir documento</span></label></div>`);
-  visibleBooks.filter((book) => book.kind !== "markdown" && book.kind !== "html" && book.kind !== "code" && !book.cover && !book.coverChecked).forEach((book) => ensureBookCover(book));
-  if (resume && !resume.cover) ensureBookCover(resume);
+  const folderTiles = browsing ? folderChildren(folder, folders).map((item) => folderTileHtml(item, agg, fIdx)).join("") : "";
+  const iconPin = iconSvg("pin");
+  const iconFolder = iconSvg("folder");
+  const iconMore = iconSvg("more");
+  const iconTrash = iconSvg("trash");
+  const pathLabelCache = !browsing ? new Map() : null;
+  const renderBookCard = (book) => {
+    const stats = estimates.get(book.id);
+    const state = status.get(book.id);
+    const isCurrent = currentBook?.id === book.id;
+    const pinned = pinnedSet.has(book.id);
+    const displayTitle = titleCache ? titleCache.get(book.id) : bookDisplayTitle(book);
+    const pinTag = pinned ? `<span class="lib-pin-tag" title="Fijado">${iconPin}</span>` : "";
+    const pageInfo =
+      book.kind === "markdown"
+        ? "Markdown"
+        : book.kind === "html"
+          ? "HTML"
+          : book.kind === "code"
+            ? codeExtensionBadge(book.name)
+            : book.kind === "epub"
+              ? [book.author, book.pages ? `cap. ${stats.page} de ${book.pages}` : "EPUB"].filter(Boolean).join(" · ")
+              : book.pages
+                ? `p. ${stats.page} de ${book.pages}`
+                : "PDF";
+    const detail = state === "done" ? "Terminado" : state === "new" ? `Sin empezar · ≈ ${formatReadingDuration(stats.remainingMs, true)}` : `≈ ${formatReadingDuration(stats.remainingMs, true)} restantes`;
+    const bf = agg.bookFolderMap.get(book.id);
+    let where = "";
+    if (!browsing && bf && bf !== folder) {
+      let label = pathLabelCache.get(bf);
+      if (label === undefined) {
+        label = folderPath(bf, folders).map((item) => item.name).join(" › ");
+        pathLabelCache.set(bf, label);
+      }
+      where = `<span class="lib-where">${iconFolder}${escapeHtml(label)}</span>`;
+    }
+    const needCover = book.kind !== "markdown" && book.kind !== "html" && book.kind !== "code" && !book.cover && !book.coverChecked;
+    const enc = encodeURIComponent(book.id);
+    const opened = openedCache ? openedCache.get(book.id) : bookOpenedAt(book);
+    return `<article class="lib-book${isCurrent ? " is-current" : ""}${pinned ? " is-pinned" : ""} is-${state}" draggable="true" data-book-drag="${enc}"${needCover ? ' data-need-cover="1"' : ""}><button class="lib-open" data-id="${enc}" title="${escapeHtml(displayTitle)}">${libraryCoverHtml(book, coverUrl(book))}<span class="lib-info"><strong class="lib-name">${escapeHtml(displayTitle)}</strong>${where}<span class="lib-meta">${pinTag}${pageInfo}${state === "reading" ? ` · ${stats.progress}%` : ""}</span><span class="lib-detail">${isCurrent ? "Abierto ahora" : detail}</span><span class="lib-when">${relativeTime(opened)}</span><i class="lib-progress"><b style="width:${stats.progress}%"></b></i></span></button><button class="lib-move" data-move-book="${enc}" aria-label="Opciones de ${escapeHtml(displayTitle)}" title="Fijar, renombrar o mover a una carpeta">${iconMore}</button><button class="lib-remove" data-remove-book="${enc}" aria-label="Eliminar ${escapeHtml(displayTitle)}" title="Eliminar de la biblioteca">${iconTrash}</button></article>`;
+  };
+  resetLibraryCoverObserver();
+  const bookById = new Map(visibleBooks.map((book) => [book.id, book]));
+  if (!visibleBooks.length && !folderTiles) {
+    setHtml(
+      grid,
+      folder && browsing
+        ? `<div class="lib-empty"><span>${iconFolder}</span><strong>Carpeta vacía</strong><p>Añade un documento estando aquí o muévelo con el botón de carpeta de cada documento${window.matchMedia("(hover: hover)").matches ? " (o arrástralo hasta esta carpeta)" : ""}.</p></div>`
+        : books.length
+          ? `<div class="lib-empty"><strong>Nada por aquí</strong><p>${query ? `Ningún documento coincide con «${escapeHtml(query)}»${folder ? " en esta carpeta" : ""}.` : "No hay documentos con este filtro."}</p></div>`
+          : `<div class="lib-empty is-first"><span>${iconSvg("library")}</span><strong>Tu biblioteca está vacía</strong><p>Añade un PDF, EPUB, HTML, Markdown o archivo de código para empezar. Se guardan solo en este dispositivo.</p><label class="lib-add" for="fileInput">${iconSvg("plus")}<span>Añadir documento</span></label></div>`,
+    );
+  } else if (visibleBooks.length <= LIBRARY_INITIAL_CHUNK) {
+    setHtml(grid, folderTiles + visibleBooks.map(renderBookCard).join(""));
+    observePendingLibraryCovers(grid, bookById, token);
+  } else {
+    // Carpetas grandes: primer bloque inmediato para responder en <16 ms y el
+    // resto en micro-lotes por frame, cancelables si se navega a otra carpeta.
+    renderedHtml.delete(grid);
+    grid.innerHTML = folderTiles + visibleBooks.slice(0, LIBRARY_INITIAL_CHUNK).map(renderBookCard).join("");
+    observePendingLibraryCovers(grid, bookById, token);
+    let offset = LIBRARY_INITIAL_CHUNK;
+    const pump = () => {
+      if (token !== libraryRenderToken || $("libraryPanel").hidden) return;
+      const chunk = visibleBooks.slice(offset, offset + LIBRARY_NEXT_CHUNK);
+      if (!chunk.length) return;
+      grid.insertAdjacentHTML("beforeend", chunk.map(renderBookCard).join(""));
+      observePendingLibraryCovers(grid, bookById, token);
+      offset += chunk.length;
+      if (offset < visibleBooks.length) libraryChunkFrame = requestAnimationFrame(pump);
+    };
+    libraryChunkFrame = requestAnimationFrame(pump);
+  }
+  if (resume && !resume.cover && !resume.coverChecked) ensureBookCover(resume);
 }
 function openLibrary() {
   flushReadingSession(true);
   $("libraryPanel").hidden = false;
   document.body.classList.add("library-open");
-  renderLibrary();
+  renderLibrary({ checkPermissions: true });
   refreshLinkedRoots({ quiet: true });
   requestAnimationFrame(() => (window.innerWidth > 700 ? $("librarySearch") : $("closeLibrary")).focus({ preventScroll: true }));
 }
 function closeLibrary() {
+  cancelAnimationFrame(libraryChunkFrame);
+  libraryChunkFrame = 0;
+  resetLibraryCoverObserver();
   $("libraryPanel").hidden = true;
   document.body.classList.remove("library-open");
   markReadingActivity();
@@ -2652,6 +3146,7 @@ function bindFolderFiles() {
     }
   });
 }
+let folderFilesCache = { key: "", activeId: "" };
 async function renderFolderFiles() {
   const section = $("folderFilesSection");
   const list = $("folderFilesList");
@@ -2662,29 +3157,52 @@ async function renderFolderFiles() {
   if (!currentBook || !folder) {
     section.hidden = true;
     list.replaceChildren();
+    folderFilesCache = { key: "", activeId: "" };
     return;
   }
-  const all = await dbAll();
-  const siblings = all
-    .filter((book) => bookFolder(book.id) === folderId)
-    .sort((a, b) => bookDisplayTitle(a).localeCompare(bookDisplayTitle(b), "es", { sensitivity: "base", numeric: true }));
+  const snap = await getLibrarySnapshot();
+  const siblings = [...(snap.agg.directBooks.get(folderId) || [])];
   if (!siblings.length) {
     section.hidden = true;
     list.replaceChildren();
+    folderFilesCache = { key: "", activeId: "" };
     return;
   }
-  $("folderFilesLabel").textContent = folder.name;
+  const titles = new Map(siblings.map((book) => [book.id, bookDisplayTitle(book)]));
+  siblings.sort((a, b) => titles.get(a.id).localeCompare(titles.get(b.id), "es", { sensitivity: "base", numeric: true }));
   const canSplit = window.innerWidth >= SPLIT_MIN_VIEWPORT;
+  const listKey = `${folderId}|${folder.name}|${canSplit ? 1 : 0}|${siblings.map((b) => `${b.id}:${titles.get(b.id)}`).join("\0")}`;
+  $("folderFilesLabel").textContent = folder.name;
+  section.hidden = false;
+  if (folderFilesCache.key === listKey && list.childElementCount === siblings.length) {
+    // Misma carpeta y misma lista de archivos: solo movemos el estado activo en O(1).
+    if (folderFilesCache.activeId !== currentBook.id) {
+      const prevRow = list.querySelector(".folder-file-row.is-active");
+      if (prevRow) {
+        prevRow.classList.remove("is-active");
+        prevRow.querySelector(".folder-file-open")?.removeAttribute("aria-current");
+      }
+      const nextBtn = list.querySelector(`[data-folder-file="${CSS.escape(encodeURIComponent(currentBook.id))}"]`);
+      const nextRow = nextBtn?.closest(".folder-file-row");
+      if (nextRow) {
+        nextRow.classList.add("is-active");
+        nextBtn.setAttribute("aria-current", "page");
+      }
+      folderFilesCache.activeId = currentBook.id;
+    }
+    return;
+  }
+  const splitIcon = canSplit ? iconSvg("split") : "";
   list.innerHTML = siblings
     .map((book) => {
       const active = book.id === currentBook?.id;
-      const title = bookDisplayTitle(book);
+      const title = titles.get(book.id);
       const badge = docFormatBadge(book);
       const enc = encodeURIComponent(book.id);
-      return `<div class="folder-file-row${active ? " is-active" : ""}"><button type="button" class="folder-file-open" data-folder-file="${enc}" title="${escapeHtml(book.name)}"${active ? ' aria-current="page"' : ""}><span class="folder-file-badge">${escapeHtml(badge)}</span><span class="folder-file-name">${escapeHtml(title)}</span></button>${canSplit && !active ? `<button type="button" class="folder-file-split" data-folder-split="${enc}" title="Abrir al lado (vista dividida)" aria-label="Abrir ${escapeHtml(title)} en vista dividida">${iconSvg("split")}</button>` : ""}</div>`;
+      return `<div class="folder-file-row${active ? " is-active" : ""}"><button type="button" class="folder-file-open" data-folder-file="${enc}" title="${escapeHtml(book.name)}"${active ? ' aria-current="page"' : ""}><span class="folder-file-badge">${escapeHtml(badge)}</span><span class="folder-file-name">${escapeHtml(title)}</span></button>${canSplit ? `<button type="button" class="folder-file-split" data-folder-split="${enc}" title="Abrir al lado (vista dividida)" aria-label="Abrir ${escapeHtml(title)} en vista dividida">${splitIcon}</button>` : ""}</div>`;
     })
     .join("");
-  section.hidden = false;
+  folderFilesCache = { key: listKey, activeId: currentBook.id };
 }
 async function openEditableTextDoc(rec, superseded = () => false, { initialMode = null } = {}) {
   flushReadingSession(true);
@@ -5744,26 +6262,38 @@ function buildPaletteItems(query) {
   const actionPointer = actionCount ? [{ icon: "⌘", title: actionCount === 1 ? `1 acción coincide con «${raw}»` : `${actionCount} acciones coinciden con «${raw}»`, subtitle: "Verlas en la pestaña Acciones", shortcut: ["Tab"], keepOpen: true, run: () => setPaletteMode("actions") }] : [];
   // 5) Biblioteca (priorizando archivos en la misma carpeta y documentos recientes)
   const currentFolderId = currentBook ? bookFolder(currentBook.id) : "";
-  const folders = libraryFolders();
-  const libraryHits = paletteLibrary
-    .filter((record) => record.id !== currentBook?.id)
-    .map((record) => {
-      const fId = bookFolder(record.id);
-      const folderName = fId ? folderPath(fId, folders).map((f) => f.name).join(" › ") : "";
-      const sameFolder = Boolean(currentFolderId && fId === currentFolderId);
-      const score = raw ? paletteScore(raw, `${bookDisplayTitle(record)} ${record.name} ${folderName}`) : sameFolder ? 50 : 10;
-      return { record, folderName, sameFolder, score };
-    })
-    .filter((hit) => hit.score > (raw ? 11 : 0))
-    .sort((a, b) => b.score - a.score || (b.record.openedAt || 0) - (a.record.openedAt || 0))
-    .slice(0, raw ? 7 : 8)
-    .map(({ record, folderName, sameFolder }) => ({
-      icon: docFormatBadge(record),
-      title: bookDisplayTitle(record),
-      subtitle: folderName ? (sameFolder ? `En esta carpeta · ${folderName}` : folderName) : record.pages && !isTextBook(record) ? `${record.pages} páginas` : "Biblioteca",
-      run: () => openDocument(record.id),
-    }));
-  push(raw ? "Otros documentos" : "Abrir otro documento", libraryHits);
+  const fIdx = folderIndex();
+  const folderNameCache = new Map();
+  const resolveFolderName = (fId) => {
+    if (!fId) return "";
+    let cached = folderNameCache.get(fId);
+    if (cached === undefined) {
+      cached = folderPath(fId, fIdx.list).map((f) => f.name).join(" › ");
+      folderNameCache.set(fId, cached);
+    }
+    return cached;
+  };
+  const libraryHits = [];
+  for (const record of paletteLibrary) {
+    if (record.id === currentBook?.id) continue;
+    const rawFolder = kv.getItem(key(record.id, "folder")) || "";
+    const fId = rawFolder && fIdx.byId.has(rawFolder) ? rawFolder : "";
+    const sameFolder = Boolean(currentFolderId && fId === currentFolderId);
+    const folderName = resolveFolderName(fId);
+    const title = bookDisplayTitle(record);
+    const score = raw ? paletteScore(raw, `${title} ${record.name} ${folderName}`) : sameFolder ? 50 : 10;
+    if (score > (raw ? 11 : 0)) {
+      libraryHits.push({ record, title, folderName, sameFolder, score });
+    }
+  }
+  libraryHits.sort((a, b) => b.score - a.score || (b.record.openedAt || 0) - (a.record.openedAt || 0));
+  const topLibraryHits = libraryHits.slice(0, raw ? 7 : 8).map(({ record, title, folderName, sameFolder }) => ({
+    icon: docFormatBadge(record),
+    title,
+    subtitle: folderName ? (sameFolder ? `En esta carpeta · ${folderName}` : folderName) : record.pages && !isTextBook(record) ? `${record.pages} páginas` : "Biblioteca",
+    run: () => openDocument(record.id),
+  }));
+  push(raw ? "Otros documentos" : "Abrir otro documento", topLibraryHits);
   push("Acciones", actionPointer);
   // Mientras se indexa el texto, el aviso «Buscando…» no se queda con Enter si
   // ya hay una acción que coincide.
@@ -5835,6 +6365,13 @@ async function openPalette(initial = "", mode = "search") {
   input.value = initial;
   paletteIndex = 0;
   ensurePaletteTextIndex();
+  if (libraryCache) {
+    paletteLibrary = [...libraryCache.values()];
+    renderPalette();
+    input.focus();
+    input.select();
+    return;
+  }
   renderPalette();
   input.focus();
   input.select();

@@ -70,5 +70,6 @@ test("reanudar una biblioteca grande no construye tarjetas ocultas ni la lee tre
   });
   await expect(page.locator(".lib-book")).toHaveCount(1);
   await expect(page.locator(".lib-name")).toHaveText("Libro 79");
-  expect(await page.evaluate(() => window.__pdfReads) - before).toBe(1);
+  // Con la caché en memoria, buscar o navegar carpetas no vuelve a leer toda la tabla pdfs.
+  expect(await page.evaluate(() => window.__pdfReads) - before).toBe(0);
 });

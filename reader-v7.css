@@ -605,6 +605,7 @@ html.ui4 body.is-code-doc .toolbar-nav :is(.nav-history, .nav-divider, #toolbarP
 html.ui4 body.is-code-doc #toolbarPageCount { padding: 0 10px; font-size: 12.5px; color: var(--muted); }
 html.ui4 body.is-code-doc .footer :is(#prevBtn, #nextBtn, .page-scrubber, #thumbBtn, #rotateBtn, #fitBtn) { display: none !important; }
 html.ui4 body.is-code-doc .footer .center { gap: 0 !important; }
+html.ui4 body.is-code-doc #structureSection, html.ui4 body.is-code-doc #sidebarRefsTab { display: none !important; }
 html.ui4 .code-workspace { width: 100%; height: 100%; display: flex; flex-direction: column; min-height: 0; background: var(--bg); color: var(--text); }
 html.ui4 .code-workspace[hidden] { display: none !important; }
 html.ui4 .ce-bar { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; min-height: 44px; padding: 6px 14px; border-bottom: 1px solid var(--line); background: var(--surface); }
@@ -634,10 +635,10 @@ html.ui4 .ce-body { flex: 1 1 auto; min-height: 0; display: flex; overflow: hidd
 html.ui4 .ce-editor-pane { flex: 1 1 50%; min-width: 0; min-height: 0; display: flex; position: relative; background: var(--surface-solid); font-family: ui-monospace, "Cascadia Code", "JetBrains Mono", Consolas, "Liberation Mono", monospace; font-size: var(--ce-font-size, 14px); line-height: 1.65; }
 html.ui4 .ce-editor-pane[hidden] { display: none !important; }
 html.ui4 .ce-body[data-mode="split"] .ce-editor-pane { border-right: 1px solid var(--line); }
-html.ui4 .ce-gutter { flex: 0 0 auto; min-width: 46px; padding: 16px 10px 40px 8px; border-right: 1px solid var(--line); background: var(--soft); color: var(--muted); font: inherit; text-align: right; user-select: none; overflow: hidden; }
+html.ui4 .ce-gutter { flex: 0 0 auto; min-width: 46px; padding: 16px 10px 84px 8px; border-right: 1px solid var(--line); background: var(--soft); color: var(--muted); font: inherit; text-align: right; user-select: none; overflow: hidden; }
 html.ui4 .ce-gutter span { display: block; height: 1.65em; opacity: .68; }
 html.ui4 .ce-surface { flex: 1 1 auto; min-width: 0; position: relative; overflow: hidden; }
-html.ui4 .ce-highlight, html.ui4 .ce-input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; padding: 16px 20px 48px; border: 0; box-sizing: border-box; font: inherit; letter-spacing: normal; tab-size: 2; white-space: pre; overflow-wrap: normal; word-break: normal; overflow: auto; }
+html.ui4 .ce-highlight, html.ui4 .ce-input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; padding: 16px 20px 84px; border: 0; box-sizing: border-box; font: inherit; letter-spacing: normal; tab-size: 2; white-space: pre; overflow-wrap: normal; word-break: normal; overflow: auto; }
 html.ui4 .ce-body.is-wrap .ce-highlight, html.ui4 .ce-body.is-wrap .ce-input { white-space: pre-wrap; overflow-wrap: anywhere; }
 html.ui4 .ce-highlight { z-index: 0; pointer-events: none; color: var(--text); background: transparent; }
 html.ui4 .ce-highlight code { font: inherit; background: transparent; padding: 0; border: 0; color: inherit; }
@@ -718,3 +719,9 @@ html.ui4 .split-text-doc h1, html.ui4 .split-text-doc h2, html.ui4 .split-text-d
 html.ui4 .split-text-doc p { margin: 0 0 .9em; }
 html.ui4 .split-code-pre { width: 100%; margin: 0; padding: 16px 18px 40px; box-sizing: border-box; font-family: ui-monospace, "Cascadia Code", "JetBrains Mono", Consolas, monospace; font-size: inherit; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text); }
 html.ui4 .split-code-pre code { font: inherit; background: transparent; padding: 0; border: 0; }
+
+/* ---- 32. Rendimiento de navegación en carpetas grandes ----------------- */
+html.ui4 .lib-book, html.ui4 .lib-folder { content-visibility: auto; contain-intrinsic-size: 200px 270px; }
+html.ui4 .lib-grid[data-view="list"] :is(.lib-book, .lib-folder) { contain-intrinsic-size: 100% 62px; }
+html.ui4 .folder-file-row { content-visibility: auto; contain-intrinsic-size: 100% 30px; }
+html.ui4 .folder-file-row.is-active .folder-file-split { display: none; }
