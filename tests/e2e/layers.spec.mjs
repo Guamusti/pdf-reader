@@ -78,36 +78,29 @@ test("un PDF grande se abre por trozos y el resto se lee después en bloques gra
   expect(await page.evaluate(() => window.__slices.length)).toBeLessThan(size / (256 * 1024) / 2);
 });
 
-// Cuenta las veces que pdf.js dibuja cada página a tamaño completo (lienzos
-// de más de 400 px: no cuentan portadas ni miniaturas).
+// Cuenta las veces que se dibuja cada página a tamaño completo, con Lince o con
+// pdf.js (lienzos de más de 400 px: no cuentan portadas ni miniaturas).
 async function countFullRenders(context) {
-  const real = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.10.38/pdf.real.min.mjs";
-  await context.route(/pdf\.js\/4\.10\.38\/pdf\.real\.min\.mjs/, (route) =>
-    route.fulfill({ path: `${FIXTURES}/../node_modules/pdfjs-dist/build/pdf.min.mjs`, contentType: "text/javascript" }),
-  );
-  await context.route(/pdf\.js\/4\.10\.38\/pdf\.min\.mjs/, (route) =>
+  await context.route(/\/lince\.js\?v=/, (route, request) =>
     route.fulfill({
       contentType: "text/javascript",
-      body: `import * as real from "${real}";
-export * from "${real}";
+      body: `import { conLince as real } from "${request.url().replace("?v=", "?real=")}";
 window.__fullRenders = {};
-export function getDocument(...args) {
-  const task = real.getDocument(...args);
-  task.promise.then((doc) => {
-    const getPage = doc.getPage.bind(doc);
-    doc.getPage = (n) => getPage(n).then((page) => {
-      if (!page.__counted) {
-        page.__counted = true;
-        const render = page.render;
-        page.render = function (params) {
-          if (params.canvasContext.canvas.width > 400) window.__fullRenders[page.pageNumber] = (window.__fullRenders[page.pageNumber] || 0) + 1;
-          return render.call(this, params);
-        };
-      }
-      return page;
-    });
-  }, () => {});
-  return task;
+export function conLince(...args) {
+  const doc = real(...args);
+  const getPage = doc.getPage.bind(doc);
+  doc.getPage = (n) => getPage(n).then((page) => {
+    if (!page.__counted) {
+      page.__counted = true;
+      const render = page.render;
+      page.render = function (params) {
+        if (params.canvasContext.canvas.width > 400) window.__fullRenders[page.pageNumber] = (window.__fullRenders[page.pageNumber] || 0) + 1;
+        return render.call(this, params);
+      };
+    }
+    return page;
+  });
+  return doc;
 }`,
     }),
   );
@@ -115,6 +108,8 @@ export function getDocument(...args) {
 
 test("plano pesado: al volver a una hoja ya vista no se redibuja, salvo si cambian las capas", async ({ page, context }) => {
   await countFullRenders(context);
+  // Solo se guardan las hojas lentas, y Lince las dibuja en menos de ese tope.
+  await context.addInitScript(() => localStorage.setItem("paper-motor", "pdfjs"));
   // CPU 4 veces más lenta: cada hoja tarda en dibujarse lo bastante (más de
   // 400 ms) para guardarse, sea cual sea la máquina que pasa la prueba.
   const cdp = await context.newCDPSession(page);
