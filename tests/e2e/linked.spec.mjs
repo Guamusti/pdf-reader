@@ -104,7 +104,8 @@ test("vincular una carpeta: subcarpetas, documentos, abrir, actualizar y desvinc
   await expect(page.locator("#library .lib-folder.is-linked")).toContainText("00. Universidad");
   // Borrar un documento vinculado no lo quita: se explica.
   await page.locator("#library .lib-folder.is-linked .lib-folder-open").click();
-  await page.locator("#library .lib-book", { hasText: "guia" }).locator(".lib-remove").click({ force: true });
+  // Sin «force»: las tarjetas nuevas (content-visibility) no reciben clics hasta su primer fotograma.
+  await page.locator("#library .lib-book", { hasText: "guia" }).locator(".lib-remove").click();
   await expect(page.locator(".toast").first()).toContainText("carpeta vinculada");
 
   // Dentro de la carpeta vinculada, la fila de la ruta ofrece «Actualizar» y
