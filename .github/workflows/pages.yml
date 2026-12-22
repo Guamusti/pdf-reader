@@ -27,7 +27,8 @@ jobs:
       - name: Preparar los archivos de la app
         run: |
           mkdir _site
-          cp index.html manifest.json sw.js *.js *.css *.svg *.png _site/
+          cp index.html manifest.json sw.js *.js *.css *.svg *.png *.wasm _site/
+          cp -r licencias _site/
           touch _site/.nojekyll
           ls -la _site
       - uses: actions/configure-pages@v5
