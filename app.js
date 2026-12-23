@@ -1,4 +1,5 @@
-import { pdfjsLib, loadPdfEngine, openPdfBlob, PdfPasswordCancelled } from "./pdf-engine.js?v=8";
+import { pdfjsLib, loadPdfEngine, openPdfBlob, PdfPasswordCancelled } from "./pdf-engine.js?v=9";
+import { motorElegido, elegirMotor } from "./lince.js?v=3";
 
 import {
   openDatabase,
@@ -2696,6 +2697,8 @@ function bindLibrary() {
       { heading: "Tema de la app" },
       ...APP_THEMES.map(([id, label, icon]) => ({ label, icon, checked: !findPalette(themeChoice) && id === themeChoice, run: () => setTheme(id) })),
       { label: findPalette(themeChoice) ? `Tema de color: ${themeLabel()}` : "Temas de color…", icon: "palette", checked: Boolean(findPalette(themeChoice)), run: () => openThemeSheet({ section: "app" }) },
+      { heading: "Motor de dibujo de los PDF" },
+      ...DRAW_ENGINES.map(([id, label]) => ({ label, icon: "file", checked: id === motorElegido(), run: () => setDrawEngine(id) })),
       { heading: "Tus datos" },
       { label: "Copia de seguridad y sincronización", icon: "database", run: openDataPanel },
     ]);
@@ -4778,6 +4781,11 @@ function applyLayerChange() {
   if (!layerConfig || !currentBook) return;
   setJSON(key(currentBook.id, "layers"), Object.fromEntries(layerGroups().map((group) => [group.id, group.visible])));
   renderLayerList();
+  redrawDocument();
+}
+// Lo dibujado hasta ahora ya no vale (otras capas, otro motor): se tira y se
+// vuelve a dibujar lo que está a la vista, sin mover la página.
+function redrawDocument() {
   layersVersion++;
   clearHeavyRasters();
   clearPageRasters();
@@ -4785,6 +4793,23 @@ function applyLayerChange() {
   resetThumbnails();
   if (viewMode === "continuous" && !reflowMode) rescaleContinuousView();
   else renderPage(currentPage, { resetScroll: false });
+}
+// ---- Elegir el motor que dibuja las páginas ----
+// Lince es el propio; pdf.js, el de Firefox. Cambia al momento, también en lo
+// que ya está abierto, y se recuerda en este dispositivo.
+const DRAW_ENGINES = [["lince", "Lince"], ["pdfjs", "pdf.js"]];
+const drawEngineName = (id = motorElegido()) => DRAW_ENGINES.find(([engine]) => engine === id)?.[1] || id;
+function setDrawEngine(id) {
+  if (id === motorElegido()) return;
+  elegirMotor(id);
+  updateViewMenu();
+  if (pdfDoc && !isXfaDocument() && !reflowMode) redrawDocument();
+  else {
+    clearHeavyRasters();
+    clearPageRasters();
+  }
+  if (splitOpen() && split.doc) buildSplitPages(splitCurrentPage());
+  toast(`Las páginas las dibuja ${drawEngineName()}`);
 }
 function setAllLayers(visible) {
   for (const group of layerGroups()) layerConfig.setVisibility(group.id, visible);
@@ -6070,7 +6095,8 @@ function paletteActions() {
     { icon: "⌗", title: "Reconocer texto (OCR) de esta página", keys: "ocr escaneado escaneo reconocer texto imagen", when: hasPdf, run: () => runOcr([currentPage]) },
     { icon: "⌗", title: "Reconocer texto (OCR) de todo el documento", keys: "ocr escaneado libro reconocer texto todas paginas", when: hasPdf, run: () => runOcr("all") },
     { icon: "◫", title: "Capas del documento (mostrar u ocultar)", keys: "capas layers plano cad ocg contenido opcional", when: hasPdf && Boolean(layerConfig), run: openLayers },
-    { icon: "⏱", title: "Diagnóstico: por qué tarda esta página", keys: "lento rendimiento velocidad tarda diagnostico renderizado pesado", when: hasPdf, run: diagnosePage },
+    ...DRAW_ENGINES.filter(([id]) => id !== motorElegido()).map(([id, name]) => ({ icon: "⚙", title: `Dibujar los PDF con ${name}`, keys: "motor lince pdfjs pdf.js renderizado cambiar", run: () => setDrawEngine(id) })),
+    { icon: "⏱", title: "Diagnóstico: por qué tarda esta página", keys: "motor comparar lento rendimiento velocidad tarda diagnostico renderizado pesado", when: hasPdf, run: diagnosePage },
     { icon: "⎙", title: "Imprimir", keys: "imprimir print impresora papel", when: hasPdf || currentBook?.kind === "html", run: printDocument },
     { icon: "✂", title: "Extraer páginas a un PDF nuevo", keys: "extraer dividir separar recortar paginas rango split", when: hasPdf, run: extractPages },
     { icon: "⇩", title: "Guardar PDF con las anotaciones dentro", keys: "exportar descargar pdf anotado acrobat zotero goodnotes compartir", when: hasPdf, run: exportAnnotatedPdf },
@@ -11903,9 +11929,19 @@ async function diagnosePage() {
     const dpr = pageRenderDpr(viewport);
     raster.width = Math.floor(viewport.width * dpr);
     raster.height = Math.floor(viewport.height * dpr);
-    const t1 = performance.now();
-    await page.render(pageRenderParams({ canvasContext: raster.getContext("2d"), viewport, transform: [dpr, 0, 0, dpr, 0, 0] })).promise;
-    const drawMs = performance.now() - t1;
+    // Los dos motores dibujan la misma página, a la vista de este dispositivo:
+    // la única comparación que de verdad cuenta es con los PDF de cada uno.
+    const draw = async (motor) => {
+      const context = raster.getContext("2d");
+      context.clearRect(0, 0, raster.width, raster.height);
+      const t1 = performance.now();
+      const task = page.render(pageRenderParams({ canvasContext: context, viewport, transform: [dpr, 0, 0, dpr, 0, 0], motor }));
+      await task.promise;
+      return { ms: performance.now() - t1, fellBack: motor === "lince" && task.motor !== "lince" };
+    };
+    const times = {};
+    for (const [id] of DRAW_ENGINES) times[id] = await draw(id);
+    const drawMs = times[motorElegido()].ms;
     raster.width = 0;
     const record = currentBook.blob ? currentBook : await dbGet(currentBook.id);
     const mb = (bytes) => `${(bytes / 1048576).toFixed(1)} MB`;
@@ -11920,6 +11956,8 @@ async function diagnosePage() {
       `Documento: ${currentBook.name} (${mb(record?.blob?.size || 0)}, ${pdfDoc.numPages} páginas)`,
       `Página ${currentPage}: ${Math.round(view.width)} × ${Math.round(view.height)} pt`,
       `Dibujo a ${Math.round(scale * 100)} % y ${dpr.toFixed(2)}×: ${Math.round(drawMs)} ms (lienzo de ${mp(viewport.width * viewport.height * dpr * dpr)})`,
+      `Motores: ${DRAW_ENGINES.map(([id, name]) => `${name} ${Math.round(times[id].ms)} ms`).join(" · ")} (en uso: ${drawEngineName()})`,
+      ...(times.lince.fellBack ? ["Lince no puede con esta página: la dibuja pdf.js en su lugar."] : []),
       `Lectura de la página: ${Math.round(parseMs)} ms`,
       `Operaciones de dibujo: ${list.fnArray.length.toLocaleString("es-ES")} (trazos y rellenos: ${paths.toLocaleString("es-ES")})`,
       `Imágenes: ${imageOps}${biggest ? ` · la mayor ${mp(biggest)}` : ""}`,
@@ -17194,6 +17232,7 @@ function updateViewMenu() {
   menu.querySelectorAll("[data-reading-mode]").forEach((button) => button.setAttribute("aria-checked", String((button.dataset.readingMode === "reflow") === reflowMode)));
   menu.querySelectorAll("[data-view-mode]").forEach((button) => button.setAttribute("aria-checked", String(button.dataset.viewMode === viewMode)));
   menu.querySelectorAll("[data-reader-margin]").forEach((button) => button.setAttribute("aria-checked", String(button.classList.contains("active"))));
+  menu.querySelectorAll("[data-draw-engine]").forEach((button) => button.setAttribute("aria-checked", String(button.dataset.drawEngine === motorElegido())));
   $("viewRulerSizes").hidden = !rulerOn;
   const prefs = readerPrefs();
   const font = READER_FONTS.find((item) => item.id === prefs.font) || READER_FONTS[0];
@@ -17210,6 +17249,7 @@ function buildReflowControls() {
   $("viewMenuClose").innerHTML = iconSvg("close");
   $("viewMenuClose").onclick = closeViewMenu;
   menu.querySelectorAll("[data-reading-mode]").forEach((button) => (button.onclick = () => setReadingMode(button.dataset.readingMode).then(updateViewMenu)));
+  menu.querySelectorAll("[data-draw-engine]").forEach((button) => (button.onclick = () => setDrawEngine(button.dataset.drawEngine)));
   $("openThemeSheet").onclick = () => {
     closeViewMenu();
     openThemeSheet();

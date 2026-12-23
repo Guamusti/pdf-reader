@@ -85,6 +85,7 @@ async function countFullRenders(context) {
     route.fulfill({
       contentType: "text/javascript",
       body: `import { conLince as real } from "${request.url().replace("?v=", "?real=")}";
+export { motorElegido, elegirMotor } from "${request.url().replace("?v=", "?real=")}";
 window.__fullRenders = {};
 export function conLince(...args) {
   const doc = real(...args);
@@ -174,6 +175,8 @@ test("diagnóstico de la página: explica qué la hace lenta y se puede copiar",
   const text = page.locator(".choose-dialog p");
   await expect(text).toContainText("Muchísimos trazos", { timeout: 60000 });
   await expect(text).toContainText("Tiene capas");
+  // Con los dos motores, para saber cuál le va mejor a este documento.
+  await expect(text).toContainText(/Motores: Lince \d+ ms · pdf\.js \d+ ms \(en uso: Lince\)/);
   await expect(text).toContainText("Operaciones de dibujo: 120.019");
   await page.click('[data-choose="copy"]');
   expect(await page.evaluate(() => navigator.clipboard.readText())).toContain("Página 1: 1191 × 842 pt");

@@ -1,7 +1,7 @@
 // El motor PDF solo se importa y evalúa cuando hay un PDF que abrir.
 // Biblioteca, notas y Markdown pueden arrancar aunque el CDN tarde.
 // El service worker conserva su precaché para poder abrir PDFs sin conexión.
-import { conLince } from "./lince.js?v=2";
+import { conLince } from "./lince.js?v=3";
 
 export let pdfjsLib = null;
 let loading = null;
@@ -173,7 +173,7 @@ export async function openPdfBlob(blob, { askPassword = null, readAll = false, s
     if (typed) sessionPasswords.set(print, typed);
     // La primera página se pide antes; el resto llega detrás, sin prisa.
     if (transport && readAll) whenIdle(() => transport.readRest().catch((error) => console.warn("No se pudo leer el resto del PDF", error)));
-    // Las páginas las dibuja Lince; lo demás (texto, enlaces…) sigue en pdf.js.
+    // Las páginas las dibuja Lince (o pdf.js, si se elige); lo demás (texto, enlaces…) sigue en pdf.js.
     return conLince(engine, doc, blob, () => sessionPasswords.get(print) || typed);
   } catch (error) {
     if (cancelled) throw new PdfPasswordCancelled();

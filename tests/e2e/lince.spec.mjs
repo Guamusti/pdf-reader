@@ -17,6 +17,7 @@ async function espiar(context) {
     route.fulfill({
       contentType: "text/javascript",
       body: `import { conLince as real } from "${request.url().replace("?v=", "?real=")}";
+export { motorElegido, elegirMotor } from "${request.url().replace("?v=", "?real=")}";
 window.__lince = [];
 export function conLince(...args) {
   const doc = real(...args);
@@ -59,6 +60,36 @@ for (const [nombre, opciones] of [["escritorio", {}], ["móvil", devices["iPhone
       await openDoc(page, "paper.pdf");
       await expect.poll(() => tinta(page)).toBeGreaterThan(0.005);
       expect(await cuenta(page)).toEqual({ dibujadas: 0, respaldos: [] });
+    });
+
+    test("el motor se elige en «Vista», cambia al momento y se recuerda", async ({ page, context }) => {
+      await espiar(context);
+      await openDoc(page, "paper.pdf");
+      const dibujadas = async () => (await cuenta(page)).dibujadas;
+      await expect.poll(dibujadas).toBeGreaterThan(0);
+      const opcion = (id) => page.locator(`[data-draw-engine="${id}"]`);
+      await page.click("#appearanceBtn");
+      await expect(opcion("lince")).toHaveAttribute("aria-checked", "true");
+      // Con pdf.js: la página se repinta y Lince no dibuja nada más.
+      await page.waitForTimeout(600);
+      const antes = await dibujadas();
+      await page.evaluate(() => {
+        const c = document.querySelector("#pdfCanvas");
+        c.getContext("2d").clearRect(0, 0, c.width, c.height);
+      });
+      await opcion("pdfjs").click();
+      await expect(opcion("pdfjs")).toHaveAttribute("aria-checked", "true");
+      await expect.poll(() => tinta(page)).toBeGreaterThan(0.005);
+      expect(await dibujadas()).toBe(antes);
+      await page.reload();
+      await expect.poll(() => tinta(page)).toBeGreaterThan(0.005);
+      expect(await dibujadas()).toBe(0);
+      // Y de vuelta a Lince, con el documento abierto cuando estaba pdf.js.
+      await page.click("#appearanceBtn");
+      await expect(opcion("pdfjs")).toHaveAttribute("aria-checked", "true");
+      await opcion("lince").click();
+      await expect.poll(dibujadas).toBeGreaterThan(0);
+      expect((await cuenta(page)).respaldos).toEqual([]);
     });
   });
 }

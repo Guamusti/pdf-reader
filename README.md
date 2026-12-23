@@ -156,6 +156,7 @@ npx playwright test
 
 Las páginas las dibuja **Lince**, un motor de PDF propio escrito en Rust y compilado a WebAssembly (`lince.wasm`), en hilos de trabajo (`lince.js` y `lince-worker.js`). pdf.js sigue poniendo el texto seleccionable, los enlaces, el índice y los formularios, y dibuja él la página si Lince no puede con ella.
 
-- Para volver al motor anterior en un navegador: `localStorage.setItem("paper-motor", "pdfjs")` en la consola y recargar.
+- **Elegir el motor**: «Vista → Motor de dibujo» (o los ajustes de la biblioteca, o Ctrl+K). Cambia al momento y se recuerda en ese dispositivo (`paper-motor` en `localStorage`).
+- **Comparar los dos con un PDF tuyo**: «Diagnóstico de la página» dibuja la página actual con cada uno y enseña los milisegundos.
 - Para actualizarlo: `cargo build --profile web -p lince-wasm --target wasm32-unknown-unknown` en el proyecto de Lince con `RUSTFLAGS="-C target-feature=+simd128"`, copiar aquí `lince_wasm.wasm` como `lince.wasm` y subir su `?v=` en `lince.js` y `sw.js`, y `CACHE` en `sw.js`.
 - `lince.wasm` lleva dentro fuentes de Foxit y Liberation para los PDF que no incrustan las suyas; sus licencias están en `licencias/`.

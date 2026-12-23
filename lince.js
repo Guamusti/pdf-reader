@@ -5,9 +5,9 @@
 //
 // `conLince` cambia solo `page.render()`, con la misma interfaz, así que el
 // resto de la aplicación no distingue un motor de otro.
-const URL_MOTOR = new URL("./lince.wasm?v=2", import.meta.url).href;
+const URL_MOTOR = new URL("./lince.wasm?v=3", import.meta.url).href;
 const URL_HILO = new URL("./lince-worker.js?v=1", import.meta.url).href;
-const CLAVE_AJUSTE = "paper-motor"; // «pdfjs» en localStorage vuelve al motor anterior
+const CLAVE_AJUSTE = "paper-motor"; // «pdfjs» en localStorage: dibuja pdf.js. Se elige en «Vista».
 
 const MOVIL = /iPad|iPhone|iPod|Android/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 const MAX_HILOS = MOVIL ? 1 : Math.max(1, Math.min(3, (navigator.hardwareConcurrency || 2) - 1));
@@ -26,13 +26,28 @@ let siguienteTrabajo = 1;
 const hilos = [];
 const pendientes = [];
 
-export function linceActivo() {
-  if (typeof WebAssembly !== "object" || typeof Worker !== "function" || fallosSeguidos >= 5) return false;
+const hayLince = () => typeof WebAssembly === "object" && typeof Worker === "function";
+
+// El motor elegido en este dispositivo: "lince" (de serie) o "pdfjs".
+let elegido = null;
+export function motorElegido() {
+  if (elegido) return elegido;
   try {
-    return localStorage.getItem(CLAVE_AJUSTE) !== "pdfjs";
+    return localStorage.getItem(CLAVE_AJUSTE) === "pdfjs" ? "pdfjs" : "lince";
   } catch {
-    return true;
+    return "lince";
   }
+}
+// Vale también para los documentos ya abiertos, desde el siguiente dibujo.
+export function elegirMotor(id) {
+  elegido = id === "pdfjs" ? "pdfjs" : "lince";
+  fallosSeguidos = 0;
+  try {
+    localStorage.setItem(CLAVE_AJUSTE, elegido);
+  } catch {}
+}
+export function linceActivo() {
+  return hayLince() && fallosSeguidos < 5 && motorElegido() === "lince";
 }
 
 function nuevoHilo() {
@@ -159,7 +174,8 @@ function dibujarConLince(engine, page, original, doc, params) {
     if (hechas.some((r) => INCOMPLETO.test(r.avisos))) throw new Error(hechas.map((r) => r.avisos).join("; "));
     return hechas.map((r) => [new ImageData(r.pixeles, ancho, r.alto), r.y]);
   };
-  const promesa = (async () => {
+  const tarea = { onContinue: null, separateAnnots: false, motor: "lince" };
+  tarea.promise = (async () => {
     try {
       const franjas = await Promise.race([intento(), cancelacion]);
       for (const [imagen, y] of franjas) params.canvasContext.putImageData(imagen, 0, y);
@@ -170,26 +186,25 @@ function dibujarConLince(engine, page, original, doc, params) {
       if (cancelado) throw error;
       if (/descargar el motor|hilo del motor/.test(error.message)) fallosSeguidos += 1;
       doc.respaldos.push(`p. ${page.pageNumber}: ${error.message}`);
+      tarea.motor = "pdfjs"; // quién la ha dibujado al final
       respaldo = original.call(page, params);
       await respaldo.promise;
     }
   })();
-  return {
-    promise: promesa,
-    onContinue: null,
-    separateAnnots: false,
-    cancel(espera = 0) {
-      if (cancelado) return;
-      cancelado = true;
-      if (respaldo) return respaldo.cancel(espera);
-      cortar(new engine.RenderingCancelledException(`Dibujo cancelado, página ${page.pageNumber}`, espera));
-    },
+  tarea.cancel = (espera = 0) => {
+    if (cancelado) return;
+    cancelado = true;
+    if (respaldo) return respaldo.cancel(espera);
+    cortar(new engine.RenderingCancelledException(`Dibujo cancelado, página ${page.pageNumber}`, espera));
   };
+  return tarea;
 }
 
-// Hace que las páginas de un documento de pdf.js las dibuje Lince.
+// Hace que las páginas de un documento de pdf.js las dibuje Lince, si es el
+// motor elegido en ese momento. `params.motor` pide uno concreto para un solo
+// dibujo (el diagnóstico los compara).
 export function conLince(engine, pdf, blob, clave = () => null) {
-  if (!linceActivo() || pdf.isPureXfa) return pdf;
+  if (!hayLince() || pdf.isPureXfa) return pdf;
   const doc = { numero: siguienteDoc++, blob, clave, dibujadas: 0, respaldos: [] };
   const pedir = pdf.getPage.bind(pdf);
   const vistas = new WeakSet();
@@ -199,7 +214,8 @@ export function conLince(engine, pdf, blob, clave = () => null) {
     vistas.add(page);
     const original = page.render;
     page.render = function (params) {
-      const raro = !linceActivo() || !params.canvasContext || params.background || params.pageColors || params.annotationCanvasMap || (params.intent && params.intent !== "display");
+      const lince = params.motor ? params.motor === "lince" : linceActivo();
+      const raro = !lince || !params.canvasContext || params.background || params.pageColors || params.annotationCanvasMap || (params.intent && params.intent !== "display");
       return raro ? original.call(page, params) : dibujarConLince(engine, page, original, doc, params);
     };
     return page;

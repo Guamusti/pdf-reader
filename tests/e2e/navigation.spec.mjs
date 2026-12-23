@@ -95,7 +95,7 @@ test("el tema se cambia desde Vista, la biblioteca y el menú; «Automático» s
   // Biblioteca.
   await page.click("#homeBtn");
   await page.click("#librarySettingsBtn");
-  await expect(page.locator("#libraryMenu button.is-checked")).toHaveText("Automático");
+  await expect(page.locator("#libraryMenu button.is-checked").first()).toHaveText("Automático");
   // Los temas de color se eligen en «Temas y ajustes», agrupados en claros y oscuros.
   await page.locator("#libraryMenu button", { hasText: "Temas de color" }).click();
   await expect(page.locator("#themeSheet .theme-card")).toHaveCount(17);
