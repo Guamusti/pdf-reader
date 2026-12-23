@@ -38,6 +38,9 @@ test("se ve el formulario (no el aviso), se rellena, se recuerda y se exporta co
 
   // Segunda página en scroll continuo.
   await page.evaluate(() => document.querySelector('[data-view-mode="continuous"]').click());
+  // Según el zoom puede quedar por debajo de lo que se dibuja por adelantado.
+  await page.waitForFunction(() => document.querySelector('#continuousView .cont-page[data-page="1"] .xfa-host'));
+  await page.evaluate(() => document.querySelector('#continuousView .cont-page[data-page="2"]').scrollIntoView());
   await expect(page.locator('#continuousView .cont-page[data-page="2"] .xfa-host')).toContainText("Anexo segunda página", { timeout: 15000 });
 
   // Exportar: «Guardar formulario» descarga el PDF con los datos dentro.
