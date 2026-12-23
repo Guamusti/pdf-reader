@@ -1,7 +1,7 @@
 // El motor PDF solo se importa y evalúa cuando hay un PDF que abrir.
 // Biblioteca, notas y Markdown pueden arrancar aunque el CDN tarde.
 // El service worker conserva su precaché para poder abrir PDFs sin conexión.
-import { conLince } from "./lince.js?v=5";
+import { conLince } from "./lince.js?v=6";
 
 export let pdfjsLib = null;
 let loading = null;
