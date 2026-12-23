@@ -5,7 +5,7 @@
 //
 // `conLince` cambia solo `page.render()`, con la misma interfaz, así que el
 // resto de la aplicación no distingue un motor de otro.
-const URL_MOTOR = new URL("./lince.wasm?v=4", import.meta.url).href;
+const URL_MOTOR = new URL("./lince.wasm?v=5", import.meta.url).href;
 const URL_HILO = new URL("./lince-worker.js?v=1", import.meta.url).href;
 const CLAVE_AJUSTE = "paper-motor"; // «pdfjs» en localStorage: dibuja pdf.js. Se elige en «Vista».
 
