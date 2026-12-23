@@ -177,3 +177,38 @@ test("Ctrl F resalta la coincidencia exacta en el PDF (página única y scroll c
   await page.click("#findBarClose");
   await expect(page.locator("#continuousView .textLayer mark.search-hit")).toHaveCount(0);
 });
+
+test("con el índice de texto a medias, elegir un resultado lleva a ese y no a otro", async ({ page }) => {
+  // La lectura del índice guardado no contesta: queda pendiente toda la prueba.
+  await page.addInitScript(() => {
+    const get = IDBObjectStore.prototype.get;
+    IDBObjectStore.prototype.get = function (...args) {
+      return this.name === "texts" ? new EventTarget() : get.apply(this, args);
+    };
+  });
+  await openDoc(page, "refs.pdf");
+  await expect(page.locator("#textLayer span").first()).toBeAttached();
+  await page.keyboard.press("ArrowRight");
+  const results = page.locator("#paletteList .palette-item", { hasText: /Página \d/ });
+  const find = async () => {
+    await page.keyboard.press("Control+f");
+    await page.fill("#paletteInput", "hook");
+  };
+  // Las dos páginas ya se han visto, así que salen sus tres coincidencias.
+  await expect(async () => {
+    await find();
+    await expect(results).toHaveCount(3, { timeout: 500 });
+  }).toPass();
+  await expect(page.locator("#paletteList")).toContainText("Indexando… 0/3");
+  const active = page.locator("#textLayer mark.search-hit.active");
+  // Desde la página 2, la de la página 1.
+  await results.nth(0).click();
+  await expect(page.locator("#findBarCount")).toHaveText("1 / 3");
+  await expect(active).toHaveAttribute("data-search-page", "1");
+  // La misma búsqueda otra vez, ahora la segunda de la página 2.
+  await find();
+  await results.nth(2).click();
+  await expect(page.locator("#findBarCount")).toHaveText("3 / 3");
+  await expect(active).toHaveAttribute("data-search-page", "2");
+  await expect(active).toHaveAttribute("data-search-occ", "1");
+});

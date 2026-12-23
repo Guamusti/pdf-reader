@@ -6422,7 +6422,8 @@ async function applyPaletteSearch(raw, page = 0, occurrence = 0) {
   }
   const index = paletteTextIndex?.bookId === currentBook?.id ? paletteTextIndex : null;
   if (!index || index.done < index.pages.length) {
-    await search(raw);
+    // Con el índice a medias ya se ofrecen las páginas vistas: hay que ir a la elegida.
+    await search(raw, { page, occurrence });
   } else {
     searchSignature = currentSearchSignature(raw);
     searchRawQuery = raw;
@@ -6435,10 +6436,7 @@ async function applyPaletteSearch(raw, page = 0, occurrence = 0) {
       toast("Sin coincidencias");
       return;
     }
-    let target = page ? searchMatches.findIndex((match) => match.page === page) : searchMatches.findIndex((match) => match.page >= currentPage);
-    if (target < 0) target = 0;
-    target = Math.min(searchMatches.length - 1, target + (page ? occurrence : 0));
-    await openSearchMatch(target);
+    await openSearchMatch(searchTarget(page, occurrence));
     toast(`${searchMatches.length} coincidencia${searchMatches.length > 1 ? "s" : ""}`);
   }
   if (!isDrawerLayout() && document.body.classList.contains("sidebar-collapsed")) toggleSidebar();
@@ -15816,7 +15814,13 @@ function clearSearch() {
   if (pdfDoc) refreshReflowSections();
   renderSearchResults();
 }
-async function search(query) {
+// La coincidencia a la que ir: la elegida (página y cuál de ella) o, si no se
+// eligió ninguna, la primera desde la página actual.
+function searchTarget(page = 0, occurrence = 0) {
+  const first = searchMatches.findIndex((match) => (page ? match.page === page : match.page >= currentPage));
+  return first < 0 ? 0 : Math.min(searchMatches.length - 1, first + (page ? occurrence : 0));
+}
+async function search(query, { page = 0, occurrence = 0 } = {}) {
   const raw = (query ?? $("searchInput").value ?? "").trim();
   if (!raw) {
     clearSearch();
@@ -15832,7 +15836,8 @@ async function search(query) {
   const signature = currentSearchSignature(raw);
   // Repetir la misma búsqueda avanza a la siguiente coincidencia.
   if (signature === searchSignature && searchMatches.length) {
-    navigateSearch(1);
+    if (page) await openSearchMatch(searchTarget(page, occurrence));
+    else navigateSearch(1);
     return;
   }
   const token = ++searchToken;
@@ -15913,9 +15918,7 @@ async function search(query) {
       toast("Sin coincidencias");
       return;
     }
-    const afterCurrent = searchMatches.findIndex((match) => match.page >= currentPage);
-    searchIndex = afterCurrent < 0 ? 0 : afterCurrent;
-    await openSearchMatch(searchIndex);
+    await openSearchMatch(searchTarget(page, occurrence));
     toast(`${searchMatches.length} coincidencia${searchMatches.length > 1 ? "s" : ""}`);
   } finally {
     showLoader(false);
