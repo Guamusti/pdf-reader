@@ -17,7 +17,7 @@ import {
 } from "./storage.js?v=2";
 import { folderSyncSupported, openSyncFolder, syncFolder } from "./sync.js?v=3";
 import { openEpub, cleanChapter, chapterAnchor, resolvePath, mediaTypeFor } from "./epub.js?v=2";
-import { isHtmlFile, decodeHtml, htmlTitle, originalHtmlDocument, looksScriptRendered, FRAME_SANDBOX, validHtmlStorage } from "./html-doc.js?v=5";
+import { isHtmlFile, decodeHtml, encodeHtml, htmlEncoding, htmlTitle, originalHtmlDocument, looksScriptRendered, FRAME_SANDBOX, validHtmlStorage } from "./html-doc.js?v=6";
 import {
   buildLines,
   extractReferences,
@@ -271,6 +271,9 @@ async function documentIdFor(buffer, file) {
     console.warn("No se pudo calcular la huella del documento", error);
   }
   return `${file.name}:${file.size}:${file.lastModified}`;
+}
+function uniqueDocumentId(file) {
+  return documentIdFor(new TextEncoder().encode(`${crypto.randomUUID?.() || Math.random()}:${Date.now()}`).buffer, file);
 }
 function documentKeys(id) {
   return kv.keys(`paper.${id}.`);
@@ -880,7 +883,7 @@ function docFormatBadge(book) {
 }
 let codeEditorModPromise = null;
 function loadCodeEditorModule() {
-  return (codeEditorModPromise ||= import("./code-editor.js?v=1"));
+  return (codeEditorModPromise ||= import("./code-editor.js?v=2"));
 }
 function dbRecordForSave(rec) {
   if (!rec?.handle) return rec;
@@ -2847,7 +2850,7 @@ function escapeHtml(s) {
   return String(s ?? "").replace(/[&<>"']/g, (ch) => HTML_ESCAPE[ch]);
 }
 
-async function addFile(file, open = true, { pages = null, folderId = null, initialMode = null } = {}) {
+async function addFile(file, open = true, { pages = null, folderId = null, initialMode = null, fresh = false } = {}) {
   if (!file) return;
   const isMarkdown = /\.(md|markdown)$/i.test(file.name) || file.type === "text/markdown";
   const isEpub = /\.epub$/i.test(file.name) || file.type === "application/epub+zip";
@@ -2867,11 +2870,15 @@ async function addFile(file, open = true, { pages = null, folderId = null, initi
   if (!isMarkdown && !isEpub && !isHtml && !isCode) loadPdfEngine().catch(() => {});
   showLoader(true, `Guardando ${isEpub ? "libro" : isMarkdown ? "Markdown" : isHtml ? "HTML" : isCode ? "archivo" : "PDF"}…`, "Se queda solo en este dispositivo");
   try {
-    const id = await (async () => {
-      const buffer = await file.arrayBuffer();
-      return documentIdFor(buffer, file);
-    })();
-    const existing = await dbGet(id);
+    // Los documentos se identifican por su contenido, pero uno recién creado
+    // aún no tiene ninguno propio (todos los .py nacen vacíos) y uno editado ya
+    // no tiene el del principio: en esos casos lleva un identificador único.
+    let id = fresh ? await uniqueDocumentId(file) : await documentIdFor(await file.arrayBuffer(), file);
+    let existing = await dbGet(id);
+    if (existing?.blob && existing.name !== file.name && (isMarkdown || isHtml || isCode) && (await documentIdFor(await existing.blob.arrayBuffer(), file)) !== id) {
+      id = await uniqueDocumentId(file);
+      existing = await dbGet(id);
+    }
     const kind = isEpub ? "epub" : isMarkdown ? "markdown" : isHtml ? "html" : isCode ? "code" : "pdf";
     const resolvedPages = isMarkdown || isHtml || isCode ? 1 : existing?.pages || pages || null;
     const reuseExisting = Boolean(existing?.blob && existing.name === file.name && existing.pages === resolvedPages);
@@ -3009,8 +3016,18 @@ function closeCodeWorkspace() {
   if ($("toolbarPage")) $("toolbarPage").hidden = false;
 }
 async function saveEditableDocument(nextText) {
-  if (!currentBook || !codeWorkspace.active) return false;
-  const text = String(nextText ?? codeWorkspace.editor?.getValue() ?? "");
+  if (!currentBook || !(codeWorkspace.active || htmlDraftDirty())) return false;
+  let text = String(nextText ?? codeWorkspace.editor?.getValue() ?? "");
+  const isHtml = currentBook.kind === "html";
+  // Se guarda siempre en UTF-8: si la página declaraba otra codificación, se
+  // corrige la declaración para que las tildes se sigan leyendo bien.
+  let payload = text;
+  if (isHtml) {
+    payload = encodeHtml(text, htmlState.encoding);
+    const clean = payload.replace(/^\ufeff/, "");
+    if (clean !== text) codeWorkspace.editor?.replaceValue((text = clean));
+    if (htmlState.crlf) payload = payload.replace(/\r?\n/g, "\r\n");
+  }
   try {
     if (currentBook.handle) {
       const rootId = currentBook.linked?.root;
@@ -3027,37 +3044,49 @@ async function saveEditableDocument(nextText) {
         return false;
       }
       const writable = await currentBook.handle.createWritable();
-      await writable.write(text);
+      await writable.write(payload);
       await writable.close();
       const file = await currentBook.handle.getFile();
       currentBook.size = file.size;
       currentBook.lastModified = file.lastModified;
       currentBook.blob = file;
+      if (isHtml) noteHtmlSaved(text, payload);
       await dbPut(dbRecordForSave(currentBook));
-      markdownContent = text;
+      if (!isHtml) markdownContent = text;
       codeWorkspace.editor?.markSaved(text);
-      putTextIndex(currentBook.id, [text]).catch(() => {});
+      putTextIndex(currentBook.id, [isHtml ? htmlReadable(text).text : text]).catch(() => {});
       $("docMeta").textContent = `${codeWorkspace.kind === "markdown" ? "Markdown" : codeExtensionBadge(currentBook.name)} · guardado en el ordenador`;
       toast("Guardado en el ordenador");
       return true;
     }
-    const nextFile = new File([text], currentBook.name, {
-      type: currentBook.blob?.type || (currentBook.kind === "markdown" ? "text/markdown;charset=utf-8" : "text/plain;charset=utf-8"),
+    const nextFile = new File([payload], currentBook.name, {
+      type: isHtml ? "text/html;charset=utf-8" : currentBook.blob?.type || (currentBook.kind === "markdown" ? "text/markdown;charset=utf-8" : "text/plain;charset=utf-8"),
       lastModified: Date.now(),
     });
     currentBook.blob = nextFile;
     currentBook.size = nextFile.size;
     currentBook.lastModified = nextFile.lastModified;
+    if (isHtml) noteHtmlSaved(text, payload);
     await dbPut(currentBook);
-    markdownContent = text;
+    if (!isHtml) markdownContent = text;
     codeWorkspace.editor?.markSaved(text);
-    putTextIndex(currentBook.id, [text]).catch(() => {});
+    putTextIndex(currentBook.id, [isHtml ? htmlReadable(text).text : text]).catch(() => {});
     toast("Guardado en la biblioteca");
     return true;
   } catch (error) {
     console.error("No se pudo guardar el archivo", error);
     toast("No se pudo guardar el archivo");
     return false;
+  }
+}
+async function directoryHasEntry(dir, name) {
+  try {
+    await dir.getFileHandle(name);
+    return true;
+  } catch (error) {
+    if (error?.name === "NotFoundError") return false;
+    if (error?.name === "TypeMismatchError") return true;
+    throw error;
   }
 }
 async function createNewTextDocument(folderId = "") {
@@ -3088,13 +3117,24 @@ async function createNewTextDocument(folderId = "") {
       }
       const loc = await linkedDirectoryHandleForFolder(folderId);
       if (!loc) return toast("No se encontró la carpeta en el ordenador");
+      const relPath = loc.relPath ? `${loc.relPath}/${name}` : name;
+      const id = `${LINKED_PREFIX}${loc.root.id}:${relPath}`;
+      // Nunca se escribe encima de un archivo que ya está en el ordenador.
+      if (await directoryHasEntry(loc.dir, name)) {
+        if (!(await dbGet(id))) {
+          toast(`Ya existe «${name}» en esa carpeta: elige otro nombre`, 3200);
+          return null;
+        }
+        closeLibrary();
+        await openStored(id);
+        toast(`«${name}» ya existía: se ha abierto sin cambiarlo`, 3200);
+        return id;
+      }
       const fileHandle = await loc.dir.getFileHandle(name, { create: true });
       const writable = await fileHandle.createWritable();
       await writable.write(initialContent);
       await writable.close();
       const file = await fileHandle.getFile();
-      const relPath = loc.relPath ? `${loc.relPath}/${name}` : name;
-      const id = `${LINKED_PREFIX}${loc.root.id}:${relPath}`;
       const now = Date.now();
       const record = {
         id,
@@ -3118,10 +3158,17 @@ async function createNewTextDocument(folderId = "") {
       toast(`Archivo «${name}» creado en el ordenador`);
       return id;
     }
+    const twin = (await dbAllReadonly()).find((book) => book.name === name && !book.linked && (bookFolder(book.id) || "") === (folderId || ""));
+    if (twin) {
+      closeLibrary();
+      await openStored(twin.id);
+      toast(`«${name}» ya existía: se ha abierto sin cambiarlo`, 3200);
+      return twin.id;
+    }
     const mime = kind === "markdown" ? "text/markdown;charset=utf-8" : kind === "html" ? "text/html;charset=utf-8" : "text/plain;charset=utf-8";
     const file = new File([initialContent], name, { type: mime, lastModified: Date.now() });
     closeLibrary();
-    const id = await addFile(file, true, { folderId, initialMode: kind === "markdown" ? "split" : "code" });
+    const id = await addFile(file, true, { folderId, fresh: true, initialMode: kind === "markdown" ? "split" : "code" });
     renderFolderFiles();
     toast(`Archivo «${name}» creado`);
     return id;
@@ -3214,6 +3261,49 @@ async function renderFolderFiles() {
     .join("");
   folderFilesCache = { key: listKey, activeId: currentBook.id };
 }
+// Un solo editor para todos los documentos de texto (se crea la primera vez).
+function ensureCodeEditor(mod) {
+  const host = $("codeWorkspace");
+  if (!codeWorkspace.editor) {
+    codeWorkspace.editor = mod.createCodeEditor(host, {
+      onChange(nextVal) {
+        if (codeWorkspace.kind === "html") return noteHtmlEdit(nextVal);
+        markdownContent = nextVal;
+        clearTimeout(codeWorkspace.outlineTimer);
+        codeWorkspace.outlineTimer = setTimeout(() => {
+          if (codeWorkspace.active && currentBook?.id === codeWorkspace.docId) {
+            applyCodeOutline(nextVal, codeWorkspace.langId, codeWorkspace.mod);
+          }
+        }, 280);
+      },
+      onSave(nextVal) {
+        saveEditableDocument(nextVal);
+      },
+      onModeChange() {
+        const preview = host.querySelector(".ce-preview-pane");
+        if (preview) styleReader(preview, readerPrefs());
+        if (searchRawQuery && searchRegex) {
+          const mode = codeWorkspace.editor?.getMode();
+          if (mode === "code" || mode === "split") {
+            codeWorkspace.editor?.setSearch(searchRegex, Math.max(0, searchIndex));
+          } else if (preview) {
+            highlightReflowMatches(preview, searchRegex, currentBook?.kind || "code");
+          }
+        }
+      },
+      onCursor({ line, col, lines, lang: langLabel }) {
+        if (!codeWorkspace.active) return;
+        $("pageStatus").textContent = `Línea ${line}, col ${col} · ${lines} línea${lines === 1 ? "" : "s"}`;
+        $("toolbarPageCount").textContent = `${langLabel} · ${lines} lín.`;
+      },
+      onPreviewRendered(previewEl) {
+        styleReader(previewEl, readerPrefs());
+        hydrateMathInElement(previewEl);
+      },
+    });
+  }
+  return codeWorkspace.editor;
+}
 async function openEditableTextDoc(rec, superseded = () => false, { initialMode = null } = {}) {
   flushReadingSession(true);
   flushNotebook();
@@ -3262,43 +3352,7 @@ async function openEditableTextDoc(rec, superseded = () => false, { initialMode 
   codeWorkspace.kind = rec.kind;
   codeWorkspace.langId = lang.id;
   codeWorkspace.active = true;
-  if (!codeWorkspace.editor) {
-    codeWorkspace.editor = mod.createCodeEditor(host, {
-      onChange(nextVal) {
-        markdownContent = nextVal;
-        clearTimeout(codeWorkspace.outlineTimer);
-        codeWorkspace.outlineTimer = setTimeout(() => {
-          if (codeWorkspace.active && currentBook?.id === codeWorkspace.docId) {
-            applyCodeOutline(nextVal, codeWorkspace.langId, codeWorkspace.mod);
-          }
-        }, 280);
-      },
-      onSave(nextVal) {
-        saveEditableDocument(nextVal);
-      },
-      onModeChange() {
-        const preview = host.querySelector(".ce-preview-pane");
-        if (preview) styleReader(preview, readerPrefs());
-        if (searchRawQuery && searchRegex) {
-          const mode = codeWorkspace.editor?.getMode();
-          if (mode === "code" || mode === "split") {
-            codeWorkspace.editor?.setSearch(searchRegex, Math.max(0, searchIndex));
-          } else if (preview) {
-            highlightReflowMatches(preview, searchRegex, currentBook?.kind || "code");
-          }
-        }
-      },
-      onCursor({ line, col, lines, lang: langLabel }) {
-        if (!codeWorkspace.active) return;
-        $("pageStatus").textContent = `Línea ${line}, col ${col} · ${lines} línea${lines === 1 ? "" : "s"}`;
-        $("toolbarPageCount").textContent = `${langLabel} · ${lines} lín.`;
-      },
-      onPreviewRendered(previewEl) {
-        styleReader(previewEl, readerPrefs());
-        hydrateMathInElement(previewEl);
-      },
-    });
-  }
+  ensureCodeEditor(mod);
   const preferredMode =
     initialMode ||
     (isMarkdown ? kv.getItem(key(rec.id, "md-mode")) || "preview" : lang.id === "csv" || lang.id === "tsv" ? "table" : "code");
@@ -3636,7 +3690,7 @@ document.addEventListener("visibilitychange", () => document.visibilityState ===
 // aislado, y «Lectura», su texto limpio en el lector adaptable (temas,
 // tipografía, búsqueda, voz, asistente). El índice sale de los encabezados y
 // la posición (proporción recorrida) se recuerda y se comparte entre vistas.
-const htmlState = { frame: null, view: "original", headings: [], source: "", title: "", ratio: 0, zoom: 1, pendingRestore: null, saveTimer: 0, readableReady: false, frameReady: false, findToken: 0, pendingFind: null, pendingSearchJump: null, activeHeading: -1 };
+const htmlState = { frame: null, view: "original", headings: [], source: "", title: "", ratio: 0, zoom: 1, pendingRestore: null, saveTimer: 0, readableReady: false, frameReady: false, findToken: 0, pendingFind: null, pendingSearchJump: null, pendingPrint: false, activeHeading: -1, encoding: null, crlf: false, stale: false, viewToken: 0 };
 // localStorage de las páginas HTML (ver el puente en html-doc.js): uno para
 // todos los documentos, como los archivos abiertos en el navegador.
 const HTML_STORAGE_KEY = "paper.html-storage";
@@ -3659,6 +3713,11 @@ function closeHtmlView() {
   htmlState.pendingFind = null;
   htmlState.pendingSearchJump = null;
   htmlState.activeHeading = -1;
+  htmlState.pendingPrint = false;
+  htmlState.view = "original";
+  htmlState.encoding = null;
+  htmlState.stale = false;
+  htmlState.viewToken++;
   $("toolbarPage").hidden = false;
   document.body.classList.remove("html-original", "is-html-doc");
   if ($("htmlModeSwitch")) $("htmlModeSwitch").hidden = true;
@@ -3757,12 +3816,13 @@ function applyHtmlOutline(headings) {
   if (outlineTree.length) renderOutlineTree();
   else $("outlineList").innerHTML = '<span class="outline-empty">Este documento no tiene secciones.</span>';
 }
-async function openHtmlStored(rec, superseded = () => false) {
+async function openHtmlStored(rec, superseded = () => false, { initialMode = null } = {}) {
   flushReadingSession(true);
   flushNotebook();
   setStickyPlacement(false);
   if (activeStickyId) closeStickyEditor();
-  const source = decodeHtml(await rec.blob.arrayBuffer());
+  const bytes = await rec.blob.arrayBuffer();
+  const source = decodeHtml(bytes);
   if (superseded()) return;
   const meta = htmlExtractMeta(source);
   const title = htmlTitle(source);
@@ -3795,12 +3855,14 @@ async function openHtmlStored(rec, superseded = () => false) {
   document.body.classList.add("has-doc", "is-html-doc");
   if ($("htmlModeSwitch")) $("htmlModeSwitch").hidden = false;
   htmlState.source = source;
+  htmlState.encoding = htmlEncoding(bytes);
+  htmlState.crlf = source.includes("\r\n");
   htmlState.title = title || libraryDisplayName(rec.name);
   htmlState.headings = meta.headings;
   htmlState.ratio = Math.min(1, Math.max(0, Number(getJSON(key(rec.id, "html-position"), null)?.ratio) || 0));
   htmlState.zoom = Math.min(HTML_ZOOM_MAX, Math.max(HTML_ZOOM_MIN, Number(kv.getItem(key(rec.id, "html-zoom"))) || 1));
   $("docTitle").textContent = bookCustomTitle(rec.id) || htmlState.title;
-  $("docMeta").textContent = "HTML · guardado localmente";
+  $("docMeta").textContent = `HTML · ${rec.handle ? "en tu ordenador" : "guardado localmente"}`;
   $("pageStatus").textContent = "Documento HTML";
   $("pageStatus").hidden = false;
   $("pageTotal").textContent = "";
@@ -3813,7 +3875,7 @@ async function openHtmlStored(rec, superseded = () => false) {
   $("pageScrubber").disabled = true;
   // Índice: los encabezados h1–h3 de la página.
   applyHtmlOutline(meta.headings);
-  const initialView = kv.getItem(key(rec.id, "html-view")) === "reflow" ? "reflow" : "original";
+  const initialView = initialMode === "code" ? "code" : kv.getItem(key(rec.id, "html-view")) === "reflow" ? "reflow" : "original";
   if (initialView === "reflow") ensureHtmlReadable(meta);
   else {
     const prepareIdle = () => currentBook?.id === rec.id && ensureHtmlReadable();
@@ -3821,7 +3883,8 @@ async function openHtmlStored(rec, superseded = () => false) {
     else setTimeout(prepareIdle, 400);
   }
   applyReflowPreferences();
-  setHtmlView(initialView);
+  await setHtmlView(initialView);
+  if (superseded()) return;
   renderBookmarks();
   updateBookmarkButton();
   renderAnnotationList();
@@ -3830,25 +3893,114 @@ async function openHtmlStored(rec, superseded = () => false) {
   document.body.classList.remove("sidebar-open");
   markReadingActivity();
 }
-// «original» o «reflow» (Lectura). El marco se conserva al pasar a Lectura,
-// así volver a «Original» es instantáneo.
-function setHtmlView(mode) {
+// ---- Vista «Código» de los HTML ----
+// El mismo editor que el resto de archivos. `htmlState.source` sigue lo que se
+// escribe, así «Original» y «Lectura» enseñan los cambios aunque no estén
+// guardados; el editor conserva el borrador al cambiar de vista.
+function htmlDraftDirty() {
+  return Boolean(currentBook?.kind === "html" && codeWorkspace.docId === currentBook.id && codeWorkspace.editor?.isDirty());
+}
+function noteHtmlEdit(source) {
+  htmlState.source = source;
+  htmlState.stale = true;
+  htmlState.readableReady = false;
+  clearTimeout(codeWorkspace.outlineTimer);
+  codeWorkspace.outlineTimer = setTimeout(() => {
+    if (!codeWorkspace.active || currentBook?.id !== codeWorkspace.docId) return;
+    htmlState.headings = htmlExtractMeta(htmlState.source).headings;
+    applyHtmlOutline(htmlState.headings);
+  }, 280);
+}
+function noteHtmlSaved(source, payload) {
+  htmlState.encoding = { encoding: "utf-8", bom: payload.startsWith("\ufeff") };
+  const title = htmlTitle(source);
+  if (title) currentBook.title = title;
+  htmlState.title = title || libraryDisplayName(currentBook.name);
+  $("docTitle").textContent = bookCustomTitle(currentBook.id) || htmlState.title;
+}
+function showHtmlCode() {
+  const host = $("codeWorkspace");
+  const editor = ensureCodeEditor(codeWorkspace.mod);
+  host.hidden = false;
+  $("reflowReader").hidden = true;
+  if (htmlState.frame) htmlState.frame.hidden = true;
+  $("viewer").scrollTop = 0;
+  $("progressBar").style.width = "0";
+  codeWorkspace.active = true;
+  if (codeWorkspace.docId === currentBook.id) return editor.refresh();
+  codeWorkspace.docId = currentBook.id;
+  codeWorkspace.kind = "html";
+  codeWorkspace.langId = "xml";
+  editor.load({ value: htmlState.source.replace(/\r\n?/g, "\n"), name: currentBook.name, kind: "html", mode: "code" });
+}
+function leaveHtmlCode() {
+  clearTimeout(codeWorkspace.outlineTimer);
+  codeWorkspace.editor?.setSearch(null, -1);
+  codeWorkspace.active = false;
+  $("codeWorkspace").hidden = true;
+  if (!htmlState.stale) return;
+  // La página cambió: el marco y el índice se rehacen con lo escrito.
+  htmlState.stale = false;
+  htmlState.frame?.remove();
+  htmlState.frame = null;
+  htmlState.frameReady = false;
+  htmlState.headings = htmlExtractMeta(htmlState.source).headings;
+  applyHtmlOutline(htmlState.headings);
+  if (htmlDraftDirty()) toast("Con los cambios sin guardar (Ctrl+S para guardarlos)");
+}
+// Línea del código donde está el encabezado h1–h3 número `index`.
+function htmlHeadingLine(source, index) {
+  const blank = (text) => text.replace(/[^\n]/g, " ");
+  const clean = source.replace(/<!--[\s\S]*?-->|<(script|style|template|textarea|title)\b[\s\S]*?<\/\1\s*>/gi, blank);
+  const pattern = /<h[1-3](?=[\s>])/gi;
+  let match;
+  for (let i = 0; (match = pattern.exec(clean)); i++) if (i === index) return clean.slice(0, match.index).split("\n").length;
+  return 0;
+}
+// «original», «reflow» (Lectura) o «code» (Código). El editor se carga la
+// primera vez que hace falta; si mientras tanto se elige otra vista, gana la última.
+async function setHtmlView(mode) {
   if (currentBook?.kind !== "html") return;
-  const original = mode !== "reflow";
-  htmlState.view = original ? "original" : "reflow";
-  kv.setItem(key(currentBook.id, "html-view"), htmlState.view);
-  reflowMode = !original;
-  document.body.classList.toggle("reflow-mode", !original);
+  const token = ++htmlState.viewToken;
+  if (mode === "code" && !codeWorkspace.mod) {
+    try {
+      const mod = await loadCodeEditorModule();
+      codeWorkspace.mod = mod;
+    } catch (error) {
+      console.error("No se pudo cargar el editor", error);
+      toast("No se pudo cargar el editor");
+      if (token === htmlState.viewToken && !htmlState.frame && htmlState.view === "original") applyHtmlView("original");
+      return;
+    }
+    if (token !== htmlState.viewToken) return;
+  }
+  applyHtmlView(mode);
+}
+// «Original» o «Lectura». El marco se conserva al pasar a Lectura,
+// así volver a «Original» es instantáneo.
+function applyHtmlView(mode) {
+  const code = mode === "code";
+  const reflow = mode === "reflow";
+  const original = !code && !reflow;
+  const leavingCode = codeWorkspace.active && !code;
+  htmlState.view = code ? "code" : reflow ? "reflow" : "original";
+  if (leavingCode) leaveHtmlCode();
+  // Al reabrir se vuelve a la última vista de lectura, no al código.
+  if (!code) kv.setItem(key(currentBook.id, "html-view"), htmlState.view);
+  reflowMode = reflow;
+  document.body.classList.toggle("reflow-mode", reflow);
+  document.body.classList.toggle("is-code-doc", code);
   document.body.classList.toggle("html-original", original);
-  $("reflowReader").hidden = original;
-  $("reflowControls").hidden = original;
-  document.querySelectorAll("[data-reading-mode]").forEach((button) => button.classList.toggle("active", (button.dataset.readingMode === "reflow") === !original));
+  $("reflowReader").hidden = !reflow;
+  $("reflowControls").hidden = !reflow;
+  document.querySelectorAll("[data-reading-mode]").forEach((button) => button.classList.toggle("active", button.dataset.readingMode === currentReadingMode()));
   document.querySelectorAll("#htmlModeSwitch [data-html-view]").forEach((button) => {
-    const active = (button.dataset.htmlView === "reflow") === !original;
+    const active = button.dataset.htmlView === htmlState.view;
     button.setAttribute("aria-checked", String(active));
     button.classList.toggle("active", active);
   });
-  if (original) {
+  if (code) showHtmlCode();
+  else if (original) {
     if (!htmlState.frame) {
       const frame = document.createElement("iframe");
       frame.className = "html-frame";
@@ -3895,7 +4047,7 @@ function setHtmlView(mode) {
       viewer.scrollTop = (viewer.scrollHeight - viewer.clientHeight) * htmlState.ratio;
     });
   }
-  updateHtmlProgress();
+  if (!code) updateHtmlProgress();
   if (searchRawQuery && searchRegex && searchScope === "document") {
     searchSignature = "";
     search(searchRawQuery);
@@ -3938,6 +4090,12 @@ function noteHtmlScroll(ratio) {
   markReadingActivity();
 }
 function goToHtmlSection(node) {
+  if (htmlState.view === "code") {
+    const line = htmlHeadingLine(htmlState.source, node.headingIndex);
+    if (line) codeWorkspace.editor?.jumpToLine(line);
+    else toast("Esa sección la crea un script: no está escrita en el código");
+    return;
+  }
   if (htmlState.view === "original") htmlState.frame?.contentWindow?.postMessage({ paperHtml: "go", index: node.headingIndex, smooth: true }, "*");
   else scrollEpubTo(node.anchor, { smooth: true });
 }
@@ -3961,6 +4119,8 @@ function isCurrentBookmarked() {
 function goToHtmlRatio(ratio) {
   if (currentBook?.kind !== "html") return;
   const target = Math.min(1, Math.max(0, Number(ratio) || 0));
+  // Los marcadores son posiciones de la página, no del código.
+  if (htmlState.view === "code") setHtmlView("original");
   if (htmlState.view === "original") {
     if (htmlState.frameReady && htmlState.frame?.contentWindow) {
       htmlState.frame.contentWindow.postMessage({ paperHtml: "restore", ratio: target }, "*");
@@ -3977,8 +4137,7 @@ function goToHtmlRatio(ratio) {
 $("htmlModeSwitch")?.addEventListener("click", (event) => {
   const button = event.target.closest("[data-html-view]");
   if (!button || currentBook?.kind !== "html") return;
-  setHtmlView(button.dataset.htmlView);
-  updateViewMenu();
+  setHtmlView(button.dataset.htmlView).then(updateViewMenu);
 });
 // Mensajes del marco «Original»: solo del marco de este documento y solo los
 // que el puente envía (avance, búsqueda, encabezados, atajos y «listo»).
@@ -3995,6 +4154,10 @@ window.addEventListener("message", (event) => {
       const pending = htmlState.pendingFind;
       htmlState.pendingFind = null;
       frame.contentWindow.postMessage(pending, "*");
+    }
+    if (htmlState.pendingPrint) {
+      htmlState.pendingPrint = false;
+      frame.contentWindow.postMessage({ paperHtml: "print" }, "*");
     }
   } else if (event.data.paperHtml === "scroll" && htmlState.view === "original") {
     noteHtmlScroll(Number(event.data.ratio));
@@ -4114,7 +4277,7 @@ async function openStored(id, { record = null, savePromise = null, initialMode =
     if (rec.kind !== "html") closeHtmlView();
     if (rec.kind !== "markdown" && rec.kind !== "code") closeCodeWorkspace();
     if (rec.kind === "html") {
-      await openHtmlStored(rec, superseded);
+      await openHtmlStored(rec, superseded, { initialMode });
       return;
     }
     if (rec.kind === "markdown") {
@@ -6042,7 +6205,8 @@ function paletteActions() {
     { icon: "⛓", title: "Desvincular una carpeta del ordenador", keys: "quitar carpeta ordenador desvincular desenlazar", when: linkedRoots.size > 0, run: chooseUnlink },
     { icon: "＋", title: "Añadir PDF, EPUB, HTML, Markdown o código", keys: "importar subir abrir archivo nuevo libro epub html web pagina latex python codigo", run: () => $("fileInput").click() },
     { icon: "✎", title: "Nuevo documento en blanco…", keys: "crear archivo markdown latex python codigo notas nuevo", run: () => createNewTextDocument(currentBook ? bookFolder(currentBook.id) : currentLibraryFolder()) },
-    { icon: "💾", title: "Guardar cambios del documento", keys: "guardar salvar disco editar", shortcut: ["Ctrl", "S"], when: codeWorkspace.active, run: () => saveEditableDocument() },
+    { icon: "✎", title: htmlState.view === "code" ? "Ver la página (Original)" : "Editar el código HTML", keys: "codigo fuente html editar editor modificar source original", when: currentBook?.kind === "html", run: () => setReadingMode(htmlState.view === "code" ? "pdf" : "code") },
+    { icon: "💾", title: "Guardar cambios del documento", keys: "guardar salvar disco editar", shortcut: ["Ctrl", "S"], when: codeWorkspace.active || htmlDraftDirty(), run: () => saveEditableDocument() },
     { icon: "⇄", title: "Buscar y reemplazar en el editor", keys: "reemplazar sustituir buscar codigo markdown", shortcut: ["Ctrl", "H"], when: codeWorkspace.active, run: () => codeWorkspace.editor?.openReplace() },
     { icon: "⌕", title: "Cambiar de documento reciente", keys: "abrir archivo rapido switcher documentos recientes carpeta", shortcut: ["Ctrl", "O"], run: () => openPalette("", "search") },
     { icon: "⤒", title: "Ir a la primera página", shortcut: ["Inicio"], when: hasPdf, run: () => jumpToPage(1) },
@@ -6235,13 +6399,16 @@ function buildPaletteItems(query) {
         push("En este documento", [{ icon: "!", title: "Expresión regular no válida", subtitle: "Revisa el patrón o desactiva .*", run: () => {} }]);
       }
     } else if (isTextBook(currentBook)) {
-      if (currentBook.kind === "html") ensureHtmlReadable();
+      const htmlCode = currentBook.kind === "html" && codeWorkspace.active;
+      if (currentBook.kind === "html" && !htmlCode) ensureHtmlReadable();
       const regex = buildSearchRegex(raw);
       if (regex) {
         const searchable =
           currentBook.kind === "markdown" && codeWorkspace.active && codeWorkspace.editor?.getMode() === "preview"
             ? $("codeWorkspace")?.querySelector(".ce-preview-pane")?.textContent || markdownContent
-            : markdownContent;
+            : htmlCode
+              ? htmlState.source
+              : markdownContent;
         const found = collectPageMatches(searchable, regex, 1);
         const entries = found.slice(0, 7).map((hit, occurrence) => ({
           icon: "¶",
@@ -7313,7 +7480,7 @@ function toggleZoomMenu(event) {
   event?.stopPropagation();
   const menu = $("zoomMenu");
   // En la página HTML original, pulsar el porcentaje vuelve al 100 %.
-  if (currentBook?.kind === "html" && !reflowMode) return setHtmlZoom(1);
+  if (currentBook?.kind === "html" && !reflowMode) return htmlState.view === "code" ? undefined : setHtmlZoom(1);
   if (!pdfDoc) return;
   if (reflowMode) return toast("En modo lectura, usa A− / A+ para el tamaño del texto");
   if (!menu.hidden) return closeZoomMenu();
@@ -10965,6 +11132,7 @@ async function zoom(delta, anchor = null) {
   return setZoom(scale + delta, anchor);
 }
 function changeReaderZoom(delta) {
+  if (currentBook?.kind === "html" && htmlState.view === "code") return;
   if (currentBook?.kind === "html" && !reflowMode) return setHtmlZoom(htmlState.zoom + delta);
   if (!pdfDoc && currentBook?.kind !== "html") return;
   if (!reflowMode) return zoom(delta);
@@ -11995,7 +12163,9 @@ async function printablePdfBytes() {
 }
 async function printDocument() {
   if (currentBook?.kind === "html") {
-    if (htmlState.view === "original") htmlState.frame?.contentWindow?.postMessage({ paperHtml: "print" }, "*");
+    if (htmlState.view === "code") await setHtmlView("original");
+    if (htmlState.view === "original" && !htmlState.frameReady) htmlState.pendingPrint = true;
+    else if (htmlState.view === "original") htmlState.frame?.contentWindow?.postMessage({ paperHtml: "print" }, "*");
     else window.print();
     return;
   }
@@ -15886,12 +16056,12 @@ async function search(query, { page = 0, occurrence = 0 } = {}) {
   searchMatches = [];
   searchIndex = -1;
   if (!pdfDoc && isTextBook(currentBook)) {
-    if (codeWorkspace.active && (currentBook.kind === "markdown" || currentBook.kind === "code")) {
+    if (codeWorkspace.active) {
       const mode = codeWorkspace.editor?.getMode();
       const preview = $("codeWorkspace")?.querySelector(".ce-preview-pane");
       if (mode === "code" || mode === "split") {
         clearReflowSearchMarks(preview);
-        searchMatches = collectPageMatches(markdownContent, regex, 1).map((m, hitIndex) => ({
+        searchMatches = collectPageMatches(currentBook.kind === "html" ? htmlState.source : markdownContent, regex, 1).map((m, hitIndex) => ({
           ...m,
           kind: currentBook.kind,
           hitIndex,
@@ -16052,7 +16222,7 @@ async function openSearchMatch(index) {
     searchQuery = searchRawQuery.toLowerCase();
   }
   if ((match.kind === "html" || match.kind === "epub" || match.kind === "markdown" || match.kind === "code") && isTextBook(currentBook) && !match.docId) {
-    if (codeWorkspace.active && (currentBook.kind === "markdown" || currentBook.kind === "code")) {
+    if (codeWorkspace.active) {
       const mode = codeWorkspace.editor?.getMode();
       if (mode === "code" || mode === "split") {
         codeWorkspace.editor?.setSearch(searchRegex, match.hitIndex ?? index);
@@ -16529,6 +16699,7 @@ function mainMenuSections() {
     ] },
     { title: "Vista", items: [
       { id: "reflow", icon: "type", label: reflowMode ? (hasPdf ? "Ver el PDF original" : "Ver original") : "Modo lectura", when: hasPdf || currentBook?.kind === "html", active: reflowMode, run: () => setReadingMode(reflowMode ? "pdf" : "reflow") },
+      { id: "html-code", icon: "pen", label: htmlState.view === "code" ? "Ver original" : "Editar el código", when: currentBook?.kind === "html", active: htmlState.view === "code", run: () => setReadingMode(htmlState.view === "code" ? "pdf" : "code") },
       { id: "themes", icon: "textSize", label: "Temas y ajustes", when: hasDoc, run: openThemeSheet },
       { id: "split", icon: "split", label: splitOpen() ? "Cerrar la vista dividida" : "Vista dividida", keys: ["D"], when: hasDoc && window.innerWidth >= SPLIT_MIN_VIEWPORT, active: splitOpen(), run: toggleSplitView },
       { id: "rotate", icon: "rotate", label: "Girar páginas", keys: ["R"], when: pdfView, run: () => $("rotateBtn").click() },
@@ -17177,9 +17348,13 @@ function closeThemeSheet() {
   document.body.classList.remove("theme-sheet-open");
   return true;
 }
+function currentReadingMode() {
+  if (currentBook?.kind === "html" && htmlState.view === "code") return "code";
+  return reflowMode ? "reflow" : "pdf";
+}
 async function setReadingMode(mode) {
   if (currentBook?.kind === "html") {
-    setHtmlView(mode);
+    await setHtmlView(mode);
     return;
   }
   reflowMode = mode === "reflow";
@@ -17229,7 +17404,9 @@ function updateViewMenu() {
   $("viewModeSection").hidden = (textBook && currentBook?.kind !== "html") || !currentBook;
   const originalLabel = menu.querySelector('[data-reading-mode="pdf"]')?.lastChild;
   if (originalLabel?.nodeType === Node.TEXT_NODE) originalLabel.nodeValue = currentBook?.kind === "html" ? "Original" : "PDF original";
-  menu.querySelectorAll("[data-reading-mode]").forEach((button) => button.setAttribute("aria-checked", String((button.dataset.readingMode === "reflow") === reflowMode)));
+  menu.querySelectorAll("[data-reading-mode]").forEach((button) => button.setAttribute("aria-checked", String(button.dataset.readingMode === currentReadingMode())));
+  const codeButton = menu.querySelector('[data-reading-mode="code"]');
+  if (codeButton) codeButton.hidden = currentBook?.kind !== "html";
   menu.querySelectorAll("[data-view-mode]").forEach((button) => button.setAttribute("aria-checked", String(button.dataset.viewMode === viewMode)));
   menu.querySelectorAll("[data-reader-margin]").forEach((button) => button.setAttribute("aria-checked", String(button.classList.contains("active"))));
   menu.querySelectorAll("[data-draw-engine]").forEach((button) => button.setAttribute("aria-checked", String(button.dataset.drawEngine === motorElegido())));
@@ -17604,7 +17781,7 @@ window.addEventListener("keydown", (e) => {
     openPalette("", "search");
     return;
   }
-  if (commandKey && !e.altKey && e.key.toLowerCase() === "s" && codeWorkspace.active) {
+  if (commandKey && !e.altKey && e.key.toLowerCase() === "s" && (codeWorkspace.active || htmlDraftDirty())) {
     e.preventDefault();
     saveEditableDocument();
     return;
@@ -18005,7 +18182,7 @@ document.addEventListener("visibilitychange", () => {
 readingStatsRefreshTimer = setInterval(() => flushReadingSession(false), 15_000);
 
 window.addEventListener("beforeunload", (event) => {
-  if (codeWorkspace.active && codeWorkspace.editor?.isDirty()) {
+  if ((codeWorkspace.active && codeWorkspace.editor?.isDirty()) || htmlDraftDirty()) {
     event.preventDefault();
     event.returnValue = "";
   }

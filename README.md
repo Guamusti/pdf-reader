@@ -137,6 +137,12 @@ Incluye:
 - **Documentos HTML** (`.html`, `.htm`, `.xhtml`): páginas guardadas, informes y exportaciones se añaden como cualquier documento. Dos vistas en el menú «Vista»: **Original**, la página tal cual (con su CSS y sus scripts) en un marco aislado sin acceso a la biblioteca ni a las notas; y **Lectura**, solo el texto, limpio, con los temas y ajustes de la app. Índice a partir de los encabezados, posición recordada en las dos vistas, distintivo y filtro «HTML» en la biblioteca y respeto de codificaciones antiguas (windows-1252, ISO-8859-1). Las imágenes y hojas de estilo enlazadas con rutas relativas no se cargan (el archivo llega solo, sin su carpeta): para conservarlas, guarda la página como «archivo único».
 - **PDF pesados**: tras abrir por trozos, el resto del archivo se lee en bloques grandes en segundo plano, y las hojas que tardan en dibujarse (planos con muchas capas e imágenes) se guardan ya dibujadas para volver a ellas al instante.
 
+### Novedades v17: editar HTML y crear archivos sin sustos
+
+- **Vista «Código»** en los documentos HTML, junto a «Original» y «Lectura» (pie de página, menú «Vista», menú «⋯» o Ctrl+K): el mismo editor que el resto de archivos, con resaltado, buscar y reemplazar y Ctrl+S. «Original» y «Lectura» enseñan lo escrito aunque aún no se haya guardado. Las páginas en codificaciones antiguas se guardan en UTF-8 con la declaración corregida.
+- **Un HTML nuevo se abre en «Código»**, listo para escribir.
+- **Crear un archivo nunca sustituye a otro**: si el nombre ya existe en la carpeta, se abre el que había; y dos archivos que nacen iguales (por ejemplo, dos `.py` vacíos) son documentos distintos.
+
 ### Pruebas
 
 ```bash

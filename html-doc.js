@@ -15,19 +15,41 @@ export function isHtmlFile(file) {
 // Bytes → texto respetando la codificación declarada (BOM, <meta charset> o
 // http-equiv). Muchas páginas antiguas están en windows-1252 o ISO-8859-1:
 // leídas como UTF-8 salen las tildes rotas.
-export function decodeHtml(buffer) {
+const META_CHARSET = /(<meta[^>]+charset\s*=\s*["']?\s*)([\w-]+)/i;
+export function htmlEncoding(buffer) {
   const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
-  if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) return new TextDecoder("utf-8").decode(bytes);
-  if (bytes[0] === 0xff && bytes[1] === 0xfe) return new TextDecoder("utf-16le").decode(bytes);
-  if (bytes[0] === 0xfe && bytes[1] === 0xff) return new TextDecoder("utf-16be").decode(bytes);
-  const head = new TextDecoder("latin1").decode(bytes.subarray(0, 2048));
-  const declared = head.match(/<meta[^>]+charset\s*=\s*["']?\s*([\w-]+)/i)?.[1];
+  if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) return { encoding: "utf-8", bom: true };
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) return { encoding: "utf-16le", bom: true };
+  if (bytes[0] === 0xfe && bytes[1] === 0xff) return { encoding: "utf-16be", bom: true };
+  const declared = new TextDecoder("latin1").decode(bytes.subarray(0, 2048)).match(META_CHARSET)?.[2];
   if (declared && !/^utf-?8$/i.test(declared)) {
     try {
-      return new TextDecoder(declared).decode(bytes);
+      return { encoding: new TextDecoder(declared).encoding, bom: false };
     } catch {}
   }
-  return new TextDecoder("utf-8").decode(bytes);
+  if (!declared) {
+    // Sin declarar y con bytes que no son UTF-8: como los navegadores, windows-1252.
+    try {
+      new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    } catch {
+      return { encoding: "windows-1252", bom: false };
+    }
+  }
+  return { encoding: "utf-8", bom: false };
+}
+export function decodeHtml(buffer) {
+  const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+  return new TextDecoder(htmlEncoding(bytes).encoding).decode(bytes);
+}
+// Texto listo para guardar en UTF-8. Corrige la codificación declarada; si no
+// hay ninguna y el archivo la llevaba en el BOM o no era UTF-8, pone un BOM.
+export function encodeHtml(source, original = null) {
+  const head = source.slice(0, 2048);
+  const fixed = head
+    .replace(META_CHARSET, (match, before, charset) => (/^utf-?8$/i.test(charset) ? match : `${before}utf-8`))
+    .replace(/^(\s*<\?xml[^>]*\bencoding\s*=\s*["'])([\w-]+)/i, (match, before, charset) => (/^utf-?8$/i.test(charset) ? match : `${before}UTF-8`));
+  const needsBom = !META_CHARSET.test(fixed) && Boolean(original && (original.bom || original.encoding !== "utf-8"));
+  return `${needsBom ? "\ufeff" : ""}${fixed}${source.slice(2048)}`;
 }
 
 const ENTITIES = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };

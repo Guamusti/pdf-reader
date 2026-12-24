@@ -634,6 +634,7 @@ html.ui4 .search-nav .search-clear .ui-icon { width: 14px; height: 14px; }
 /* ---- 25. Controles adaptados en documentos HTML ------------------------ */
 html.ui4 .html-mode-switch { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border-radius: var(--r-sm); background: var(--soft-2); }
 html.ui4 .html-mode-switch[hidden] { display: none !important; }
+.view-menu .vm-segmented button[hidden] { display: none !important; }
 html.ui4 .html-mode-switch button { min-height: 30px; padding: 0 11px; border: 0; border-radius: calc(var(--r-sm) - 2px); background: transparent; color: var(--muted); font: 600 12.5px/1 var(--font-ui); cursor: pointer; transition: background .14s var(--ease), color .14s var(--ease); }
 html.ui4 .html-mode-switch button:hover { color: var(--text); }
 html.ui4 .html-mode-switch button[aria-checked="true"] { background: var(--surface-solid); color: var(--text); box-shadow: var(--shadow-1); }
@@ -675,6 +676,8 @@ html.ui4 body.is-code-doc .toolbar-nav :is(.nav-history, .nav-divider, #toolbarP
 html.ui4 body.is-code-doc #toolbarPageCount { padding: 0 10px; font-size: 12.5px; color: var(--muted); }
 html.ui4 body.is-code-doc .footer :is(#prevBtn, #nextBtn, .page-scrubber, #thumbBtn, #rotateBtn, #fitBtn) { display: none !important; }
 html.ui4 body.is-code-doc .footer .center { gap: 0 !important; }
+html.ui4 body.is-code-doc.is-html-doc .footer .right :is(#zoomOut, #zoomLabel, #zoomIn) { display: none !important; }
+@media (max-width: 560px) { html.ui4 body.is-code-doc.is-html-doc #pageStatus { display: block; max-width: 104px; white-space: nowrap; } }
 html.ui4 body.is-code-doc #structureSection, html.ui4 body.is-code-doc #sidebarRefsTab { display: none !important; }
 html.ui4 .code-workspace { width: 100%; height: 100%; display: flex; flex-direction: column; min-height: 0; background: var(--bg); color: var(--text); }
 html.ui4 .code-workspace[hidden] { display: none !important; }

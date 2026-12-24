@@ -1,7 +1,7 @@
 // Documentos HTML: detección, codificación, título y marco «Original». node --test tests/
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { isHtmlFile, decodeHtml, htmlTitle, originalHtmlDocument, looksScriptRendered, validHtmlStorage, BRIDGE_ATTR, FRAME_SANDBOX } from "../html-doc.js";
+import { isHtmlFile, decodeHtml, encodeHtml, htmlEncoding, htmlTitle, originalHtmlDocument, looksScriptRendered, validHtmlStorage, BRIDGE_ATTR, FRAME_SANDBOX } from "../html-doc.js";
 
 test("reconoce archivos HTML por extensión o tipo", () => {
   assert.ok(isHtmlFile({ name: "informe.HTML" }));
@@ -78,4 +78,23 @@ test("el puente incluye búsqueda, encabezados, impresión y atajos y compila li
   for (const token of ["findResult", "findClear", "findGo", "headings", "shortcut", "print", "data-paper-hit"]) {
     assert.ok(script.includes(token), token);
   }
+});
+
+test("guardar en UTF-8 sin romper las tildes de páginas antiguas", () => {
+  const latin1 = (text) => Uint8Array.from(text, (ch) => ch.charCodeAt(0));
+  const roundTrip = (bytes) => {
+    const payload = encodeHtml(decodeHtml(bytes), htmlEncoding(bytes));
+    return [payload, decodeHtml(new Uint8Array(Buffer.from(payload, "utf8")))];
+  };
+  const [declared, again] = roundTrip(latin1('<meta charset="iso-8859-1"><p>España</p>'));
+  assert.equal(declared, '<meta charset="utf-8"><p>España</p>');
+  assert.equal(again, declared);
+  // Sin declarar y en windows-1252: se lee bien y al guardar lleva BOM.
+  const [undeclared, reread] = roundTrip(latin1("<p>Año</p>"));
+  assert.equal(undeclared, "\ufeff<p>Año</p>");
+  assert.equal(reread, "<p>Año</p>");
+  // Lo que ya era UTF-8 no se toca.
+  const plain = Buffer.from('<meta charset="UTF-8"><p>Año</p>');
+  assert.equal(roundTrip(plain)[0], '<meta charset="UTF-8"><p>Año</p>');
+  assert.equal(roundTrip(Buffer.from("<p>Año</p>"))[0], "<p>Año</p>");
 });

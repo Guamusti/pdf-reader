@@ -40,6 +40,9 @@ const LANG_MAP = {
   yaml: { id: "yaml", label: "YAML", badge: "YAML" },
   yml: { id: "yaml", label: "YAML", badge: "YML" },
   xml: { id: "xml", label: "XML", badge: "XML" },
+  html: { id: "xml", label: "HTML", badge: "HTML" },
+  htm: { id: "xml", label: "HTML", badge: "HTML" },
+  xhtml: { id: "xml", label: "XHTML", badge: "HTML" },
   toml: { id: "yaml", label: "TOML", badge: "TOML" },
   ini: { id: "yaml", label: "INI", badge: "INI" },
   sql: { id: "sql", label: "SQL", badge: "SQL" },
@@ -59,7 +62,7 @@ export function isCodeFileName(name = "") {
 export function detectCodeLanguage(name = "") {
   const raw = String(name || "").toLowerCase().trim();
   const ext = raw.includes(".") ? raw.match(/\.([a-z0-9]+)$/)?.[1] || "" : raw;
-  const aliases = { python: "py", javascript: "js", typescript: "ts", latex: "tex", rust: "rs", golang: "go", csharp: "cs", shell: "sh", html: "xml", plaintext: "txt", text: "txt" };
+  const aliases = { python: "py", javascript: "js", typescript: "ts", latex: "tex", rust: "rs", golang: "go", csharp: "cs", shell: "sh", plaintext: "txt", text: "txt" };
   const key = aliases[ext] || ext;
   return LANG_MAP[key] || { id: "plain", label: "Texto", badge: ext ? ext.slice(0, 4).toUpperCase() : "TXT" };
 }
@@ -805,6 +808,14 @@ export function createCodeEditor(host, options = {}) {
     markSaved(value = state.value) {
       state.savedValue = value;
       updateDirtyUi();
+      emitCursor();
+    },
+    // Cambia el texto como si se hubiera escrito (queda «Sin guardar»).
+    replaceValue(value) {
+      applyValue(String(value ?? ""), Math.min(textarea.selectionStart, String(value ?? "").length));
+    },
+    refresh() {
+      updateModesUi();
       emitCursor();
     },
     getMode: () => state.mode,
