@@ -5127,7 +5127,20 @@ function rasterKey(pageNumber, viewport, dpr) {
 const HEAVY_RASTER_MS = 400;
 const HEAVY_RASTER_PIXELS = IS_IOS ? 12_000_000 : 40_000_000;
 const heavyRasterCache = new Map();
-function rememberHeavyRaster(cacheKey, canvas, ms) {
+// Solo se asocia al lienzo lo que realmente se presentó. Las miniaturas,
+// las comparaciones y los intentos cancelados nunca sustituyen estos datos.
+const dibujosVisibles = new WeakMap();
+function datosDibujo(tarea, elegido, inicio) {
+  const motor = tarea.motor || "pdfjs";
+  const motivo = elegido === "lince" && motor === "pdfjs"
+    ? tarea.motivoRespaldo || (isXfaDocument() ? "Formulario XFA gestionado por pdf.js" : "Lince no está disponible en este navegador")
+    : null;
+  return { motor, elegido, motivo, ms: performance.now() - inicio };
+}
+function rememberHeavyRaster(cacheKey, canvas, dibujo) {
+  const { ms } = dibujo;
+  const version = layersVersion;
+  const libro = currentBook?.id;
   if (ms < HEAVY_RASTER_MS || !canvas.width || !canvas.height || typeof createImageBitmap !== "function") return;
   const pixels = canvas.width * canvas.height;
   if (pixels > HEAVY_RASTER_PIXELS / 2) return;
@@ -5135,8 +5148,9 @@ function rememberHeavyRaster(cacheKey, canvas, ms) {
   // puede vaciar o reutilizar.
   createImageBitmap(canvas)
     .then((bitmap) => {
+      if (version !== layersVersion || libro !== currentBook?.id) return bitmap.close();
       forgetHeavyRaster(cacheKey);
-      heavyRasterCache.set(cacheKey, { bitmap, ms, pixels });
+      heavyRasterCache.set(cacheKey, { bitmap, dibujo, pixels });
       let total = 0;
       for (const entry of heavyRasterCache.values()) total += entry.pixels;
       for (const [oldKey, entry] of heavyRasterCache) {
@@ -5163,10 +5177,7 @@ function heavyRaster(cacheKey) {
   // Lo más reciente, al final: es lo último que se descarta.
   heavyRasterCache.delete(cacheKey);
   heavyRasterCache.set(cacheKey, entry);
-  // startedAt conserva lo que costó dibujarla: el resto del lector sigue
-  // tratándola como la página pesada que es (p. ej., al decidir si se
-  // pre-dibuja la siguiente o cuánto esperar para afinar el detalle).
-  return { bitmap: entry.bitmap, canvas: null, task: { cancel() {} }, promise: Promise.resolve(), done: true, startedAt: performance.now() - entry.ms };
+  return { bitmap: entry.bitmap, canvas: null, task: { cancel() {} }, promise: Promise.resolve(), done: true, dibujo: { ...entry.dibujo, cache: true } };
 }
 function startPageRaster(page, viewport, dpr, prioridad = "visible") {
   const cacheKey = rasterKey(page.pageNumber, viewport, dpr);
@@ -5178,14 +5189,17 @@ function startPageRaster(page, viewport, dpr, prioridad = "visible") {
   // En un formulario rellenable los campos van en su propia capa (HTML): el
   // lienzo no los dibuja para que no se vea el valor dos veces.
   const params = pageRenderParams({ canvasContext: canvas.getContext("2d"), viewport, prioridad, transform: [dpr, 0, 0, dpr, 0, 0] });
+  const elegido = motorElegido();
+  const inicio = performance.now();
   const task = page.render(params);
-  const raster = { canvas, task, promise: task.promise, done: false, startedAt: performance.now() };
+  const raster = { canvas, task, promise: task.promise, done: false };
   const bookId = currentBook?.id;
   task.promise.then(
     () => {
       raster.done = true;
+      raster.dibujo = { ...datosDibujo(task, elegido, inicio), libro: bookId, pagina: page.pageNumber, precarga: prioridad === "precarga" };
       // Si entretanto cambió el documento o las capas, la imagen ya no vale.
-      if (currentBook?.id === bookId && raster.layersVersion === layersVersion) rememberHeavyRaster(cacheKey, canvas, performance.now() - raster.startedAt);
+      if (currentBook?.id === bookId && raster.layersVersion === layersVersion) rememberHeavyRaster(cacheKey, canvas, raster.dibujo);
     },
     () => {},
   );
@@ -5228,7 +5242,10 @@ function commitRaster(target, raster, viewport) {
   target.height = source.height;
   target.style.width = `${viewport.width}px`;
   target.style.height = `${viewport.height}px`;
-  if (source.width && source.height) target.getContext("2d").drawImage(source, 0, 0);
+  if (source.width && source.height) {
+    target.getContext("2d").drawImage(source, 0, 0);
+    dibujosVisibles.set(target, raster.dibujo);
+  }
   if (raster.canvas) {
     raster.canvas.width = 0;
     raster.canvas.height = 0;
@@ -5376,7 +5393,7 @@ async function renderPageGraphics(pageNumber, targets, token) {
     throw error;
   }
   stopMirror();
-  lastRenderMs = performance.now() - raster.startedAt;
+  lastRenderMs = raster.dibujo.ms;
   if (pageNumber === currentPage) scheduleSnapshot();
   if (token !== undefined && token !== renderToken) {
     releaseRaster(raster);
@@ -8369,7 +8386,7 @@ async function performPageRender(num, options = {}, requestId = pageRenderReques
     return false;
   }
   stopMirror();
-  lastRenderMs = performance.now() - raster.startedAt;
+  lastRenderMs = raster.dibujo.ms;
   if (renderTask === raster.task) renderTask = null;
   if (token !== renderToken || requestId !== pageRenderRequestId) {
     releaseRaster(raster);
@@ -12144,8 +12161,15 @@ function chooseOption({ title, text = "", options }) {
 async function diagnosePage() {
   if (!pdfDoc || !currentBook) return toast("Abre un PDF primero");
   showLoader(true, "Analizando la página…", "Midiendo lo que cuesta dibujarla");
+  const documento = pdfDoc;
+  const numero = currentPage;
+  const zoom = scale;
+  const giro = rotation;
+  const version = layersVersion;
+  const vigente = () => pdfDoc === documento && currentPage === numero && scale === zoom && rotation === giro && version === layersVersion;
+  const raster = document.createElement("canvas");
   try {
-    const page = await getCachedPage(currentPage);
+    const page = await getCachedPage(numero);
     const view = page.getViewport({ scale: 1 });
     const t0 = performance.now();
     const list = await page.getOperatorList();
@@ -12163,7 +12187,7 @@ async function diagnosePage() {
       if (width && height) images.push(width * height);
     });
     const biggest = images.length ? Math.max(...images) : 0;
-    const raster = document.createElement("canvas");
+    if (!vigente()) return;
     const viewport = page.getViewport({ scale, rotation });
     const dpr = pageRenderDpr(viewport);
     raster.width = Math.floor(viewport.width * dpr);
@@ -12176,13 +12200,23 @@ async function diagnosePage() {
       const t1 = performance.now();
       const task = page.render(pageRenderParams({ canvasContext: context, viewport, transform: [dpr, 0, 0, dpr, 0, 0], motor }));
       await task.promise;
-      return { ms: performance.now() - t1, fellBack: motor === "lince" && task.motor !== "lince" };
+      return datosDibujo(task, motor, t1);
     };
     const times = {};
-    for (const [id] of DRAW_ENGINES) times[id] = await draw(id);
-    const drawMs = times[motorElegido()].ms;
+    for (const [id] of DRAW_ENGINES) {
+      times[id] = await draw(id);
+      if (!vigente()) return;
+    }
     raster.width = 0;
     const record = currentBook.blob ? currentBook : await dbGet(currentBook.id);
+    if (!vigente()) return;
+    const contenedor = viewMode === "continuous" ? $("continuousView").children[numero - 1] : $("canvasWrap");
+    const lienzo = contenedor?.querySelector("canvas");
+    const dibujo = dibujosVisibles.get(lienzo);
+    const mostrado = !reflowMode && lienzo?.width && !contenedor.dataset.stale && dibujo?.libro === currentBook.id && dibujo.pagina === numero;
+    const comparacion = times.lince.motivo
+      ? `Lince → pdf.js (${Math.round(times.lince.ms)} ms en total)`
+      : `Lince ${Math.round(times.lince.ms)} ms`;
     const mb = (bytes) => `${(bytes / 1048576).toFixed(1)} MB`;
     const mp = (pixels) => `${(pixels / 1e6).toFixed(1)} Mpx`;
     const causes = [];
@@ -12194,9 +12228,13 @@ async function diagnosePage() {
     const lines = [
       `Documento: ${currentBook.name} (${mb(record?.blob?.size || 0)}, ${pdfDoc.numPages} páginas)`,
       `Página ${currentPage}: ${Math.round(view.width)} × ${Math.round(view.height)} pt`,
-      `Dibujo a ${Math.round(scale * 100)} % y ${dpr.toFixed(2)}×: ${Math.round(drawMs)} ms (lienzo de ${mp(viewport.width * viewport.height * dpr * dpr)})`,
-      `Motores: ${DRAW_ENGINES.map(([id, name]) => `${name} ${Math.round(times[id].ms)} ms`).join(" · ")} (en uso: ${drawEngineName()})`,
-      ...(times.lince.fellBack ? ["Lince no puede con esta página: la dibuja pdf.js en su lugar."] : []),
+      ...(mostrado ? [
+        `En pantalla: ${drawEngineName(dibujo.motor)} · ${Math.round(dibujo.ms)} ms de dibujo${dibujo.cache ? " original (desde caché)" : dibujo.precarga ? " (precarga)" : ""}.`,
+        ...(dibujo.motivo ? [`Respaldo de Lince a pdf.js: ${dibujo.motivo}`] : []),
+      ] : ["Sin medición del dibujo en pantalla."]),
+      `Comparación a ${Math.round(scale * 100)} % y ${dpr.toFixed(2)}× · ${mp(viewport.width * viewport.height * dpr * dpr)}`,
+      `Motores: ${comparacion} · pdf.js ${Math.round(times.pdfjs.ms)} ms${mostrado ? ` (en uso: ${drawEngineName(dibujo.motor)})` : ""}`,
+      ...(times.lince.motivo && (!mostrado || dibujo.motivo !== times.lince.motivo) ? [`Respaldo durante la prueba: ${times.lince.motivo}`] : []),
       `Lectura de la página: ${Math.round(parseMs)} ms`,
       `Operaciones de dibujo: ${list.fnArray.length.toLocaleString("es-ES")} (trazos y rellenos: ${paths.toLocaleString("es-ES")})`,
       `Imágenes: ${imageOps}${biggest ? ` · la mayor ${mp(biggest)}` : ""}`,
@@ -12212,8 +12250,9 @@ async function diagnosePage() {
     }
   } catch (error) {
     console.error(error);
-    toast("No se pudo analizar la página");
+    if (vigente()) toast("No se pudo analizar la página");
   } finally {
+    raster.width = 0;
     showLoader(false);
   }
 }

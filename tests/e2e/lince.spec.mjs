@@ -247,3 +247,24 @@ test("en continuo un salto y varios zooms descartan el dibujo anterior", async (
   });
   expect((await cuenta(page)).respaldos).toEqual([]);
 });
+
+test("el diagnóstico distingue el respaldo en pantalla de una comparación posterior", async ({ context, page }) => {
+  await offlineCdn(context);
+  const motor = /lince\.wasm/;
+  await context.route(motor, (ruta) => ruta.fulfill({ status: 404 }));
+  await openDoc(page, "paper.pdf");
+  await expect.poll(() => tinta(page)).toBeGreaterThan(0.005);
+  // Ya se puede descargar el motor. La medición nueva no debe ocultar el
+  // error del dibujo que está viendo el lector. Se prueba también sin MIME.
+  await context.unroute(motor);
+  await context.route(motor, async (ruta) => {
+    const respuesta = await ruta.fetch();
+    await ruta.fulfill({ response: respuesta, contentType: "application/octet-stream" });
+  });
+  await page.click("#mobileMoreBtn");
+  await page.click('[data-mm="diagnose"]');
+  const texto = page.locator(".choose-dialog p");
+  await expect(texto).toContainText(/En pantalla: pdf\.js · \d+ ms de dibujo/);
+  await expect(texto).toContainText("Respaldo de Lince a pdf.js: No se pudo descargar el motor (404)");
+  await expect(texto).toContainText(/Motores: Lince \d+ ms · pdf\.js \d+ ms \(en uso: pdf\.js\)/);
+});

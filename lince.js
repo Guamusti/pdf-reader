@@ -276,7 +276,8 @@ function dibujarConLince(engine, page, original, doc, params) {
       descartar(error);
       if (/descargar el motor|hilo del motor/.test(error.message)) fallosSeguidos += 1;
       doc.respaldos.push(`p. ${page.pageNumber}: ${error.message}`);
-      tarea.motor = "pdfjs"; // quién la ha dibujado al final
+      tarea.motor = "pdfjs";
+      tarea.motivoRespaldo = error.message;
       respaldo = original.call(page, params);
       await respaldo.promise;
     }
@@ -311,7 +312,12 @@ export function conLince(engine, pdf, blob, clave = () => null) {
     page.render = function (params) {
       const lince = params.motor ? params.motor === "lince" : linceActivo();
       const raro = !lince || !params.canvasContext || params.background || params.pageColors || params.annotationCanvasMap || (params.intent && params.intent !== "display");
-      return raro ? original.call(page, params) : dibujarConLince(engine, page, original, doc, params);
+      if (!raro) return dibujarConLince(engine, page, original, doc, params);
+      const tarea = original.call(page, params);
+      if ((params.motor || motorElegido()) === "lince") {
+        tarea.motivoRespaldo = lince ? "Opciones de dibujo exclusivas de pdf.js" : "Lince se desactivó tras varios fallos seguidos";
+      }
+      return tarea;
     };
     return page;
   };
