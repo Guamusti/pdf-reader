@@ -132,7 +132,7 @@ let pdfDoc = null,
   thumbQueue = [],
   thumbRunning = 0,
   thumbGeneration = 0,
-  thumbRenderTasks = new Set(),
+  thumbRenderTasks = new Map(),
   lastThumbPage = 0,
   scrubFrame = 0,
   scrubTarget = 1,
@@ -1851,7 +1851,7 @@ async function renderPdfCover(doc) {
   const context = canvas.getContext("2d");
   context.fillStyle = "#fff";
   context.fillRect(0, 0, canvas.width, canvas.height);
-  await page.render({ canvasContext: context, viewport }).promise;
+  await page.render({ canvasContext: context, viewport, prioridad: "miniatura" }).promise;
   return new Promise((resolve) =>
     canvas.toBlob(
       (blob) => {
@@ -4619,6 +4619,14 @@ function renderPage(num, options = {}) {
     if (pageRenderPending) pageRenderPending.resolve(false);
     pageRenderPending = { pageNumber, options, requestId, resolve };
     cancelScheduledPrefetch();
+    cancelDetailWork();
+    // Se conserva únicamente una precarga aprovechable con el zoom pedido.
+    for (const [clave, raster] of pageRasterCache) {
+      if (raster.pagina !== pageNumber || raster.escala !== scale || raster.giro !== rotation) {
+        pageRasterCache.delete(clave);
+        releaseRaster(raster);
+      }
+    }
     if (renderTask) {
       try { renderTask.cancel(); } catch {}
     }
@@ -5160,7 +5168,7 @@ function heavyRaster(cacheKey) {
   // pre-dibuja la siguiente o cuánto esperar para afinar el detalle).
   return { bitmap: entry.bitmap, canvas: null, task: { cancel() {} }, promise: Promise.resolve(), done: true, startedAt: performance.now() - entry.ms };
 }
-function startPageRaster(page, viewport, dpr) {
+function startPageRaster(page, viewport, dpr, prioridad = "visible") {
   const cacheKey = rasterKey(page.pageNumber, viewport, dpr);
   const cached = heavyRaster(cacheKey);
   if (cached) return cached;
@@ -5169,7 +5177,7 @@ function startPageRaster(page, viewport, dpr) {
   canvas.height = Math.floor(viewport.height * dpr);
   // En un formulario rellenable los campos van en su propia capa (HTML): el
   // lienzo no los dibuja para que no se vea el valor dos veces.
-  const params = pageRenderParams({ canvasContext: canvas.getContext("2d"), viewport, transform: [dpr, 0, 0, dpr, 0, 0] });
+  const params = pageRenderParams({ canvasContext: canvas.getContext("2d"), viewport, prioridad, transform: [dpr, 0, 0, dpr, 0, 0] });
   const task = page.render(params);
   const raster = { canvas, task, promise: task.promise, done: false, startedAt: performance.now() };
   const bookId = currentBook?.id;
@@ -5209,6 +5217,7 @@ function takePageRaster(page, viewport, dpr) {
   clearPageRasters(cacheKey);
   if (cached) {
     pageRasterCache.delete(cacheKey);
+    cached.task.priorizar?.();
     return cached;
   }
   return startPageRaster(page, viewport, dpr);
@@ -5225,10 +5234,10 @@ function commitRaster(target, raster, viewport) {
     raster.canvas.height = 0;
   }
 }
-async function prerenderPage(pageNumber) {
+async function prerenderPage(pageNumber, solicitud) {
   if (!pdfDoc || viewMode !== "single" || reflowMode || presentationMode || lastRenderMs > 900) return;
   const page = await getCachedPage(pageNumber);
-  if (pageRenderPending || renderTask) return;
+  if (pageRenderPending || renderTask || solicitud !== pageRenderRequestId || viewMode !== "single") return;
   const viewport = page.getViewport({ scale, rotation });
   const dpr = pageRenderDpr(viewport);
   const cacheKey = rasterKey(pageNumber, viewport, dpr);
@@ -5238,7 +5247,8 @@ async function prerenderPage(pageNumber) {
     releaseRaster(pageRasterCache.get(oldest));
     pageRasterCache.delete(oldest);
   }
-  const raster = startPageRaster(page, viewport, dpr);
+  const raster = startPageRaster(page, viewport, dpr, "precarga");
+  Object.assign(raster, { pagina: pageNumber, escala: scale, giro: rotation });
   pageRasterCache.set(cacheKey, raster);
   raster.promise.catch(() => {
     if (pageRasterCache.get(cacheKey) === raster) pageRasterCache.delete(cacheKey);
@@ -5353,7 +5363,7 @@ async function renderPageGraphics(pageNumber, targets, token) {
   const dpr = pageRenderDpr(viewport);
   const { canvas, textLayer, linkLayer, sizeTarget, control } = targets;
   if (control?.cancelled) return null;
-  const raster = startPageRaster(page, viewport, dpr);
+  const raster = startPageRaster(page, viewport, dpr, control?.prioridad);
   if (control) control.raster = raster;
   markRenderBusy();
   const stopMirror = canvas.width ? () => {} : mirrorSlowRaster(raster, canvas, viewport);
@@ -5591,11 +5601,7 @@ async function runOcr(pages) {
 }
 function rerenderAfterOcr() {
   if (viewMode === "continuous") {
-    continuousRendered.clear();
-    document.querySelectorAll("#continuousView .cont-page").forEach((slot) => {
-      const rect = slot.getBoundingClientRect();
-      if (rect.bottom > -200 && rect.top < window.innerHeight + 200) renderContinuousSlot(slot);
-    });
+    rescaleContinuousView();
   } else renderPage(currentPage);
 }
 
@@ -5624,8 +5630,9 @@ async function renderFacingPage(token) {
 
 // ---- Modo scroll continuo ----
 function teardownContinuous() {
-  contPending.clear();
-  for (const control of contActive.values()) control.cancel();
+  cancelarVistaContinua();
+  cancelScheduledPrefetch();
+  clearPageRasters();
   if (continuousObserver) {
     continuousObserver.disconnect();
     continuousObserver = null;
@@ -5649,7 +5656,9 @@ async function buildContinuousView(targetPage = currentPage) {
   if (!container || !pdfDoc) return;
   holdContinuousSync();
   teardownContinuous();
+  const turno = turnoContinuo;
   const first = await getCachedPage(targetPage);
+  if (turno !== turnoContinuo || viewMode !== "continuous") return;
   const baseViewport = first.getViewport({ scale, rotation });
   const templateSlot = document.createElement("div");
   templateSlot.className = "cont-page";
@@ -5684,13 +5693,15 @@ async function rescaleContinuousView() {
     scrollToContinuousPage(target, { smooth: false });
     return;
   }
+  cancelarVistaContinua();
+  const turno = turnoContinuo;
   const viewer = $("viewer");
   const target = currentPage;
   const before = container.children[target - 1];
   const ratio = before.offsetHeight ? (viewer.scrollTop - before.offsetTop) / before.offsetHeight : 0;
   const horizontal = viewer.scrollWidth > viewer.clientWidth ? (viewer.scrollLeft + viewer.clientWidth / 2) / viewer.scrollWidth : 0.5;
   const page = await getCachedPage(target);
-  if (viewMode !== "continuous") return;
+  if (turno !== turnoContinuo || viewMode !== "continuous") return;
   const viewport = page.getViewport({ scale, rotation });
   holdContinuousSync();
   // Las páginas a la vista conservan su imagen, estirada al tamaño nuevo,
@@ -5725,30 +5736,34 @@ async function rescaleContinuousView() {
   viewer.scrollTop = after.offsetTop + ratio * after.offsetHeight;
   viewer.scrollLeft = Math.max(0, horizontal * viewer.scrollWidth - viewer.clientWidth / 2);
   // Volver a observar provoca el aviso inicial y se dibujan las visibles.
-  contPending.clear();
-  for (const control of contActive.values()) control.cancel();
   continuousObserver?.disconnect();
   container.querySelectorAll(".cont-page").forEach((slot) => continuousObserver?.observe(slot));
   holdContinuousSync();
   syncCurrentFromScroll(target);
 }
-// Scroll continuo: las páginas que entran en pantalla se dibujan de una en
-// una (dos a la vez como mucho), empezando por la más cercana a la que se
-// está leyendo. Si una página sale de la vista antes de terminar, su dibujo
-// se cancela: con un desplazamiento rápido ya no se gasta tiempo en páginas
-// por las que solo se ha pasado.
+// El observador incluye un margen de precarga. En cada desplazamiento solo
+// se comprueba la geometría de esas pocas páginas, nunca el libro entero.
 const contPending = new Set();
 const contActive = new Map();
 const CONT_CONCURRENCY = 2;
-function onContinuousIntersect(entries) {
-  for (const entry of entries) {
-    const slot = entry.target;
+let turnoContinuo = 0;
+let pausaPrecarga = 0;
+function cancelarVistaContinua() {
+  turnoContinuo++;
+  cancelDetailWork();
+  clearTimeout(pausaPrecarga);
+  pausaPrecarga = 0;
+  continuousObserver?.disconnect();
+  contPending.clear();
+  for (const control of contActive.values()) control.cancel();
+}
+function onContinuousIntersect(entries, observer) {
+  if (observer !== continuousObserver) return;
+  for (const { target: slot, isIntersecting } of entries) {
     const pageNumber = Number(slot.dataset.page);
-    if (entry.isIntersecting) {
-      slot.dataset.inView = "1";
-      if (!continuousRendered.has(pageNumber)) contPending.add(slot);
+    if (isIntersecting) {
+      if (!continuousRendered.has(pageNumber) || contActive.get(slot)?.cancelled) contPending.add(slot);
     } else {
-      delete slot.dataset.inView;
       contPending.delete(slot);
       contActive.get(slot)?.cancel();
       if (Math.abs(pageNumber - currentPage) > 3) unloadContinuousSlot(slot);
@@ -5756,28 +5771,63 @@ function onContinuousIntersect(entries) {
   }
   pumpContinuous();
 }
+function iniciarDibujoContinuo(slot, prioridad) {
+  contPending.delete(slot);
+  const control = {
+    prioridad,
+    cancel() {
+      if (this.cancelled) return;
+      this.cancelled = true;
+      continuousRendered.delete(Number(slot.dataset.page));
+      if (slot.querySelector("canvas")?.width) slot.dataset.stale = "1";
+      try { this.raster?.task.cancel(); } catch {}
+    },
+  };
+  contActive.set(slot, control);
+  return renderContinuousSlot(slot, control).finally(() => {
+    contActive.delete(slot);
+    markRenderBusy(400);
+    pumpContinuous();
+  });
+}
 function pumpContinuous() {
-  while (contActive.size < CONT_CONCURRENCY && contPending.size) {
-    let best = null;
-    for (const slot of contPending) {
-      if (!slot.isConnected) {
-        contPending.delete(slot);
-        continue;
+  if (!contPending.size && !contActive.size) return;
+  const marco = $("viewer").getBoundingClientRect();
+  const visible = (slot) => {
+    const rect = slot.getBoundingClientRect();
+    return rect.bottom > marco.top && rect.top < marco.bottom && rect.right > marco.left && rect.left < marco.right;
+  };
+  const candidatas = [...contPending].filter((slot) => slot.isConnected && !contActive.has(slot));
+  const visibles = candidatas.filter(visible);
+  for (const [slot, control] of contActive) {
+    if (control.cancelled) continue;
+    if (visible(slot)) {
+      if (control.prioridad === "precarga") {
+        control.prioridad = "visible";
+        control.raster?.task.priorizar?.();
       }
-      if (!best || Math.abs(Number(slot.dataset.page) - currentPage) < Math.abs(Number(best.dataset.page) - currentPage)) best = slot;
+    } else if (control.prioridad === "visible" || visibles.length || pausaPrecarga) {
+      control.cancel();
+      contPending.add(slot);
     }
-    if (!best) return;
-    contPending.delete(best);
-    const control = { cancel() { this.cancelled = true; try { this.raster?.task.cancel(); } catch {} } };
-    contActive.set(best, control);
-    renderContinuousSlot(best, control).finally(() => {
-      contActive.delete(best);
-      markRenderBusy(400);
-      pumpContinuous();
-    });
+  }
+  const distancia = (slot) => Math.abs(Number(slot.dataset.page) - currentPage);
+  const siguientes = visibles.length || pausaPrecarga ? visibles : candidatas;
+  siguientes.sort((a, b) => distancia(a) - distancia(b));
+  for (const slot of siguientes) {
+    if (contActive.size >= CONT_CONCURRENCY) break;
+    iniciarDibujoContinuo(slot, visibles.length ? "visible" : "precarga");
   }
 }
-async function renderContinuousSlot(slot, control = null) {
+function aplazarPrecargaContinua() {
+  clearTimeout(pausaPrecarga);
+  pausaPrecarga = setTimeout(() => {
+    pausaPrecarga = 0;
+    pumpContinuous();
+  }, 140);
+  pumpContinuous();
+}
+async function renderContinuousSlot(slot, control) {
   const pageNumber = Number(slot.dataset.page);
   if (continuousRendered.has(pageNumber)) return;
   continuousRendered.add(pageNumber);
@@ -5790,6 +5840,7 @@ async function renderContinuousSlot(slot, control = null) {
       control,
     });
     // Cancelado (salió de la vista): se podrá volver a dibujar más tarde.
+    if (control.cancelled) return;
     if (!result) {
       continuousRendered.delete(pageNumber);
       return;
@@ -5809,7 +5860,7 @@ async function renderContinuousSlot(slot, control = null) {
     if (!continuousRendered.has(pageNumber)) clearContinuousSlot(slot);
     trimContinuousRenders();
   } catch {
-    continuousRendered.delete(pageNumber);
+    if (!control.cancelled) continuousRendered.delete(pageNumber);
   }
 }
 // Límite de páginas dibujadas a la vez (proporcional a las que caben en
@@ -5913,6 +5964,7 @@ function onContinuousScroll() {
   if (viewMode !== "continuous" || continuousScrollFrame) return;
   continuousScrollFrame = requestAnimationFrame(() => {
     continuousScrollFrame = 0;
+    aplazarPrecargaContinua();
     if (performance.now() < continuousSyncHold) {
       // Se vuelve a mirar al terminar la pausa por si el lector siguió moviéndose.
       clearTimeout(continuousRetryTimer);
@@ -5949,6 +6001,10 @@ async function setViewMode(mode, options = {}) {
   $("reflowReader").hidden = !reflowMode;
   if (!pdfDoc) return;
   if (mode === "continuous") {
+    pageRenderRequestId++;
+    renderTask?.cancel();
+    if (pageRenderPending) pageRenderPending.resolve(false);
+    pageRenderPending = null;
     const target = currentPage;
     await buildContinuousView(target);
     scrollToContinuousPage(target, { smooth: false });
@@ -8556,13 +8612,14 @@ function onReflowScroll() {
 function prefetchAdjacentPages(pageNumber) {
   if (!pdfDoc) return;
   cancelScheduledPrefetch();
+  const solicitud = pageRenderRequestId;
   const direction = navigationDirection || 1;
   const candidates = [pageNumber + direction, pageNumber + direction * 2, pageNumber - direction]
     .filter((page, index, pages) => page >= 1 && page <= pdfDoc.numPages && pages.indexOf(page) === index);
   const run = async (deadline) => {
     prefetchHandle = 0;
     for (const candidate of candidates) {
-      if (pageRenderPending || (deadline?.timeRemaining && deadline.timeRemaining() < 4)) break;
+      if (solicitud !== pageRenderRequestId || pageRenderPending || (deadline?.timeRemaining && deadline.timeRemaining() < 4)) break;
       try {
         const page = await getCachedPage(candidate);
         if (!pageRenderPending && Math.abs(candidate - currentPage) === 1)
@@ -8570,7 +8627,7 @@ function prefetchAdjacentPages(pageNumber) {
       } catch {}
     }
     // La página hacia la que se avanza queda dibujada de antemano.
-    if (candidates[0] && !pageRenderPending) prerenderPage(candidates[0]).catch(() => {});
+    if (candidates[0] && !pageRenderPending && solicitud === pageRenderRequestId) prerenderPage(candidates[0], solicitud).catch(() => {});
   };
   prefetchHandle = "requestIdleCallback" in window
     ? window.requestIdleCallback(run, { timeout: 500 })
@@ -11070,7 +11127,7 @@ async function applyZoomMode(mode = zoomMode, { persist = true } = {}) {
   const next = await computeZoomForMode(mode);
   // Si el zoom no cambia (p. ej. el móvil solo ha ocultado la barra de
   // direcciones) no se redibuja nada: redibujar movía la lectura.
-  if (next === scale) return updateZoomLabel();
+  if (zoomMode !== mode || next === scale) return updateZoomLabel();
   scale = next;
   refreshCurrentView();
   updateZoomLabel();
@@ -11543,18 +11600,22 @@ async function renderThumbnail(card) {
     if (!pdfDoc || card.dataset.ready) return;
     card.classList.add("loading");
     const page = await getCachedPage(Number(card.dataset.page));
-    if (generation !== thumbGeneration) return;
+    if (generation !== thumbGeneration || !card.dataset.cerca) return;
     const viewport = page.getViewport({ scale: 0.19, rotation });
     const canvas = document.createElement("canvas");
     canvas.width = Math.ceil(viewport.width);
     canvas.height = Math.ceil(viewport.height);
-    const task = page.render({ canvasContext: canvas.getContext("2d"), viewport });
-    thumbRenderTasks.add(task);
-    try { await task.promise; } finally { thumbRenderTasks.delete(task); }
+    const task = page.render({ canvasContext: canvas.getContext("2d"), viewport, prioridad: "miniatura" });
+    thumbRenderTasks.set(card, task);
+    try { await task.promise; } finally { thumbRenderTasks.delete(card); }
     if (generation !== thumbGeneration || card.dataset.ready) return;
     card.prepend(canvas);
     card.dataset.ready = "1";
-  } catch {
+    thumbObserver?.unobserve(card);
+  } catch (error) {
+    // Si volvió al encuadre durante la cancelación, el observador ya avisó.
+    if (error?.name === "RenderingCancelledException" && card.dataset.cerca && generation === thumbGeneration)
+      queueMicrotask(() => enqueueThumbnail(card));
   } finally {
     delete card.dataset.queued;
     card.classList.remove("loading");
@@ -11580,9 +11641,18 @@ function buildThumbnails() {
   thumbObserver = new IntersectionObserver(
     (entries) =>
       entries.forEach((entry) => {
-        if (entry.isIntersecting) {
-          enqueueThumbnail(entry.target);
-          thumbObserver.unobserve(entry.target);
+        const card = entry.target;
+        if (entry.isIntersecting && !$("thumbnailRail").hidden) {
+          card.dataset.cerca = "1";
+          enqueueThumbnail(card);
+        } else {
+          delete card.dataset.cerca;
+          const i = thumbQueue.indexOf(card);
+          if (i >= 0) {
+            thumbQueue.splice(i, 1);
+            delete card.dataset.queued;
+          }
+          thumbRenderTasks.get(card)?.cancel();
         }
       }),
     { root: list, rootMargin: "240px" },
@@ -11653,6 +11723,7 @@ function toggleThumbnails() {
     document.querySelectorAll(".thumb:not([data-ready])").forEach((card) => thumbObserver?.observe(card));
     requestAnimationFrame(updateThumbSelection);
   } else {
+    thumbObserver?.disconnect();
     cancelThumbnailWork();
   }
   $("thumbBtn").classList.toggle("active", !rail.hidden);
@@ -16290,13 +16361,7 @@ async function openSearchMatch(index) {
       pendingSearchScroll = { page: match.page, token: searchToken };
       await jumpToPage(match.page, { smooth: false });
       if (slot && !continuousRendered.has(match.page) && !contActive.has(slot)) {
-        contPending.delete(slot);
-        const control = { cancel() { this.cancelled = true; try { this.raster?.task.cancel(); } catch {} } };
-        contActive.set(slot, control);
-        await renderContinuousSlot(slot, control).finally(() => {
-          contActive.delete(slot);
-          pumpContinuous();
-        });
+        await iniciarDibujoContinuo(slot, "visible");
       } else {
         paintSearchHits();
         focusActivePdfSearchHit(match.page, { smooth: false });
@@ -16924,6 +16989,7 @@ let paperTap = null;
 let viewerScrolledAt = 0;
 $("viewer").addEventListener("scroll", () => {
   viewerScrolledAt = performance.now();
+  cancelDetailWork();
   scheduleDetail(220);
 }, { passive: true });
 window.addEventListener("resize", () => scheduleDetail(300), { passive: true });

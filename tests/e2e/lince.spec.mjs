@@ -155,3 +155,95 @@ test.describe("instalación sin descargar motores no elegidos", () => {
     expect(descargas).toEqual([]);
   });
 });
+
+// Un solo hilo, como en el móvil. Se retiene un envío para controlar la cola
+// sin depender de cuánto tarde el ordenador en dibujar la primera página.
+async function retenerDibujo(context) {
+  await offlineCdn(context);
+  await context.addInitScript(() => {
+    Object.defineProperty(navigator, "hardwareConcurrency", { value: 2 });
+    window.__envios = [];
+    const enviar = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (datos, ...resto) {
+      if (datos?.pagina && datos?.ancho) {
+        window.__envios.push(datos.ancho);
+        if (window.__retener) {
+          window.__retener = false;
+          window.__soltar = () => enviar.call(this, datos, ...resto);
+          return;
+        }
+      }
+      return enviar.call(this, datos, ...resto);
+    };
+  });
+}
+
+test("la cola adelanta las visibles, elimina las canceladas y reanuda el fondo", async ({ context, page }) => {
+  await retenerDibujo(context);
+  await page.goto("/");
+  const resultado = await page.evaluate(async () => {
+    const url = performance.getEntriesByType("resource").find((r) => r.name.includes("/pdf-engine.js?")).name;
+    const { openPdfBlob } = await import(url);
+    const doc = await openPdfBlob(await (await fetch("/tests/e2e/.fixtures/paper.pdf")).blob());
+    const pagina = await doc.getPage(1);
+    const dibujar = (ancho, prioridad) => {
+      const canvas = document.createElement("canvas");
+      canvas.width = ancho;
+      return pagina.render({ canvasContext: canvas.getContext("2d"), viewport: pagina.getViewport({ scale: 0.2 }), prioridad });
+    };
+    const esperarEnvio = async () => {
+      while (!window.__soltar) await new Promise(requestAnimationFrame);
+    };
+    window.__retener = true;
+    const primera = dibujar(101, "visible");
+    await esperarEnvio();
+    const miniatura = dibujar(102, "miniatura");
+    const vieja = dibujar(103, "visible");
+    const vecina = dibujar(104, "precarga");
+    const visible = dibujar(105, "visible");
+    await Promise.resolve();
+    const motivo = vieja.promise.catch((error) => error.name);
+    vieja.cancel();
+    window.__soltar();
+    await Promise.all([primera.promise, miniatura.promise, vecina.promise, visible.promise]);
+    // Incluso un hilo ocupado con una miniatura cede el sitio y se recupera.
+    window.__soltar = null;
+    window.__retener = true;
+    const fondo = dibujar(106, "miniatura");
+    await esperarEnvio();
+    await dibujar(107, "visible").promise;
+    await fondo.promise;
+    await doc.destroy();
+    return { envios: window.__envios, motivo: await motivo, respaldos: doc.lince.respaldos };
+  });
+  expect(resultado).toEqual({ envios: [101, 105, 104, 102, 106, 107, 106], motivo: "RenderingCancelledException", respaldos: [] });
+});
+
+test("en continuo un salto y varios zooms descartan el dibujo anterior", async ({ context, page }) => {
+  await retenerDibujo(context);
+  await espiar(context);
+  await openDoc(page, "heavy.pdf");
+  await page.evaluate(() => {
+    window.__retener = true;
+    document.querySelector('[data-view-mode="continuous"]').click();
+  });
+  await page.waitForFunction(() => !!window.__soltar);
+  await page.evaluate(() => {
+    for (let i = 0; i < 4; i++) document.getElementById("zoomIn").click();
+  });
+  await page.waitForFunction(() => {
+    const slot = document.querySelector("#continuousView .cont-page");
+    return slot.querySelector("canvas").width && !slot.dataset.stale;
+  });
+  await page.evaluate(() => {
+    const visor = document.getElementById("viewer");
+    visor.scrollTop = visor.scrollHeight;
+  });
+  await expect(page.locator("#toolbarPage")).toHaveValue("4");
+  await page.waitForFunction(() => {
+    const slot = document.querySelector('#continuousView [data-page="4"]');
+    const canvas = slot.querySelector("canvas");
+    return canvas.width && !slot.dataset.stale && Math.abs(canvas.width - slot.offsetWidth) < 3;
+  });
+  expect((await cuenta(page)).respaldos).toEqual([]);
+});

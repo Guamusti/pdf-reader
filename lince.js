@@ -15,8 +15,9 @@ const MAX_HILOS = MOVIL ? 1 : Math.max(1, Math.min(3, (navigator.hardwareConcurr
 const PIXELES_FRANJA = (MOVIL ? 4 : 12) * 1024 * 1024;
 // La memoria de WebAssembly no se devuelve: pasado esto, el hilo se renueva.
 const MEMORIA_MAX = (MOVIL ? 192 : 768) * 1024 * 1024;
-// Un dibujo cancelado que lleva más de esto se corta con su hilo.
-const CORTAR_MS = 700;
+// Sin demanda visible damos un margen corto para poder reutilizar el hilo.
+const CORTAR_MS = 80;
+const PRIORIDAD = { visible: 0, precarga: 1, miniatura: 2 };
 // Avisos de Lince que significan que falta algo a la vista.
 const INCOMPLETO = /no se puede leer|aún no se lee|no está en el fichero/;
 
@@ -124,6 +125,10 @@ function enviar(hilo) {
   hilo.worker.postMessage({ id: trabajo.id, ...trabajo.datos });
 }
 
+function ordenar() {
+  pendientes.sort((a, b) => a.prioridad - b.prioridad || a.id - b.id);
+}
+
 function repartir() {
   while (pendientes.length) {
     const trabajo = pendientes[0];
@@ -137,30 +142,43 @@ function repartir() {
         continue;
       }
     }
+    if (!hilo && trabajo.prioridad === PRIORIDAD.visible) {
+      // El WASM es síncrono. Si todos están ocupados, la página visible
+      // puede recuperar un hilo y dejar la franja de fondo para después.
+      const ocupado = hilos.find((h) => h.trabajo.anulado) || hilos.find((h) => h.trabajo.prioridad > trabajo.prioridad);
+      if (ocupado) {
+        if (!ocupado.trabajo.anulado) pendientes.push(ocupado.trabajo);
+        ocupado.trabajo = null;
+        if (ocupado.listo) tirarHilo(ocupado);
+        ordenar();
+        continue;
+      }
+    }
     if (!hilo) return;
     pendientes.shift();
     hilo.trabajo = trabajo;
     enviar(hilo);
   }
 }
-function encargar(datos) {
-  const trabajo = { id: siguienteTrabajo++, datos };
+function encargar(datos, prioridad) {
+  const trabajo = { id: siguienteTrabajo++, datos, prioridad };
   trabajo.promesa = new Promise((bien, mal) => Object.assign(trabajo, { bien, mal }));
   pendientes.push(trabajo);
+  ordenar();
   repartir();
   return trabajo;
 }
-function soltar(trabajo) {
+function soltar(trabajo, error) {
+  trabajo.anulado = true;
+  trabajo.mal(error);
   const i = pendientes.indexOf(trabajo);
   if (i >= 0) return void pendientes.splice(i, 1);
   const hilo = hilos.find((h) => h.trabajo === trabajo);
   if (!hilo) return;
   if (!hilo.listo) {
     hilo.trabajo = null;
-    repartir();
     return;
   }
-  // Si está a punto de acabar no merece la pena tirar el hilo.
   setTimeout(() => {
     if (hilo.trabajo !== trabajo) return;
     hilo.trabajo = null;
@@ -194,7 +212,13 @@ function capasApagadas(config) {
 function dibujarConLince(engine, page, original, doc, params) {
   const lienzo = params.canvasContext.canvas;
   const trabajos = new Set();
+  let prioridad = PRIORIDAD[params.prioridad] ?? PRIORIDAD.visible;
   let cancelado = false;
+  function descartar(error) {
+    for (const trabajo of trabajos) soltar(trabajo, error);
+    trabajos.clear();
+    repartir();
+  }
   let respaldo = null;
   let cortar;
   const cancelacion = new Promise((_, mal) => (cortar = mal));
@@ -202,6 +226,7 @@ function dibujarConLince(engine, page, original, doc, params) {
   const inicio = params.canvasContext.getTransform();
   const intento = async () => {
     const config = await params.optionalContentConfigPromise;
+    if (cancelado) return;
     const apagadas = config ? capasApagadas(config) : undefined;
     if (apagadas === null) throw new Error("capas que Lince no entiende");
     let m = [inicio.a, inicio.b, inicio.c, inicio.d, inicio.e, inicio.f];
@@ -222,24 +247,33 @@ function dibujarConLince(engine, page, original, doc, params) {
         alto: Math.min(filas, alto - y),
         sinCampos: params.annotationMode === engine.AnnotationMode.ENABLE_FORMS,
         apagadas,
-      });
+      }, prioridad);
       trabajos.add(trabajo);
-      franjas.push(trabajo.promesa.then((r) => ({ ...r, y, alto: trabajo.datos.alto })));
+      // El búfer ya viene transferido. Pintar y soltar cada franja al llegar,
+      // sin retener todos los píxeles de la página hasta la última respuesta.
+      franjas.push(trabajo.promesa.then(({ pixeles, avisos }) => {
+        if (!trabajos.delete(trabajo)) return;
+        if (INCOMPLETO.test(avisos)) throw new Error(avisos);
+        params.canvasContext.putImageData(new ImageData(pixeles, ancho, trabajo.datos.alto), 0, y);
+      }));
     }
-    const hechas = await Promise.all(franjas);
-    if (hechas.some((r) => INCOMPLETO.test(r.avisos))) throw new Error(hechas.map((r) => r.avisos).join("; "));
-    return hechas.map((r) => [new ImageData(r.pixeles, ancho, r.alto), r.y]);
+    await Promise.all(franjas);
   };
   const tarea = { onContinue: null, separateAnnots: false, motor: "lince" };
+  tarea.priorizar = () => {
+    prioridad = PRIORIDAD.visible;
+    for (const trabajo of trabajos) trabajo.prioridad = prioridad;
+    ordenar();
+    repartir();
+  };
   tarea.promise = (async () => {
     try {
-      const franjas = await Promise.race([intento(), cancelacion]);
-      for (const [imagen, y] of franjas) params.canvasContext.putImageData(imagen, 0, y);
+      await Promise.race([intento(), cancelacion]);
       fallosSeguidos = 0;
       doc.dibujadas += 1;
     } catch (error) {
-      for (const trabajo of trabajos) soltar(trabajo);
       if (cancelado) throw error;
+      descartar(error);
       if (/descargar el motor|hilo del motor/.test(error.message)) fallosSeguidos += 1;
       doc.respaldos.push(`p. ${page.pageNumber}: ${error.message}`);
       tarea.motor = "pdfjs"; // quién la ha dibujado al final
@@ -251,8 +285,13 @@ function dibujarConLince(engine, page, original, doc, params) {
     if (cancelado) return;
     cancelado = true;
     if (respaldo) return respaldo.cancel(espera);
-    cortar(new engine.RenderingCancelledException(`Dibujo cancelado, página ${page.pageNumber}`, espera));
+    const error = new engine.RenderingCancelledException(`Dibujo cancelado, página ${page.pageNumber}`, espera);
+    cortar(error);
+    descartar(error);
   };
+  doc.tareas.add(tarea);
+  const quitar = () => doc.tareas.delete(tarea);
+  tarea.promise.then(quitar, quitar);
   return tarea;
 }
 
@@ -261,7 +300,7 @@ function dibujarConLince(engine, page, original, doc, params) {
 // dibujo (el diagnóstico los compara).
 export function conLince(engine, pdf, blob, clave = () => null) {
   if (!hayLince() || pdf.isPureXfa) return pdf;
-  const doc = { numero: siguienteDoc++, blob, clave, dibujadas: 0, respaldos: [] };
+  const doc = { numero: siguienteDoc++, blob, clave, dibujadas: 0, respaldos: [], tareas: new Set() };
   const pedir = pdf.getPage.bind(pdf);
   const vistas = new WeakSet();
   pdf.getPage = async (n) => {
@@ -278,6 +317,7 @@ export function conLince(engine, pdf, blob, clave = () => null) {
   };
   const destruir = pdf.destroy.bind(pdf);
   pdf.destroy = () => {
+    for (const tarea of doc.tareas) tarea.cancel();
     for (const hilo of hilos) if (hilo.docs.delete(doc.numero)) hilo.worker.postMessage({ tipo: "cerrar", doc: doc.numero });
     return destruir();
   };
