@@ -4597,7 +4597,7 @@ function resetRenderEngine() {
   backgroundTextCache.clear();
   annotationsCache.clear();
   clearPageRasters();
-  clearHeavyRasters();
+  vaciarDibujos();
   cancelDetailWork();
   clearPageDetail($("canvasWrap"));
   clearPageDetail($("facingWrap"));
@@ -4958,7 +4958,7 @@ function applyLayerChange() {
 // vuelve a dibujar lo que está a la vista, sin mover la página.
 function redrawDocument() {
   layersVersion++;
-  clearHeavyRasters();
+  vaciarDibujos();
   clearPageRasters();
   cancelDetailWork();
   resetThumbnails();
@@ -4976,7 +4976,7 @@ function setDrawEngine(id) {
   updateViewMenu();
   if (pdfDoc && !isXfaDocument() && !reflowMode) redrawDocument();
   else {
-    clearHeavyRasters();
+    vaciarDibujos();
     clearPageRasters();
   }
   if (splitOpen() && split.doc) buildSplitPages(splitCurrentPage());
@@ -5117,16 +5117,16 @@ function pageRenderDpr(viewport) {
   return Math.min(targetDpr, Math.sqrt(CANVAS_PIXELS_PER_PAGE / (viewport.width * viewport.height)));
 }
 function rasterKey(pageNumber, viewport, dpr) {
-  return `${currentBook?.id}|${pageNumber}|${viewport.width.toFixed(1)}x${viewport.height.toFixed(1)}|${viewport.rotation}|${dpr.toFixed(3)}`;
+  return `${currentBook?.id}|${layersVersion}|${motorElegido()}|${pageNumber}|${viewport.width}x${viewport.height}|${viewport.rotation}|${dpr}`;
 }
-// ---- Páginas pesadas ya dibujadas ----
-// Una página que tarda en dibujarse (planos, mapas: decenas de miles de trazos
-// e imágenes) se guarda como imagen al terminar. Volver a ella con el mismo
-// zoom la pinta al instante en vez de repetir segundos de trabajo. Se limita
-// por píxeles (menos en iPhone/iPad) y se vacía al cambiar capas o documento.
-const HEAVY_RASTER_MS = 400;
-const HEAVY_RASTER_PIXELS = IS_IOS ? 12_000_000 : 40_000_000;
-const heavyRasterCache = new Map();
+// Páginas completas. La vuelta atrás reaprovecha el propio lienzo auxiliar,
+// sin convertirlo en otra imagen. Las páginas rápidas comparten el presupuesto
+// de los planos, con un límite más bajo para no expulsarlos en cada salto.
+const PAGINA_LENTA_MS = 400;
+const MOVIL = IS_IOS || /Android/.test(navigator.userAgent);
+const TOPE_GUARDADO = MOVIL ? 12_000_000 : 40_000_000;
+const TOPE_RECIENTES = MOVIL ? 6_000_000 : 12_000_000;
+const paginasGuardadas = new Map();
 // Solo se asocia al lienzo lo que realmente se presentó. Las miniaturas,
 // las comparaciones y los intentos cancelados nunca sustituyen estos datos.
 const dibujosVisibles = new WeakMap();
@@ -5137,51 +5137,55 @@ function datosDibujo(tarea, elegido, inicio) {
     : null;
   return { motor, elegido, motivo, ms: performance.now() - inicio };
 }
-function rememberHeavyRaster(cacheKey, canvas, dibujo) {
-  const { ms } = dibujo;
-  const version = layersVersion;
-  const libro = currentBook?.id;
-  if (ms < HEAVY_RASTER_MS || !canvas.width || !canvas.height || typeof createImageBitmap !== "function") return;
-  const pixels = canvas.width * canvas.height;
-  if (pixels > HEAVY_RASTER_PIXELS / 2) return;
-  // createImageBitmap copia el lienzo en el momento de la llamada: después se
-  // puede vaciar o reutilizar.
-  createImageBitmap(canvas)
-    .then((bitmap) => {
-      if (version !== layersVersion || libro !== currentBook?.id) return bitmap.close();
-      forgetHeavyRaster(cacheKey);
-      heavyRasterCache.set(cacheKey, { bitmap, dibujo, pixels });
-      let total = 0;
-      for (const entry of heavyRasterCache.values()) total += entry.pixels;
-      for (const [oldKey, entry] of heavyRasterCache) {
-        if (total <= HEAVY_RASTER_PIXELS) break;
-        total -= entry.pixels;
-        forgetHeavyRaster(oldKey);
-      }
-    })
-    .catch(() => {});
+function olvidarDibujo(clave) {
+  const entrada = paginasGuardadas.get(clave);
+  if (!entrada) return;
+  paginasGuardadas.delete(clave);
+  entrada.canvas.width = entrada.canvas.height = 0;
 }
-function forgetHeavyRaster(cacheKey) {
-  const entry = heavyRasterCache.get(cacheKey);
-  if (!entry) return;
-  heavyRasterCache.delete(cacheKey);
-  entry.bitmap.close?.();
+function vaciarDibujos() {
+  for (const clave of paginasGuardadas.keys()) olvidarDibujo(clave);
 }
-function clearHeavyRasters() {
-  for (const cacheKey of [...heavyRasterCache.keys()]) forgetHeavyRaster(cacheKey);
+function guardarDibujo({ clave, canvas, dibujo }) {
+  const pixeles = canvas.width * canvas.height;
+  const lenta = dibujo.ms >= PAGINA_LENTA_MS;
+  // En continuo el propio visor ya mantiene las páginas cercanas. Tampoco
+  // se memoriza un respaldo transitorio o una imagen de otra configuración.
+  if (!pixeles || dibujo.motivo || (!lenta && viewMode === "continuous") ||
+      pixeles > (lenta ? TOPE_GUARDADO : TOPE_RECIENTES) / 2) {
+    canvas.width = canvas.height = 0;
+    return;
+  }
+  olvidarDibujo(clave);
+  paginasGuardadas.set(clave, { canvas, dibujo, pixeles, lenta });
+  let total = 0, recientes = 0, cantidad = 0, guardadas = 0;
+  // Desde lo más reciente: conservar como máximo cuatro páginas rápidas y
+  // aplicar también el tope global, incluso al mezclar distintos tamaños.
+  for (const [id, entrada] of [...paginasGuardadas].reverse()) {
+    if (guardadas >= 16 || total + entrada.pixeles > TOPE_GUARDADO ||
+        (!entrada.lenta && (cantidad >= 4 || recientes + entrada.pixeles > TOPE_RECIENTES))) {
+      olvidarDibujo(id);
+      continue;
+    }
+    guardadas++;
+    total += entrada.pixeles;
+    if (!entrada.lenta) {
+      recientes += entrada.pixeles;
+      cantidad++;
+    }
+  }
 }
-// Raster ya terminado a partir de la imagen guardada (o null si no la hay).
-function heavyRaster(cacheKey) {
-  const entry = heavyRasterCache.get(cacheKey);
-  if (!entry) return null;
-  // Lo más reciente, al final: es lo último que se descarta.
-  heavyRasterCache.delete(cacheKey);
-  heavyRasterCache.set(cacheKey, entry);
-  return { bitmap: entry.bitmap, canvas: null, task: { cancel() {} }, promise: Promise.resolve(), done: true, dibujo: { ...entry.dibujo, cache: true } };
+function recuperarDibujo(clave) {
+  const entrada = paginasGuardadas.get(clave);
+  if (!entrada) return null;
+  // Mientras se presenta, el lienzo sale de la caché. Así no se puede
+  // liberar accidentalmente por otra petición antes de copiarlo.
+  paginasGuardadas.delete(clave);
+  return { clave, canvas: entrada.canvas, task: { cancel() {} }, promise: Promise.resolve(), done: true, dibujo: { ...entrada.dibujo, cache: true } };
 }
 function startPageRaster(page, viewport, dpr, prioridad = "visible") {
   const cacheKey = rasterKey(page.pageNumber, viewport, dpr);
-  const cached = heavyRaster(cacheKey);
+  const cached = recuperarDibujo(cacheKey);
   if (cached) return cached;
   const canvas = document.createElement("canvas");
   canvas.width = Math.floor(viewport.width * dpr);
@@ -5192,18 +5196,15 @@ function startPageRaster(page, viewport, dpr, prioridad = "visible") {
   const elegido = motorElegido();
   const inicio = performance.now();
   const task = page.render(params);
-  const raster = { canvas, task, promise: task.promise, done: false };
+  const raster = { clave: cacheKey, canvas, task, promise: task.promise, done: false };
   const bookId = currentBook?.id;
   task.promise.then(
     () => {
       raster.done = true;
       raster.dibujo = { ...datosDibujo(task, elegido, inicio), libro: bookId, pagina: page.pageNumber, precarga: prioridad === "precarga" };
-      // Si entretanto cambió el documento o las capas, la imagen ya no vale.
-      if (currentBook?.id === bookId && raster.layersVersion === layersVersion) rememberHeavyRaster(cacheKey, canvas, raster.dibujo);
     },
     () => {},
   );
-  raster.layersVersion = layersVersion;
   return raster;
 }
 function releaseRaster(raster) {
@@ -5237,7 +5238,7 @@ function takePageRaster(page, viewport, dpr) {
   return startPageRaster(page, viewport, dpr);
 }
 function commitRaster(target, raster, viewport) {
-  const source = raster.bitmap || raster.canvas;
+  const source = raster.canvas;
   target.width = source.width;
   target.height = source.height;
   target.style.width = `${viewport.width}px`;
@@ -5246,10 +5247,7 @@ function commitRaster(target, raster, viewport) {
     target.getContext("2d").drawImage(source, 0, 0);
     dibujosVisibles.set(target, raster.dibujo);
   }
-  if (raster.canvas) {
-    raster.canvas.width = 0;
-    raster.canvas.height = 0;
-  }
+  guardarDibujo(raster);
 }
 async function prerenderPage(pageNumber, solicitud) {
   if (!pdfDoc || viewMode !== "single" || reflowMode || presentationMode || lastRenderMs > 900) return;
@@ -5258,7 +5256,7 @@ async function prerenderPage(pageNumber, solicitud) {
   const viewport = page.getViewport({ scale, rotation });
   const dpr = pageRenderDpr(viewport);
   const cacheKey = rasterKey(pageNumber, viewport, dpr);
-  if (pageRasterCache.has(cacheKey)) return;
+  if (pageRasterCache.has(cacheKey) || paginasGuardadas.has(cacheKey)) return;
   while (pageRasterCache.size >= PAGE_RASTER_LIMIT) {
     const oldest = pageRasterCache.keys().next().value;
     releaseRaster(pageRasterCache.get(oldest));

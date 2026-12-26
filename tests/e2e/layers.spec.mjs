@@ -107,9 +107,58 @@ export function conLince(...args) {
   );
 }
 
+// Volver al mismo par de páginas desde el teclado. Medimos desde la orden
+// hasta el cambio de imagen, sin incluir el tiempo que se queda leyendo.
+for (const archivo of ["refs.pdf", "heavy.pdf"]) {
+  test(`volver a páginas recientes sin repetir el dibujo en ${archivo}`, async ({ page, context }) => {
+    await countFullRenders(context);
+    await openDoc(page, archivo);
+    await page.waitForFunction(() => document.getElementById("pdfCanvas").dataset.page?.endsWith(":1"));
+    const resultado = await page.evaluate(async () => {
+      const lienzo = document.getElementById("pdfCanvas");
+      const cambiar = (numero) => new Promise((resolver) => {
+        const observador = new MutationObserver(() => {
+          if (!lienzo.dataset.page?.endsWith(":" + numero)) return;
+          observador.disconnect();
+          resolver(performance.now() - inicio);
+        });
+        observador.observe(lienzo, { attributes: true, attributeFilter: ["data-page"] });
+        const inicio = performance.now();
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: numero === 1 ? "ArrowLeft" : "ArrowRight", bubbles: true }));
+      });
+      const pausa = () => new Promise((resolver) => setTimeout(resolver, 100));
+      const muestras = [];
+      // Verificar también los píxeles de ambas páginas antes y después.
+      const muestra = document.createElement("canvas");
+      muestra.width = muestra.height = 96;
+      const imagen = () => {
+        muestra.getContext("2d").drawImage(lienzo, 0, 0, 96, 96);
+        return muestra.toDataURL();
+      };
+      const primera = imagen();
+      await cambiar(2);
+      await pausa();
+      const segunda = imagen();
+      const dibujos = () => [window.__fullRenders[1], window.__fullRenders[2]];
+      const antes = dibujos();
+      for (let i = 0; i < 10; i++) {
+        muestras.push(await cambiar(i % 2 ? 2 : 1));
+        await pausa();
+      }
+      const coincideSegunda = segunda === imagen();
+      await cambiar(1);
+      return { antes, despues: dibujos(), muestras, iguales: coincideSegunda && primera === imagen() && primera !== segunda };
+    });
+    await test.info().attach("Tiempos de navegación en ms", { contentType: "application/json", body: JSON.stringify(resultado) });
+    expect(resultado.iguales).toBe(true);
+    expect(resultado.antes.every((n) => n > 0)).toBe(true);
+    expect(resultado.despues).toEqual(resultado.antes);
+  });
+}
+
 test("plano pesado: al volver a una hoja ya vista no se redibuja, salvo si cambian las capas", async ({ page, context }) => {
   await countFullRenders(context);
-  // Solo se guardan las hojas lentas, y Lince las dibuja en menos de ese tope.
+  // Verificar también la caché de páginas lentas con el otro motor.
   await context.addInitScript(() => localStorage.setItem("paper-motor", "pdfjs"));
   // CPU 4 veces más lenta: cada hoja tarda en dibujarse lo bastante (más de
   // 400 ms) para guardarse, sea cual sea la máquina que pasa la prueba.
