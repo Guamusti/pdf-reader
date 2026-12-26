@@ -143,8 +143,30 @@ test("sin abrir un PDF prepara un hilo y comparte una compilación entre tres", 
   expect(await page.evaluate(() => [window.__listos, window.__modulos.size, window.__compilaciones])).toEqual([3, 1, 1]);
 });
 
-test.describe("instalación sin descargar motores no elegidos", () => {
+test.describe("instalación de la PWA", () => {
   test.use({ serviceWorkers: "allow" });
+  test("la primera preparación deja Lince disponible al volver sin conexión", async ({ context, page }) => {
+    await offlineCdn(context);
+    await page.goto("/pdf-reader/");
+    await page.waitForFunction(() => Boolean(navigator.serviceWorker.controller));
+    await page.waitForFunction(async () => {
+      const motor = performance.getEntriesByType("resource").find((r) => r.name.includes("/lince.wasm?"))?.name;
+      return Boolean(motor && await caches.match(motor));
+    });
+    await page.addInitScript(() => {
+      const enviar = Worker.prototype.postMessage;
+      Worker.prototype.postMessage = function (datos, ...resto) {
+        if (datos?.tipo === "preparar") this.addEventListener("message", ({ data }) => {
+          if (data.tipo === "listo") window.__preparado = true;
+        });
+        return enviar.call(this, datos, ...resto);
+      };
+    });
+    await context.setOffline(true);
+    await page.reload();
+    await page.waitForFunction(() => window.__preparado === true);
+  });
+
   test("con pdf.js el service worker tampoco descarga el WASM", async ({ context, page }) => {
     await offlineCdn(context);
     await context.addInitScript(() => localStorage.setItem("paper-motor", "pdfjs"));
