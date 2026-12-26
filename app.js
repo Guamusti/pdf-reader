@@ -4583,6 +4583,7 @@ async function backgroundPageText(doc, pageNumber, { withLines = false } = {}) {
 }
 function resetRenderEngine() {
   pageRenderRequestId++;
+  cancelarEnfrentada();
   outlineGeneration++;
   cancelScheduledPrefetch();
   cancelThumbnailWork();
@@ -4614,6 +4615,7 @@ function renderPage(num, options = {}) {
   if (reflowMode && currentBook && reflowBuiltFor === currentBook.id) {
     return scrollToReflowPage(pageNumber, { smooth: false }).then(() => true);
   }
+  cancelarEnfrentada();
   const requestId = ++pageRenderRequestId;
   return new Promise((resolve) => {
     if (pageRenderPending) pageRenderPending.resolve(false);
@@ -5621,7 +5623,15 @@ function rerenderAfterOcr() {
 }
 
 // ---- Modo doble página (libro) ----
+let dibujoEnfrentado = null;
+function cancelarEnfrentada() {
+  if (!dibujoEnfrentado) return;
+  dibujoEnfrentado.cancelled = true;
+  dibujoEnfrentado.raster?.task.cancel();
+  dibujoEnfrentado = null;
+}
 async function renderFacingPage(token) {
+  cancelarEnfrentada();
   const wrap = $("facingWrap");
   if (!wrap) return;
   const facingNumber = currentPage + 1;
@@ -5630,16 +5640,21 @@ async function renderFacingPage(token) {
     return;
   }
   wrap.hidden = false;
+  const control = {};
+  dibujoEnfrentado = control;
   try {
-    await renderPageGraphics(facingNumber, {
+    const resultado = await renderPageGraphics(facingNumber, {
+      control,
       canvas: $("facingCanvas"),
       textLayer: $("facingTextLayer"),
       linkLayer: $("facingLinkLayer"),
       sizeTarget: wrap,
     }, token);
-    if (currentBook) renderPageAnnotations($("facingAnnotationLayer"), facingNumber);
+    if (resultado && !control.cancelled && currentBook) renderPageAnnotations($("facingAnnotationLayer"), facingNumber);
   } catch (error) {
     if (error?.name !== "RenderingCancelledException") console.error("No se pudo renderizar la página enfrentada", error);
+  } finally {
+    if (dibujoEnfrentado === control) dibujoEnfrentado = null;
   }
 }
 
@@ -5805,10 +5820,7 @@ function iniciarDibujoContinuo(slot, prioridad) {
 function pumpContinuous() {
   if (!contPending.size && !contActive.size) return;
   const marco = $("viewer").getBoundingClientRect();
-  const visible = (slot) => {
-    const rect = slot.getBoundingClientRect();
-    return rect.bottom > marco.top && rect.top < marco.bottom && rect.right > marco.left && rect.left < marco.right;
-  };
+  const visible = (slot) => visibleEnPanel(slot.getBoundingClientRect(), marco);
   const candidatas = [...contPending].filter((slot) => slot.isConnected && !contActive.has(slot));
   const visibles = candidatas.filter(visible);
   for (const [slot, control] of contActive) {
@@ -6014,6 +6026,7 @@ async function setViewMode(mode, options = {}) {
   if (!pdfDoc) return;
   if (mode === "continuous") {
     pageRenderRequestId++;
+    cancelarEnfrentada();
     renderTask?.cancel();
     if (pageRenderPending) pageRenderPending.resolve(false);
     pageRenderPending = null;
@@ -9658,7 +9671,7 @@ function bindReferencesPanel() {
 // biblioteca o el mismo en otra página (la bibliografía, una figura…).
 // Cada lado tiene al menos SPLIT_MIN_SIDE px; el ancho del panel derecho se
 // guarda en este dispositivo (y lo comparte la pizarra).
-const split = { id: "", doc: null, own: false, kind: "pdf", zoom: 1, scale: 1, observer: null, rendered: new Set(), token: 0, frame: 0 };
+const split = { id: "", doc: null, own: false, kind: "pdf", zoom: 1, scale: 1, observer: null, dibujos: new Map(), destino: 1, token: 0, frame: 0 };
 const SPLIT_MIN_VIEWPORT = 600;
 const SPLIT_MIN_SIDE = 240;
 function splitOpen() {
@@ -9751,7 +9764,8 @@ function toggleSplitView() {
 function teardownSplitPages() {
   split.observer?.disconnect();
   split.observer = null;
-  split.rendered = new Set();
+  for (const slot of split.dibujos.keys()) unloadSplitSlot(slot);
+  split.dibujos = new Map();
   $("splitPages").replaceChildren();
 }
 async function populateSplitSelect() {
@@ -9861,8 +9875,19 @@ async function buildSplitPages(page = 1) {
   const doc = split.doc;
   if (!doc) return;
   teardownSplitPages();
-  const first = await doc.getPage(1);
-  const base = first.getViewport({ scale: 1 });
+  split.destino = page;
+  // Cada reconstrucción tiene su propia tabla. Un zoom anterior puede seguir
+  // esperando a pdf.js aunque ya se haya cerrado o reconstruido el panel.
+  const dibujos = split.dibujos;
+  let primera;
+  try {
+    primera = await doc.getPage(1);
+  } catch (error) {
+    if (dibujos === split.dibujos) toast("No se pudo preparar la vista dividida");
+    return;
+  }
+  if (dibujos !== split.dibujos || split.doc !== doc) return;
+  const base = primera.getViewport({ scale: 1 });
   // Margen interior más el hueco de la barra de desplazamiento vertical.
   const available = Math.max(200, $("splitScroll").clientWidth - 42);
   split.scale = Math.max(0.25, Math.min(4, (available / base.width) * split.zoom));
@@ -9875,7 +9900,7 @@ async function buildSplitPages(page = 1) {
     slot.dataset.page = String(i);
     slot.style.width = `${width}px`;
     slot.style.height = `${height}px`;
-    slot.innerHTML = '<canvas></canvas><div class="textLayer"></div><div class="link-layer"></div>';
+    slot.innerHTML = '<canvas width="0" height="0"></canvas><div class="textLayer"></div><div class="link-layer"></div>';
     fragment.append(slot);
   }
   $("splitPages").append(fragment);
@@ -9883,23 +9908,31 @@ async function buildSplitPages(page = 1) {
   $("splitZoomLevel").textContent = `${Math.round(split.zoom * 100)} %`;
   $("splitPage").max = doc.numPages;
   split.observer = new IntersectionObserver((entries) => {
+    if (dibujos !== split.dibujos) return;
+    const marco = $("splitScroll").getBoundingClientRect();
     for (const entry of entries) {
-      if (entry.isIntersecting) renderSplitSlot(entry.target);
-      else unloadSplitSlot(entry.target);
+      if (!entry.isIntersecting) unloadSplitSlot(entry.target);
+      else renderSplitSlot(entry.target, visibleEnPanel(entry.boundingClientRect, marco) ? "visible" : "precarga");
     }
   }, { root: $("splitScroll"), rootMargin: "300px 0px" });
   $("splitPages").querySelectorAll(".split-page").forEach((slot) => split.observer.observe(slot));
   splitScrollTo(page, false);
 }
-async function renderSplitSlot(slot) {
+function visibleEnPanel(rect, marco) {
+  return rect.bottom > marco.top && rect.top < marco.bottom && rect.right > marco.left && rect.left < marco.right;
+}
+async function renderSplitSlot(slot, prioridad) {
   const pageNumber = Number(slot.dataset.page);
-  if (split.rendered.has(pageNumber) || !split.doc) return;
-  split.rendered.add(pageNumber);
+  if (split.dibujos.has(slot) || !split.doc) return;
   const doc = split.doc;
+  const control = { prioridad };
+  split.dibujos.set(slot, control);
+  const vigente = () => split.doc === doc && split.dibujos.get(slot) === control;
   try {
     const page = await doc.getPage(pageNumber);
+    if (!vigente()) return;
     const viewport = page.getViewport({ scale: split.scale });
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = Math.min(pageRenderDpr(viewport), 2);
     const canvas = slot.querySelector("canvas");
     canvas.width = Math.floor(viewport.width * dpr);
     canvas.height = Math.floor(viewport.height * dpr);
@@ -9907,15 +9940,23 @@ async function renderSplitSlot(slot) {
     canvas.style.height = `${viewport.height}px`;
     slot.style.width = `${viewport.width}px`;
     slot.style.height = `${viewport.height}px`;
-    await page.render({ canvasContext: canvas.getContext("2d"), viewport, transform: [dpr, 0, 0, dpr, 0, 0] }).promise;
-    if (!split.rendered.has(pageNumber) || split.doc !== doc) return clearSplitSlot(slot);
+    control.tarea = page.render({ canvasContext: canvas.getContext("2d"), viewport, prioridad: control.prioridad, transform: [dpr, 0, 0, dpr, 0, 0] });
+    await control.tarea.promise;
+    control.tarea = null;
+    if (!vigente()) return;
+    const contenido = await page.getTextContent();
+    if (!vigente()) return;
     const textLayer = slot.querySelector(".textLayer");
     textLayer.replaceChildren();
     textLayer.style.width = `${viewport.width}px`;
     textLayer.style.height = `${viewport.height}px`;
     textLayer.style.setProperty("--scale-factor", String(viewport.scale));
-    await new pdfjsLib.TextLayer({ textContentSource: await page.getTextContent(), container: textLayer, viewport }).render();
+    control.texto = new pdfjsLib.TextLayer({ textContentSource: contenido, container: textLayer, viewport });
+    await control.texto.render();
+    control.texto = null;
+    if (!vigente()) return;
     const links = (await page.getAnnotations({ intent: "display" })).filter((annotation) => annotation.subtype === "Link" && (annotation.url || annotation.dest));
+    if (!vigente()) return;
     const layer = slot.querySelector(".link-layer");
     layer.replaceChildren(
       ...links.map((link) => {
@@ -9942,17 +9983,17 @@ async function renderSplitSlot(slot) {
       }),
     );
   } catch (error) {
-    split.rendered.delete(pageNumber);
+    if (!vigente()) return;
+    control.tarea = control.texto = null;
     if (error?.name !== "RenderingCancelledException") console.warn("No se pudo dibujar la página en la vista dividida", error);
   }
 }
 function unloadSplitSlot(slot) {
-  const pageNumber = Number(slot.dataset.page);
-  if (!split.rendered.has(pageNumber)) return;
-  split.rendered.delete(pageNumber);
-  clearSplitSlot(slot);
-}
-function clearSplitSlot(slot) {
+  const control = split.dibujos.get(slot);
+  if (!control) return;
+  split.dibujos.delete(slot);
+  control.tarea?.cancel();
+  control.texto?.cancel();
   const canvas = slot.querySelector("canvas");
   canvas.width = 0;
   canvas.height = 0;
@@ -9962,7 +10003,7 @@ function clearSplitSlot(slot) {
 function splitCurrentPage() {
   const scroller = $("splitScroll");
   const slots = $("splitPages").children;
-  if (!slots.length) return 1;
+  if (!slots.length) return split.destino;
   const probe = scroller.scrollTop + scroller.clientHeight * 0.35;
   let lo = 0,
     hi = slots.length - 1;
@@ -10020,6 +10061,13 @@ function bindSplitView() {
     if (split.frame) return;
     split.frame = requestAnimationFrame(() => {
       split.frame = 0;
+      const marco = $("splitScroll").getBoundingClientRect();
+      for (const [slot, control] of split.dibujos) {
+        if (control.prioridad === "precarga" && visibleEnPanel(slot.getBoundingClientRect(), marco)) {
+          control.prioridad = "visible";
+          control.tarea?.priorizar?.();
+        }
+      }
       if (document.activeElement !== $("splitPage")) $("splitPage").value = splitCurrentPage();
     });
   }, { passive: true });

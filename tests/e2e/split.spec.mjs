@@ -105,3 +105,67 @@ test("en una tableta en vertical (iPad mini) también se puede dividir", async (
   const width = await splitWidth(page);
   expect(width).toBeGreaterThanOrEqual(240);
 });
+
+test("varios zooms seguidos conservan la página y solo construyen la última vista", async ({ page }) => {
+  await openDoc(page, "refs.pdf");
+  await page.keyboard.press("d");
+  const paginas = page.locator("#splitPages .split-page");
+  await expect(paginas).toHaveCount(3);
+  await page.evaluate(() => {
+    const visor = document.getElementById("splitScroll");
+    visor.scrollTop = visor.scrollHeight;
+  });
+  await expect(page.locator("#splitPage")).toHaveValue("3");
+  await page.evaluate(() => {
+    for (let i = 0; i < 4; i++) document.getElementById("splitZoomIn").click();
+  });
+  await expect(page.locator("#splitZoomLevel")).toHaveText("207 %");
+  await expect(paginas.nth(2).locator(".textLayer")).toContainText("Combining");
+  await expect(paginas).toHaveCount(3);
+  await expect(page.locator("#splitPage")).toHaveValue("3");
+  expect(await paginas.first().locator("canvas").evaluate((lienzo) => lienzo.width)).toBe(0);
+});
+
+test("cerrar el panel cancela un dibujo pendiente sin cerrar el PDF principal", async ({ page, context }) => {
+  // Retener la configuración de capas de los lienzos de la derecha. La
+  // cancelación debe funcionar antes incluso de que el worker reciba datos.
+  await context.route(/\/lince\.js\?v=/, (ruta, peticion) => {
+    const url = peticion.url().replace("?v=", "?real=");
+    return ruta.fulfill({ contentType: "text/javascript", body: `
+      import { conLince as original } from "${url}";
+      export * from "${url}";
+      window.__pendientes = 0;
+      window.__canceladas = 0;
+      export function conLince(...args) {
+        const doc = original(...args);
+        const pedir = doc.getPage.bind(doc);
+        const vistas = new WeakSet();
+        doc.getPage = async (numero) => {
+          const pagina = await pedir(numero);
+          if (vistas.has(pagina)) return pagina;
+          vistas.add(pagina);
+          const dibujar = pagina.render.bind(pagina);
+          pagina.render = (opciones) => {
+            if (!opciones.canvasContext.canvas.closest(".split-page")) return dibujar(opciones);
+            window.__pendientes++;
+            const tarea = dibujar({ ...opciones, optionalContentConfigPromise: new Promise(() => {}) });
+            tarea.promise.catch((error) => {
+              if (error.name === "RenderingCancelledException") window.__canceladas++;
+            });
+            return tarea;
+          };
+          return pagina;
+        };
+        return doc;
+      }
+    ` });
+  });
+  await openDoc(page, "refs.pdf");
+  await page.keyboard.press("d");
+  await page.waitForFunction(() => window.__pendientes > 0);
+  await page.click("#splitClose");
+  await expect.poll(() => page.evaluate(() => window.__pendientes - window.__canceladas)).toBe(0);
+  await page.keyboard.press("ArrowRight");
+  await expect(page.locator("#toolbarPage")).toHaveValue("2");
+  await expect(page.locator("#textLayer")).toContainText("Hook lengths");
+});
