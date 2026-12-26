@@ -46,13 +46,6 @@ function leer(numero, desde, puntero, largo) {
   return hechos;
 }
 
-async function arrancar(url) {
-  const respuesta = await fetch(url);
-  if (!respuesta.ok) throw new Error(`No se pudo descargar el motor (${respuesta.status})`);
-  const { instance } = await WebAssembly.instantiate(await respuesta.arrayBuffer(), { lince: { leer } });
-  motor = instance.exports;
-}
-
 function ponerEntrada(bytes) {
   const p = motor.entrada(bytes.length) >>> 0;
   new Uint8Array(motor.memory.buffer, p, bytes.length).set(bytes);
@@ -90,7 +83,12 @@ self.onmessage = ({ data }) => {
         motor?.cerrar(data.doc);
         return;
       }
-      if (!motor) await arrancar(data.url);
+      if (data.tipo === "preparar") {
+        const instancia = await WebAssembly.instantiate(data.modulo, { lince: { leer } });
+        motor = instancia.exports;
+        self.postMessage({ tipo: "listo" });
+        return;
+      }
       await abrir(data);
       const r = dibujar(data);
       self.postMessage({ id: data.id, ...r, memoria: motor.memory.buffer.byteLength }, [r.pixeles.buffer]);

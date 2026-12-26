@@ -1,9 +1,11 @@
-const CACHE = 'paper-reader-v160';
+const CACHE = 'paper-reader-v161';
 const SHARE_CACHE = 'paper-share';
 const SNAPSHOT_CACHE = 'paper-snapshots';
 // Rutas relativas al propio service worker: la app funciona igual en la raíz
 // de un dominio (Vercel) que en una subcarpeta (GitHub Pages: /pdf-reader/).
-const CORE = ['./', 'index.html', 'reader-ui.css?v=32', 'reader-v3.css?v=8', 'reader-v6.css?v=35', 'reader-v7.css?v=16', 'app.js?v=144', 'code-editor.js?v=2', 'storage.js?v=2', 'sync.js?v=3', 'references.js?v=5', 'epub.js?v=2', 'html-doc.js?v=6', 'pdf-engine.js?v=13', 'lince.js?v=7', 'lince-worker.js?v=1', 'lince.wasm?v=7', 'xfa-layer.css?v=1', 'form-layer.css?v=1', 'ai-worker.js?v=1', 'manifest.json', 'icon.svg', 'icon-192.png', 'icon-512.png'];
+const CORE = ['./', 'index.html', 'reader-ui.css?v=32', 'reader-v3.css?v=8', 'reader-v6.css?v=35', 'reader-v7.css?v=16', 'app.js?v=145', 'code-editor.js?v=2', 'storage.js?v=2', 'sync.js?v=3', 'references.js?v=5', 'epub.js?v=2', 'html-doc.js?v=6', 'pdf-engine.js?v=14', 'lince.js?v=8', 'lince-worker.js?v=2', 'xfa-layer.css?v=1', 'form-layer.css?v=1', 'ai-worker.js?v=1', 'manifest.json', 'icon.svg', 'icon-192.png', 'icon-512.png'];
+// Solo se descarga si se usa Lince. La clave incluye la versión del binario.
+const LINCE = new URL('lince.wasm?v=7', self.location).href;
 const INDEX = new URL('index.html', self.location).href;
 const appUrl = (path) => new URL(path, self.registration.scope).href;
 const PDFJS = ['https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.10.38/pdf.min.mjs', 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.10.38/pdf.worker.min.mjs'];
@@ -20,7 +22,13 @@ self.addEventListener('install', event => {
 
 self.addEventListener('activate', event => {
   event.waitUntil((async () => {
-    for (const key of await caches.keys()) if (key !== CACHE && key !== SHARE_CACHE && key !== SNAPSHOT_CACHE) await caches.delete(key);
+    // Conservar también el WASM de una instalación anterior sin pedirlo a la red.
+    const anterior = await caches.match(LINCE);
+    if (anterior) {
+      const motor = await caches.open(LINCE);
+      if (!(await motor.match(LINCE))) await motor.put(LINCE, anterior).catch(() => {});
+    }
+    for (const key of await caches.keys()) if (key !== LINCE && key !== CACHE && key !== SHARE_CACHE && key !== SNAPSHOT_CACHE) await caches.delete(key);
     await self.clients.claim();
   })());
 });
@@ -83,8 +91,8 @@ self.addEventListener('fetch', event => {
     try {
       const response = await fetch(request);
       if (response && (response.ok || response.type === 'opaque')) {
-        const cache = await caches.open(CACHE);
-        cache.put(request, response.clone());
+        const cache = await caches.open(request.url === LINCE ? LINCE : CACHE);
+        event.waitUntil(cache.put(request, response.clone()).catch(() => {}));
       }
       return response;
     } catch {

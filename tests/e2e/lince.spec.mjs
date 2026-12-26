@@ -56,10 +56,13 @@ for (const [nombre, opciones] of [["escritorio", {}], ["móvil", devices["iPhone
 
     test("el ajuste «pdfjs» vuelve al motor anterior", async ({ page, context }) => {
       await espiar(context);
+      const peticiones = [];
+      page.on("request", (r) => { if (/lince\.wasm|lince-worker/.test(r.url())) peticiones.push(r.url()); });
       await context.addInitScript(() => localStorage.setItem("paper-motor", "pdfjs"));
       await openDoc(page, "paper.pdf");
       await expect.poll(() => tinta(page)).toBeGreaterThan(0.005);
       expect(await cuenta(page)).toEqual({ dibujadas: 0, respaldos: [] });
+      expect(peticiones).toEqual([]);
     });
 
     test("el motor se elige en «Vista», cambia al momento y se recuerda", async ({ page, context }) => {
@@ -93,3 +96,62 @@ for (const [nombre, opciones] of [["escritorio", {}], ["móvil", devices["iPhone
     });
   });
 }
+
+test("sin abrir un PDF prepara un hilo y comparte una compilación entre tres", async ({ context, page }) => {
+  await offlineCdn(context);
+  const descargas = [];
+  page.on("request", (r) => { if (r.url().includes("lince.wasm")) descargas.push(r.url()); });
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "hardwareConcurrency", { value: 4 });
+    window.__modulos = new Set();
+    window.__listos = 0;
+    window.__compilaciones = 0;
+    const compilar = WebAssembly.compileStreaming;
+    WebAssembly.compileStreaming = (...args) => {
+      window.__compilaciones++;
+      return compilar(...args);
+    };
+    const enviar = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (datos, ...resto) {
+      if (datos?.tipo === "preparar") {
+        window.__modulos.add(datos.modulo);
+        this.addEventListener("message", ({ data }) => {
+          if (data.tipo === "listo") window.__listos++;
+        });
+      }
+      return enviar.call(this, datos, ...resto);
+    };
+  });
+  await page.goto("/");
+  await page.waitForFunction(() => window.__listos === 1);
+  const motores = await page.evaluate(async () => {
+    const url = performance.getEntriesByType("resource").find((r) => r.name.includes("/pdf-engine.js?")).name;
+    const { openPdfBlob } = await import(url);
+    const doc = await openPdfBlob(await (await fetch("/tests/e2e/.fixtures/paper.pdf")).blob());
+    const pagina = await doc.getPage(1);
+    const resultado = await Promise.all([1, 2, 3].map(async () => {
+      const canvas = document.createElement("canvas");
+      const tarea = pagina.render({ canvasContext: canvas.getContext("2d"), viewport: pagina.getViewport({ scale: 0.2 }) });
+      await tarea.promise;
+      return tarea.motor;
+    }));
+    await doc.destroy();
+    return resultado;
+  });
+  expect(motores).toEqual(["lince", "lince", "lince"]);
+  expect(descargas).toHaveLength(1);
+  expect(await page.evaluate(() => [window.__listos, window.__modulos.size, window.__compilaciones])).toEqual([3, 1, 1]);
+});
+
+test.describe("instalación sin descargar motores no elegidos", () => {
+  test.use({ serviceWorkers: "allow" });
+  test("con pdf.js el service worker tampoco descarga el WASM", async ({ context, page }) => {
+    await offlineCdn(context);
+    await context.addInitScript(() => localStorage.setItem("paper-motor", "pdfjs"));
+    const descargas = [];
+    context.on("request", (r) => { if (r.url().includes("lince.wasm")) descargas.push(r.url()); });
+    await page.goto("/");
+    await page.waitForFunction(() => Boolean(navigator.serviceWorker.controller));
+    expect(descargas).toEqual([]);
+  });
+});

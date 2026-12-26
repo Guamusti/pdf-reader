@@ -1,5 +1,5 @@
-import { pdfjsLib, loadPdfEngine, openPdfBlob, PdfPasswordCancelled } from "./pdf-engine.js?v=13";
-import { motorElegido, elegirMotor } from "./lince.js?v=7";
+import { pdfjsLib, loadPdfEngine, openPdfBlob, PdfPasswordCancelled } from "./pdf-engine.js?v=14";
+import { motorElegido, elegirMotor } from "./lince.js?v=8";
 
 import {
   openDatabase,

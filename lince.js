@@ -6,7 +6,7 @@
 // `conLince` cambia solo `page.render()`, con la misma interfaz, así que el
 // resto de la aplicación no distingue un motor de otro.
 const URL_MOTOR = new URL("./lince.wasm?v=7", import.meta.url).href;
-const URL_HILO = new URL("./lince-worker.js?v=1", import.meta.url).href;
+const URL_HILO = new URL("./lince-worker.js?v=2", import.meta.url).href;
 const CLAVE_AJUSTE = "paper-motor"; // «pdfjs» en localStorage: dibuja pdf.js. Se elige en «Vista».
 
 const MOVIL = /iPad|iPhone|iPod|Android/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
@@ -50,9 +50,47 @@ export function linceActivo() {
   return hayLince() && fallosSeguidos < 5 && motorElegido() === "lince";
 }
 
+// El módulo compilado se comparte por clonación estructurada. Cada hilo
+// conserva su propia instancia, memoria y documentos, incluso tras un corte.
+let compilacion = null;
+async function compilar() {
+  const sinControl = !navigator.serviceWorker?.controller;
+  const respuesta = await fetch(URL_MOTOR);
+  if (!respuesta.ok) throw new Error(`No se pudo descargar el motor (${respuesta.status})`);
+  // La primera visita puede adelantarse a la instalación del service worker.
+  if (sinControl && globalThis.caches) {
+    const copia = respuesta.clone();
+    caches.open(URL_MOTOR).then((cache) => cache.put(URL_MOTOR, copia)).catch(() => {});
+  }
+  if (WebAssembly.compileStreaming && respuesta.headers.get("Content-Type")?.toLowerCase() === "application/wasm") {
+    return WebAssembly.compileStreaming(respuesta);
+  }
+  return WebAssembly.compile(await respuesta.arrayBuffer());
+}
+
+function precalentar() {
+  if (!linceActivo() || hilos.length) return;
+  try { nuevoHilo(); } catch {} // El dibujo podrá reintentarlo y recurrir a pdf.js.
+}
+if (typeof requestIdleCallback === "function") requestIdleCallback(precalentar, { timeout: 1500 });
+else setTimeout(precalentar, 300);
+
 function nuevoHilo() {
   const hilo = { worker: new Worker(URL_HILO), trabajo: null, docs: new Set() };
+  const fallo = (error) => {
+    const trabajo = hilo.trabajo;
+    hilo.trabajo = null;
+    tirarHilo(hilo);
+    trabajo?.mal(error);
+    repartir();
+  };
   hilo.worker.onmessage = ({ data }) => {
+    if (!hilo.listo) {
+      if (data.error) return fallo(new Error(data.error));
+      hilo.listo = true;
+      enviar(hilo);
+      return;
+    }
     const trabajo = hilo.trabajo;
     if (!trabajo || trabajo.id !== data.id) return;
     hilo.trabajo = null;
@@ -61,14 +99,15 @@ function nuevoHilo() {
     else trabajo.bien(data);
     repartir();
   };
-  hilo.worker.onerror = (evento) => {
-    const trabajo = hilo.trabajo;
-    hilo.trabajo = null;
-    tirarHilo(hilo);
-    trabajo?.mal(new Error(evento.message || "El hilo del motor se ha parado"));
-    repartir();
-  };
+  hilo.worker.onerror = (evento) => fallo(new Error(evento.message || "El hilo del motor se ha parado"));
   hilos.push(hilo);
+  compilacion ??= compilar().catch((error) => {
+    compilacion = null;
+    throw error;
+  });
+  compilacion.then((modulo) => {
+    if (hilos.includes(hilo)) hilo.worker.postMessage({ tipo: "preparar", modulo });
+  }).catch(fallo);
   return hilo;
 }
 function tirarHilo(hilo) {
@@ -77,19 +116,31 @@ function tirarHilo(hilo) {
   if (i >= 0) hilos.splice(i, 1);
 }
 
+function enviar(hilo) {
+  const trabajo = hilo.trabajo;
+  if (!trabajo || !hilo.listo) return;
+  hilo.docs.add(trabajo.datos.doc);
+  trabajo.desde = performance.now();
+  hilo.worker.postMessage({ id: trabajo.id, ...trabajo.datos });
+}
+
 function repartir() {
   while (pendientes.length) {
     const trabajo = pendientes[0];
     const libres = hilos.filter((hilo) => !hilo.trabajo);
     // Mejor el que ya tiene abierto el documento.
     let hilo = libres.find((h) => h.docs.has(trabajo.datos.doc)) || libres[0];
-    if (!hilo && hilos.length < MAX_HILOS) hilo = nuevoHilo();
+    if (!hilo && hilos.length < MAX_HILOS) {
+      try { hilo = nuevoHilo(); }
+      catch (error) {
+        pendientes.shift().mal(error);
+        continue;
+      }
+    }
     if (!hilo) return;
     pendientes.shift();
     hilo.trabajo = trabajo;
-    hilo.docs.add(trabajo.datos.doc);
-    trabajo.desde = performance.now();
-    hilo.worker.postMessage({ id: trabajo.id, url: URL_MOTOR, ...trabajo.datos });
+    enviar(hilo);
   }
 }
 function encargar(datos) {
@@ -104,6 +155,11 @@ function soltar(trabajo) {
   if (i >= 0) return void pendientes.splice(i, 1);
   const hilo = hilos.find((h) => h.trabajo === trabajo);
   if (!hilo) return;
+  if (!hilo.listo) {
+    hilo.trabajo = null;
+    repartir();
+    return;
+  }
   // Si está a punto de acabar no merece la pena tirar el hilo.
   setTimeout(() => {
     if (hilo.trabajo !== trabajo) return;
