@@ -143,6 +143,14 @@ Incluye:
 - **Un HTML nuevo se abre en «Código»**, listo para escribir.
 - **Crear un archivo nunca sustituye a otro**: si el nombre ya existe en la carpeta, se abre el que había; y dos archivos que nacen iguales (por ejemplo, dos `.py` vacíos) son documentos distintos.
 
+### Novedades v18: paneles laterales y repaso de detalles
+
+- **Panel izquierdo** (`Ctrl/⌘ + B`): se contrae y la página ocupa su sitio. El ancho se cambia arrastrando el borde (doble clic: ancho normal; arrastrado hasta el lado, se cierra). Se recuerda en ese dispositivo.
+- **Panel derecho** (`Ctrl/⌘ + Mayús + B`): el asistente y las notas, en dos pestañas, acoplados junto a la página en vez de tapándola. Convive con la pizarra y la vista dividida, se puede ensanchar y vuelve como estaba al abrir la app. El botón de la flecha los separa en ventanas flotantes. Si no cabe (tableta en vertical) flotan, y en el móvil siguen siendo hojas inferiores.
+- **Cerrar el panel no corta la respuesta**: sigue en segundo plano y un punto en «Asistente» avisa cuando llega.
+- **Móvil**: el asistente ya no saca el teclado al abrirse, el pie dice cuántas páginas hay y el aviso de «Página escaneada» no tapa el texto con una columna.
+- **Retoques**: iconos de historial y de conversación nueva que no se confunden con deshacer y borrar, avisos centrados en la zona de lectura, miniaturas a todo el ancho, atajos en columnas y pestañas que se recorren con las flechas.
+
 ### Pruebas
 
 ```bash

@@ -827,3 +827,126 @@ html.ui4 .empty-open-btn:hover::after { transform: translateX(2px); }
 /* Icono de búsqueda de la paleta de comandos (antes un carácter suelto). */
 html.ui4 .palette-input-icon { display: grid; place-items: center; color: var(--faint); }
 html.ui4 .palette-input-icon .ui-icon { width: 17px; height: 17px; }
+
+/* ---- 30. Paneles laterales -------------------------------------------- */
+/* Izquierdo: ancho ajustable. Contraído o fuera de la pantalla no se puede
+   alcanzar con el tabulador ni deja su sombra asomando en el borde. */
+@media (min-width: 1180px) { html.ui4 { --paper-sidebar: var(--sidebar-user-w, 272px); } }
+html.ui4 .sidebar { scrollbar-gutter: auto; }
+html.ui4 body.sidebar-collapsed .sidebar { visibility: hidden; transition: opacity .16s ease, visibility 0s .16s; }
+@media (max-width: 1179px) {
+  html.ui4 body:not(.sidebar-open) .sidebar { visibility: hidden; box-shadow: none !important; transition: transform .22s ease, visibility 0s .22s; }
+}
+html.ui4 body.split-resizing, html.ui4 body.split-resizing * { cursor: col-resize !important; }
+html.ui4 body.split-resizing :is(.app, .sidebar) { transition: none !important; }
+html.ui4 .sidebar-resizer { position: fixed; z-index: 30; top: 0; bottom: 0; left: calc(var(--paper-sidebar) - 6px); width: 12px; }
+html.ui4 .sidebar-resizer::before { left: 5px; }
+html.ui4 .split-resizer.will-collapse::before { background: var(--danger, #d84a4a) !important; }
+html.ui4 body:is(.sidebar-collapsed, .presentation-mode, .reader-chrome-hidden) .sidebar-resizer { display: none; }
+@media (max-width: 1179px) { html.ui4 .sidebar-resizer { display: none; } }
+
+/* Derecho: el asistente y las notas junto a la página. La cabecera (pestañas)
+   es del panel; el contenido son los mismos paneles que flotan sin acoplar. */
+.side-dock { --dock-head: 46px; position: absolute; z-index: 19; top: var(--paper-topbar, 56px); right: 0; bottom: 0; width: var(--dock-w, 380px); pointer-events: none; }
+.side-dock[hidden] { display: none; }
+.side-dock > * { pointer-events: auto; }
+.dock-head { display: flex; align-items: center; gap: 2px; height: var(--dock-head); padding: 0 8px 0 10px; border-left: 1px solid var(--line); border-bottom: 1px solid var(--line); background: var(--chrome, var(--surface-solid)); }
+.dock-tabs { flex: 1; display: flex; gap: 2px; min-width: 0; height: 100%; }
+.dock-tabs button { position: relative; display: inline-flex; align-items: center; gap: 7px; min-width: 0; padding: 0 10px; border: 0; background: transparent; color: var(--muted); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
+.dock-tabs button:hover { color: var(--text); }
+.dock-tabs button[aria-selected="true"] { color: var(--text); }
+.dock-tabs button[aria-selected="true"]::after { content: ""; position: absolute; left: 8px; right: 8px; bottom: -1px; height: 2px; border-radius: 2px; background: var(--accent); }
+.dock-tabs button[aria-selected="true"] .ui-icon { color: var(--accent); }
+.dock-tabs .ui-icon { width: 16px; height: 16px; }
+.dock-head > .btn { flex: 0 0 auto; width: 32px; height: 32px; min-height: 32px; padding: 0; display: grid; place-items: center; border-radius: var(--r-sm); color: var(--muted); }
+.dock-head > .btn .ui-icon { width: 17px; height: 17px; }
+.dock-head > .btn:hover { color: var(--text); }
+.dock-resizer { z-index: 2; left: -6px; width: 12px; }
+.dock-resizer::before { left: 5px; }
+
+html.ui4 :is(.assistant, .notes-window).is-docked {
+  z-index: 18; top: calc(var(--paper-topbar, 56px) + 46px) !important; right: 0 !important; bottom: 0 !important; left: auto !important;
+  width: var(--dock-w) !important; height: auto !important; min-width: 0; min-height: 0; max-width: none !important; max-height: none !important;
+  border: 0 !important; border-left: 1px solid var(--line) !important; border-radius: 0 !important; box-shadow: none !important; resize: none;
+}
+html.ui4 .notes-window.is-docked { grid-template-rows: auto auto minmax(0, 1fr) auto; }
+html.ui4 .notes-window.is-docked .nw-head { display: none; }
+html.ui4 .assistant.is-docked .as-head { padding: 6px 8px 6px 14px !important; cursor: default; }
+html.ui4 .assistant.is-docked :is(.as-spark, .as-title strong, #assistantMinimize, #assistantClose),
+html.ui4 .is-docked .dock-attach { display: none !important; }
+html.ui4 .assistant.is-docked .as-settings { inset-block-start: 46px; }
+@media (max-width: 899px) { html.ui4 .dock-attach { display: none !important; } }
+
+/* Lo que vive en la zona de lectura deja sitio al panel. */
+body.dock-open .viewer { margin-right: var(--dock-w); }
+body.dock-open:is(.split-open, .board-open) .viewer { margin-right: calc(var(--split-w, 42vw) + var(--dock-w)); }
+body.dock-open :is(.split-pane, .board-pane) { right: var(--dock-w); }
+body.dock-open .footer { left: calc((100% - var(--dock-w)) / 2) !important; max-width: calc(100% - var(--dock-w) - 16px) !important; }
+body.dock-open:is(.split-open, .board-open) .footer { left: calc((100% - var(--split-w, 42vw) - var(--dock-w)) / 2) !important; max-width: calc(100% - var(--split-w, 42vw) - var(--dock-w) - 16px) !important; }
+body.dock-open .thumbnail-rail { right: calc(var(--dock-w) + 14px) !important; }
+body.dock-open:is(.split-open, .board-open) .thumbnail-rail { right: calc(var(--split-w, 42vw) + var(--dock-w) + 14px) !important; }
+html.ui4 body.dock-open .find-bar { right: calc(var(--dock-w) + 16px); }
+html.ui4 body.dock-open:is(.split-open, .board-open) .find-bar { right: calc(var(--split-w, 42vw) + var(--dock-w) + 16px); }
+body.dock-open .ink-strip:not(.ink-positioned) { left: calc(var(--paper-sidebar) + (100vw - var(--paper-sidebar) - var(--dock-w) - var(--board-w, 0px)) / 2) !important; max-width: calc(100vw - var(--paper-sidebar) - var(--dock-w) - var(--board-w, 0px) - 24px) !important; }
+body.dock-open .ink-strip-inner { max-width: 100%; overflow-x: auto !important; scrollbar-width: none; }
+body.dock-open.reader-chrome-hidden .side-dock { top: 0; }
+html.ui4 body.dock-open.reader-chrome-hidden .is-docked { top: 46px !important; }
+body.dock-open.reader-chrome-hidden .immersive-exit { right: calc(var(--dock-w) + 12px); }
+body.presentation-mode .side-dock, body.presentation-mode .is-docked { display: none !important; }
+body.presentation-mode .viewer { margin-right: 0 !important; }
+/* Pie compacto cuando la página comparte la ventana. */
+html.ui4 body.reading-narrow .footer :is(.page-scrubber, .page-remaining, #rotateBtn), html.ui4 body.is-single-page .footer .page-scrubber { display: none !important; }
+
+/* Botón del panel derecho: el gemelo del que abre el izquierdo. */
+html.ui4 #dockToggle { display: none !important; }
+@media (min-width: 1180px) { html.ui4 body.has-doc #dockToggle { display: inline-flex !important; } }
+/* Respuesta lista con el asistente cerrado. */
+html.ui4 :is(#captureBtn, .dock-tabs button).has-unread { position: relative; }
+html.ui4 :is(#captureBtn, .dock-tabs button).has-unread::before { content: ""; position: absolute; top: 5px; right: 4px; width: 8px; height: 8px; border-radius: 50%; background: #e5484d; }
+
+/* ---- 31. Repaso de detalles ------------------------------------------- */
+/* «Página 1» y la cita dentro de la burbuja azul: gris sobre azul no se leía. */
+html.ui4 .as-user .as-bubble :is(small, blockquote) { color: color-mix(in srgb, var(--accent-ink) 82%, transparent) !important; }
+html.ui4 .as-user .as-bubble blockquote { border-left-color: color-mix(in srgb, var(--accent-ink) 50%, transparent); }
+html.ui4 .as-user .as-bubble .as-action-tag { color: var(--accent-ink) !important; }
+/* El menú «Vista» quedaba debajo de las ventanas flotantes. */
+html.ui4 .toolbar:has(.tool-popover.open) { z-index: 98; }
+html.ui4 .nw-foot .btn { flex: 0 0 auto; white-space: nowrap; }
+html.ui4 .nw-tabs { margin-top: 10px !important; }
+/* El contorno de «Abierto ahora» se recortaba y solo se veía la línea de abajo. */
+html.ui4 .lib-book.is-current .lib-cover { outline-offset: -2px !important; }
+/* Atajos en columnas: sin huecos entre grupos de distinta altura. */
+html.ui4 .shortcuts-card { width: min(980px, 100%); }
+html.ui4 .shortcuts-grid { display: block; columns: 3 270px; column-gap: 28px; }
+html.ui4 .shortcuts-grid section { break-inside: avoid; margin-bottom: 20px; }
+/* En el móvil la bienvenida del asistente se cortaba por arriba. */
+@media (max-width: 700px) { html.ui4 .as-empty-mark { display: none; } }
+@media (prefers-reduced-motion: reduce) { html.ui4 :is(.app, .sidebar) { transition: none !important; } }
+/* Los avisos y barras flotantes se centran en la zona de lectura, no en la
+   ventana: con un panel abierto acababan encima de él. */
+@media (min-width: 901px) {
+  body { --side-r: 0px; --read-w: calc(100vw - var(--paper-sidebar) - var(--side-r)); --read-cx: calc(var(--paper-sidebar) + var(--read-w) / 2); }
+  body.reader-chrome-hidden { --paper-sidebar: 0px; }
+  body:is(.split-open, .board-open) { --side-r: var(--split-w, 42vw); }
+  body.dock-open { --side-r: var(--dock-w); }
+  body.dock-open:is(.split-open, .board-open) { --side-r: calc(var(--split-w, 42vw) + var(--dock-w)); }
+  html.ui4 body:not(.presentation-mode) :is(.ocr-chip, .return-chip, .tts-bar, .autoscroll-bar, .toast) { left: var(--read-cx) !important; max-width: calc(var(--read-w) - 24px); }
+}
+/* La tira de miniaturas ya vive a la derecha del panel: sumaba su ancho dos veces. */
+html.ui4 .thumbnail-rail { left: 16px !important; }
+@media (min-width: 701px) { html.ui4 body.reading-tight .footer :is(#zoomIn, #zoomOut, .page-total, #thumbBtn) { display: none !important; } }
+/* El aviso de «Página escaneada» y la barra de anotar caen en el mismo sitio. */
+html.ui4 body.marker-mode .ocr-chip { display: none !important; }
+html.ui4 .structure-tabs > button { padding-inline: 4px !important; font-size: 11.5px !important; letter-spacing: -.01em; }
+/* Una sola página en el móvil: sin deslizador, la barra no necesita todo el ancho. */
+@media (max-width: 700px) { html.ui4 body.is-single-page .footer { width: max-content !important; right: auto !important; left: 50% !important; transform: translateX(-50%); } }
+html.ui4 body.presentation-mode .ocr-chip { display: none !important; }
+/* Móvil: el aviso de página escaneada era una columna estrecha sobre el texto,
+   y no se veía cuántas páginas tiene el documento. */
+@media (max-width: 700px) {
+  html.ui4 .ocr-chip { left: 10px; right: 10px; transform: none; max-width: none; justify-content: flex-start; gap: 6px; }
+  html.ui4 .ocr-chip span { flex: 1 1 calc(100% - 34px); text-align: left; }
+  html.ui4 .ocr-chip .btn { min-height: 36px; }
+  html.ui4 .ocr-chip .btn.icon { width: 36px; margin-left: auto; }
+  html.ui4 body:not(.is-single-page) .page-total { display: inline; }
+}

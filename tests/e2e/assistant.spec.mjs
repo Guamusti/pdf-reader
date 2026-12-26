@@ -45,6 +45,8 @@ test("minimizado, el asistente es un cuadradito que avisa de la respuesta", asyn
   await page.click("#captureBtn");
   await page.fill("#assistantInput", "¿Qué es V?");
   await page.keyboard.press("Enter");
+  // Minimizar es de la ventana flotante: acoplado a la derecha no hace falta.
+  await page.click("#dockFloat");
   await page.click("#assistantMinimize");
   const panel = page.locator("#assistantPanel");
   const box = await panel.boundingBox();

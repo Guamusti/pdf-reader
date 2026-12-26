@@ -148,6 +148,8 @@ let wheelZoomDelta = 0;
 let wheelZoomAnchor = null;
 let pinchGesture = null;
 let layoutRefitTimer = 0;
+// Panel derecho acoplado (ver syncDock).
+const dock = { on: false, width: 0, tab: "assistant" };
 let readingSession = { bookId: "", page: 1, lastTick: 0, active: false };
 let readingIdleTimer = 0;
 let readingStatsRefreshTimer = 0;
@@ -1338,7 +1340,7 @@ function formatBytes(bytes) {
 // Un único archivo .paperbackup con la biblioteca (opcionalmente sin los PDFs),
 // todas las notas, anotaciones, tarjetas y ajustes. Puede cifrarse con una
 // contraseña. Restaurar combina: no borra nada de lo que ya tengas.
-const DEVICE_ONLY_KEYS = /^paper\.(signature|split-doc|library-folder|notes-window|assistant-window|ink-position|notes-minimized|footer-minimized|design-version|last-backup-at|split-width|ai-profile|ai-server|ai-webllm-consent|ai-vision-consent|sync-[\w-]+|__[\w-]+)$/;
+const DEVICE_ONLY_KEYS = /^paper\.(signature|split-doc|library-folder|notes-window|assistant-window|ink-position|notes-minimized|footer-minimized|design-version|last-backup-at|split-width|dock-[\w-]+|sidebar-[\w-]+|ai-profile|ai-server|ai-webllm-consent|ai-vision-consent|sync-[\w-]+|__[\w-]+)$/;
 async function exportFullBackup({ includeFiles = true, passphrase = "" } = {}) {
   if (!db) return toast("El almacenamiento local no está disponible");
   await kv.flush().catch(() => {});
@@ -4658,6 +4660,7 @@ function updatePageChrome() {
   $("toolbarPageCount").textContent = `/ ${pdfDoc.numPages}`;
   $("toolbarPrev").disabled = currentPage === 1;
   $("toolbarNext").disabled = currentPage === pdfDoc.numPages;
+  document.body.classList.toggle("is-single-page", pdfDoc.numPages === 1);
   $("pageScrubber").max = pdfDoc.numPages;
   $("pageScrubber").value = currentPage;
   $("pageScrubber").disabled = false;
@@ -4991,7 +4994,7 @@ function setAllLayers(visible) {
 function openLayers() {
   if (!layerConfig) return toast("Este PDF no tiene capas");
   if (isDrawerLayout()) document.body.classList.add("sidebar-open");
-  else if (document.body.classList.contains("sidebar-collapsed")) toggleSidebar();
+  else if (document.body.classList.contains("sidebar-collapsed")) setSidebarCollapsed(false, { save: false });
   setSidebarPanel("contents");
   $("layersSection").scrollIntoView({ block: "start", behavior: "smooth" });
 }
@@ -6327,7 +6330,9 @@ function paletteActions() {
     { icon: "−", title: "Alejar", keys: "zoom reducir", shortcut: ["−"], when: hasDoc, run: () => changeReaderZoom(-ZOOM_STEP) },
     { icon: "↻", title: "Girar página", keys: "rotar", shortcut: ["R"], when: hasPdf, run: () => $("rotateBtn").click() },
     { icon: "▦", title: "Miniaturas de páginas", keys: "thumbnails vista previa", when: hasPdf, run: toggleThumbnails },
-    { icon: "☰", title: "Mostrar u ocultar el panel lateral", keys: "indice sidebar contenido", when: hasDoc, run: toggleSidebar },
+    { icon: "☰", title: "Mostrar u ocultar el panel lateral", keys: "indice sidebar contenido izquierda", shortcut: ["Ctrl", "B"], when: hasDoc, run: toggleSidebar },
+    { icon: "▥", title: "Mostrar u ocultar el panel derecho", keys: "sidebar derecha acoplar panel asistente ia chat notas", shortcut: ["Ctrl", "⇧", "B"], when: hasDoc, run: toggleDock },
+    { icon: "▥", title: dockPreferred() ? "Panel derecho: separar en ventanas flotantes" : "Panel derecho: acoplar junto a la página", keys: "sidebar panel flotante anclar soltar asistente notas", when: hasDoc && window.innerWidth >= DOCK_MIN_VIEWPORT, run: () => setDockPreferred(!dockPreferred()) },
     { icon: "◇", title: currentBook?.kind === "html" ? "Marcar o desmarcar esta posición" : currentBook?.kind === "epub" ? "Marcar o desmarcar este capítulo" : "Marcar o desmarcar esta página", keys: "marcador bookmark", shortcut: ["B"], when: hasPdf || currentBook?.kind === "html" || currentBook?.kind === "epub", run: toggleBookmark },
     { icon: "✐", title: "Anotar: resaltar, subrayar, dibujar, texto y firma", keys: "ink anotar marcador subrayado pluma herramientas", when: hasPdf && !reflowMode, run: () => $("markerModeBtn").click() },
     { icon: "✎", title: "Nota en un punto de la página", keys: "post-it adhesiva comentario pegar anclar", shortcut: ["N"], when: hasPdf && !reflowMode, run: () => setStickyPlacement(true) },
@@ -6633,7 +6638,7 @@ function renderPalette(keepSelection = false) {
     }
     const meta = [
       ...(item.meta || []).map((value) => `<span>${escapeHtml(value)}</span>`),
-      ...(item.shortcut || []).map((keyName) => `<kbd>${escapeHtml(keyName)}</kbd>`),
+      ...(item.shortcut || []).map((keyName) => `<kbd>${escapeHtml(keyLabel(keyName))}</kbd>`),
     ].join("");
     const subtitle = item.subtitleHtml || (item.subtitle ? escapeHtml(item.subtitle) : "");
     html += `<button class="palette-item" role="option" id="palette-opt-${i}" data-palette-index="${i}" aria-selected="${i === paletteIndex}"><span class="palette-item-icon">${item.svg ? iconSvg(item.svg) : escapeHtml(item.icon || "•")}</span><span class="palette-item-copy"><strong>${escapeHtml(item.title)}</strong>${subtitle ? `<small>${subtitle}</small>` : ""}</span>${meta ? `<span class="palette-item-meta">${meta}</span>` : ""}</button>`;
@@ -6709,7 +6714,7 @@ async function applyPaletteSearch(raw, page = 0, occurrence = 0) {
     if (!(currentBook.kind === "html" && htmlState.view === "original") && searchMatches.length) {
       await openSearchMatch(Math.min(searchMatches.length - 1, occurrence));
     }
-    if (!isDrawerLayout() && document.body.classList.contains("sidebar-collapsed")) toggleSidebar();
+    if (!isDrawerLayout() && document.body.classList.contains("sidebar-collapsed")) setSidebarCollapsed(false, { save: false });
     setSidebarPanel("contents");
     return;
   }
@@ -6732,25 +6737,34 @@ async function applyPaletteSearch(raw, page = 0, occurrence = 0) {
     await openSearchMatch(searchTarget(page, occurrence));
     toast(`${searchMatches.length} coincidencia${searchMatches.length > 1 ? "s" : ""}`);
   }
-  if (!isDrawerLayout() && document.body.classList.contains("sidebar-collapsed")) toggleSidebar();
+  // Si el panel lateral está contraído se respeta: la barra de búsqueda
+  // flotante ya permite recorrer las coincidencias.
   setSidebarPanel("contents");
 }
 // ---- Atajos de teclado ----
+// «⇧» en la letra monoespaciada de Windows parece una papelera, y en un teclado
+// que no es de Mac la tecla se llama Mayús.
+const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+function keyLabel(name) {
+  return IS_MAC ? (name === "Ctrl" ? "⌘" : name) : name.replace("⇧", "Mayús");
+}
+function shortcutText(...keys) {
+  return keys.map(keyLabel).join(IS_MAC ? "" : "+");
+}
 const SHORTCUT_GROUPS = [
   ["Navegación", [["Página siguiente / anterior", ["→", "←"]], ["Primera / última página", ["Inicio", "Fin"]], ["Vista anterior / siguiente", ["Alt", "←/→"]], ["Buscar en el documento", ["Ctrl", "F"]], ["Cambiar de archivo rápido", ["Ctrl", "O"]], ["Todas las acciones", ["Ctrl", "K"]], ["Coincidencia siguiente / anterior", ["Enter", "⇧ Enter"]]]],
   ["Editor y código", [["Guardar cambios", ["Ctrl", "S"]], ["Buscar y reemplazar", ["Ctrl", "H"]], ["Indentar / desindentar selección", ["Tab", "⇧ Tab"]]]],
   ["Lectura", [["Regla de lectura", ["G"]], ["Mover la regla", ["↑", "↓"]], ["Desplazamiento automático", ["A"]], ["Pausar / velocidad (auto-scroll)", ["Espacio", "[", "]"]], ["Modo enfoque", ["F"]], ["Presentación", ["P"]], ["Vista dividida", ["D"]], ["Modo lectura adaptable", ["L"]], ["Acercar / alejar", ["+", "−"]], ["Girar página", ["R"]], ["Marcar página", ["B"]]]],
-  ["Notas y anotaciones", [["Nota en un punto de la página", ["N"]], ["Ventana de notas", ["C"]], ["Pizarra a mano junto al documento", ["W"]], ["Editar anotaciones", ["S"]], ["Deshacer", ["Ctrl", "Z"]], ["Rehacer", ["Ctrl", "⇧", "Z"]]]],
+  ["Notas y anotaciones", [["Nota en un punto de la página", ["N"]], ["Notas", ["C"]], ["Pizarra a mano junto al documento", ["W"]], ["Editar anotaciones", ["S"]], ["Deshacer", ["Ctrl", "Z"]], ["Rehacer", ["Ctrl", "⇧", "Z"]]]],
   ["Asistente IA", [["Abrir o cerrar el asistente", ["I"]], ["Recortar una zona (se pueden añadir varias)", ["X"]], ["Enviar pregunta / nueva línea", ["Enter", "⇧ Enter"]], ["Detener la respuesta o cerrar", ["Esc"]]]],
   ["Estudio", [["Abrir tarjetas de estudio", ["E"]], ["Mostrar respuesta", ["Espacio"]], ["Calificar: otra vez · difícil · bien · fácil", ["1", "2", "3", "4"]]]],
-  ["General", [["Atajos de teclado", ["?"]], ["Cerrar paneles", ["Esc"]]]],
+  ["General", [["Panel lateral (índice, anotaciones, citas)", ["Ctrl", "B"]], ["Panel derecho (asistente, notas)", ["Ctrl", "⇧", "B"]], ["Atajos de teclado", ["?"]], ["Cerrar ventanas y menús", ["Esc"]]]],
 ];
 function openShortcuts() {
-  const isMac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
   $("shortcutsGrid").innerHTML = SHORTCUT_GROUPS.map(
     ([title, rows]) =>
       `<section><h3>${title}</h3>${rows
-        .map(([label, keys]) => `<div class="shortcut-row"><span>${label}</span><span>${keys.map((keyName) => `<kbd>${keyName === "Ctrl" && isMac ? "⌘" : keyName}</kbd>`).join("")}</span></div>`)
+        .map(([label, keys]) => `<div class="shortcut-row"><span>${label}</span><span>${keys.map((keyName) => `<kbd>${keyLabel(keyName)}</kbd>`).join("")}</span></div>`)
         .join("")}</section>`,
   ).join("");
   $("shortcutsPanel").hidden = false;
@@ -7452,6 +7466,11 @@ const ICONS = {
   folder: '<path d="M3.5 7.5A1.5 1.5 0 0 1 5 6h4.2l2 2.2H19a1.5 1.5 0 0 1 1.5 1.5v8.3A1.5 1.5 0 0 1 19 19.5H5A1.5 1.5 0 0 1 3.5 18z"/>',
   scan: '<path d="M4 8V5.5A1.5 1.5 0 0 1 5.5 4H8M16 4h2.5A1.5 1.5 0 0 1 20 5.5V8M20 16v2.5a1.5 1.5 0 0 1-1.5 1.5H16M8 20H5.5A1.5 1.5 0 0 1 4 18.5V16"/><path d="M8 9.5h8M8 12.5h8M8 15.5h5"/>',
   panelLeft: '<rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M9.5 4v16"/>',
+  panelRight: '<rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M14.5 4v16"/>',
+  detach: '<path d="M10 5H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-4"/><path d="M14 4h6v6M20 4l-8.5 8.5"/>',
+  newChat: '<path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5H5l1.8-2.6A7.5 7.5 0 0 1 12.5 4"/><path d="M18.5 3v6M15.5 6h6"/>',
+  historyBack: '<path d="M19 12H5M11 6l-6 6 6 6"/>',
+  historyForward: '<path d="M5 12h14M13 6l6 6-6 6"/>',
   library: '<path d="M4 4.5v15"/><path d="M8 6.5v13"/><path d="M12 6.5v13"/><path d="m15.5 6.8 4.3 12.6"/>',
   close: '<path d="M18 6 6 18M6 6l12 12"/>',
   back: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>',
@@ -7526,7 +7545,7 @@ function setIcon(target, name, label = "") {
 function applyInterfaceIcons() {
   const icons = {
     openSidebar: "panelLeft", homeBtn: "library", closeSidebar: "panelLeft",
-    navBack: "back", navForward: "forward", toolbarPrev: "chevronLeft", toolbarNext: "chevronRight",
+    navBack: "historyBack", navForward: "historyForward", toolbarPrev: "chevronLeft", toolbarNext: "chevronRight",
     prevBtn: "chevronLeft", nextBtn: "chevronRight", stickyNoteBtn: "sticky", notebookBtn: "notebook",
     readAloudBtn: "volume", bookmarkBtn: "bookmark", thumbBtn: "grid", rotateBtn: "rotate",
     zoomOut: "minus", zoomIn: "plus", toolbarFitBtn: "fitWidth",
@@ -7541,7 +7560,6 @@ function applyInterfaceIcons() {
   const trigger = document.querySelector(".palette-trigger-icon");
   if (trigger) trigger.innerHTML = iconSvg("search");
   $("homeBtn").title = "Biblioteca";
-  $("closeSidebar").title = "Ocultar panel lateral";
 }
 function updateBookmarkButton() {
   const button = $("bookmarkBtn");
@@ -7750,7 +7768,7 @@ function renderNotebook(options = {}) {
   });
   body.scrollTop = options.keepScroll === false ? 0 : scroll;
   const status = $("notebookStatus");
-  if (!noteTextTimers.size) status.textContent = notebookTab === "all" ? `${all.length} nota${all.length === 1 ? "" : "s"}` : "Se guarda automáticamente";
+  if (!noteTextTimers.size) status.textContent = notebookTab === "all" ? `${all.length} nota${all.length === 1 ? "" : "s"}` : "Guardado automático";
   if (options.focusId) {
     const card = body.querySelector(`[data-note="${CSS.escape(options.focusId)}"]`);
     if (card) {
@@ -7781,7 +7799,7 @@ function setNoteTool(patch) {
 // Posición y tamaño de la ventana, como la del asistente.
 function applyNotesWindowGeometry() {
   const panel = $("notebookPanel");
-  if (window.innerWidth <= 700) {
+  if (window.innerWidth <= 700 || dock.on) {
     panel.style.cssText = "";
     return;
   }
@@ -7798,7 +7816,7 @@ function applyNotesWindowGeometry() {
 }
 function saveNotesWindowGeometry() {
   const panel = $("notebookPanel");
-  if (window.innerWidth <= 700 || panel.hidden) return;
+  if (window.innerWidth <= 700 || panel.hidden || dock.on) return;
   const box = panel.getBoundingClientRect();
   const saved = getJSON("paper.notes-window", {});
   setJSON("paper.notes-window", {
@@ -7825,10 +7843,16 @@ function openNotebook(tab, options = {}) {
   document.body.classList.add("notebook-open");
   $("notebookBtn")?.setAttribute("aria-pressed", "true");
   if (panel.classList.contains("is-minimized") && options.focusId) setNotesMinimized(false);
+  if (wasHidden) dock.tab = "notes";
+  syncDock();
   if (wasHidden) applyNotesWindowGeometry();
   renderNotebook({ focusId: options.focusId, keepScroll: !wasHidden });
 }
 function closeNotebook() {
+  hideNotebookPanel();
+  syncDock();
+}
+function hideNotebookPanel() {
   flushNotebook();
   purgeEmptyFreshNotes();
   $("notebookPanel").hidden = true;
@@ -8188,7 +8212,7 @@ function bindNotebook() {
   const panel = $("notebookPanel");
   setIcon("closeNotebook", "close");
   setIcon("notesNewBtn", "plus", "Apunte");
-  setIcon("notesPinBtn", "pin", "En la página");
+  setIcon("notesPinBtn", "pin", "Fijar nota");
   $("notesNewBtn").title = "Nuevo apunte para esta página";
   $("notesPinBtn").title = "Pegar una nota en un punto de la página (N)";
   setNotesMinimized(kv.getItem("paper.notes-minimized") === "1");
@@ -8299,13 +8323,15 @@ function bindNotebook() {
   panel.addEventListener("keydown", (event) => {
     if (event.key === "Escape") {
       event.stopPropagation();
-      closeNotebook();
+      // Acoplado es parte de la ventana: Esc devuelve el teclado a la lectura.
+      if (dock.on) document.activeElement?.blur();
+      else closeNotebook();
     }
   });
   // Arrastrar desde la cabecera; el tamaño se ajusta desde la esquina.
   let drag = null;
   $("notesDragHandle").addEventListener("pointerdown", (event) => {
-    if (event.target.closest("button") || window.innerWidth <= 700) return;
+    if (event.target.closest("button") || window.innerWidth <= 700 || dock.on) return;
     const box = panel.getBoundingClientRect();
     drag = { id: event.pointerId, dx: event.clientX - box.left, dy: event.clientY - box.top };
     $("notesDragHandle").setPointerCapture(event.pointerId);
@@ -8325,7 +8351,7 @@ function bindNotebook() {
   $("notesDragHandle").addEventListener("pointerup", endDrag);
   $("notesDragHandle").addEventListener("pointercancel", endDrag);
   $("notesDragHandle").addEventListener("dblclick", (event) => {
-    if (!event.target.closest("button")) setNotesMinimized(!panel.classList.contains("is-minimized"));
+    if (!event.target.closest("button") && !dock.on) setNotesMinimized(!panel.classList.contains("is-minimized"));
   });
   let resizeFrame = 0;
   new ResizeObserver(() => {
@@ -9543,7 +9569,7 @@ async function documentCitationInfo() {
   const doi = findDoi(`${pdfInfo.Subject || ""} ${xmp}`) || findDoi(firstText);
   const arxiv = findArxiv(firstText) || findArxiv(xmp) || findArxiv(doi);
   let title = String(pdfInfo.Title || "").trim();
-  if (title.length < 4 || /\.(pdf|docx?|tex)$|^untitled|^microsoft word/i.test(title)) {
+  if (title.length < 4 || /\.(pdf|docx?|tex)$|^untitled|^microsoft word|^(about|file|https?|blob|data):/i.test(title)) {
     // Sin título útil en los metadatos: la línea más grande de la portada.
     const lines = await pageLines(pdfDoc, 1).catch(() => []);
     const biggest = Math.max(0, ...lines.map((line) => line.size));
@@ -9698,13 +9724,13 @@ function splitOpen() {
 }
 function clampSplitWidth(width) {
   const main = document.querySelector(".main").getBoundingClientRect();
-  return Math.round(Math.max(SPLIT_MIN_SIDE, Math.min(main.width - SPLIT_MIN_SIDE, width)));
+  return Math.round(Math.max(SPLIT_MIN_SIDE, Math.min(main.width - dockWidth() - SPLIT_MIN_SIDE, width)));
 }
 // Sin un ancho guardado, la vista dividida empieza mitad y mitad y la
 // pizarra con algo menos de la mitad de la ventana.
 function applySplitWidth() {
   const main = document.querySelector(".main").getBoundingClientRect();
-  const saved = Number(kv.getItem("paper.split-width")) || Math.round(splitOpen() ? main.width / 2 : window.innerWidth * 0.42);
+  const saved = Number(kv.getItem("paper.split-width")) || Math.round(splitOpen() ? (main.width - dockWidth()) / 2 : (window.innerWidth - dockWidth()) * 0.42);
   document.body.style.setProperty("--split-w", `${clampSplitWidth(saved)}px`);
 }
 function setSplitWidth(width, save = true) {
@@ -9734,6 +9760,7 @@ async function openSplitView({ id, page } = {}) {
   document.body.classList.add("split-open");
   $("splitPane").hidden = false;
   $("splitViewBtn")?.setAttribute("aria-pressed", "true");
+  syncDock();
   applySplitWidth();
   scheduleLayoutRefit();
   await loadSplitDocument(id, page);
@@ -9775,6 +9802,7 @@ function closeSplitView() {
   $("splitPane").hidden = true;
   document.body.classList.remove("split-open");
   $("splitViewBtn")?.setAttribute("aria-pressed", "false");
+  syncDock();
   scheduleLayoutRefit();
 }
 function toggleSplitView() {
@@ -10234,7 +10262,7 @@ function bindPaneResizer(resizer, onDone) {
     onDone?.();
   };
   const currentWidth = () => parseInt(getComputedStyle(document.body).getPropertyValue("--split-w"), 10) || 0;
-  const half = () => document.querySelector(".main").getBoundingClientRect().width / 2;
+  const half = () => (document.querySelector(".main").getBoundingClientRect().width - dockWidth()) / 2;
   // `lastTap`: el último toque sin arrastre (el final de un arrastre no cuenta
   // como primer toque de un doble toque).
   resizer.addEventListener("pointerdown", (event) => {
@@ -10254,7 +10282,7 @@ function bindPaneResizer(resizer, onDone) {
     if (!drag.moved && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 3) return;
     drag.moved = true;
     const main = document.querySelector(".main").getBoundingClientRect();
-    setSplitWidth(main.right - event.clientX, false);
+    setSplitWidth(main.right - dockWidth() - event.clientX, false);
   });
   const finish = (event) => {
     if (!drag || drag.id !== event.pointerId) return;
@@ -10632,6 +10660,7 @@ function openBoard() {
   document.body.classList.add("board-open");
   $("boardPane").hidden = false;
   $("boardBtn")?.setAttribute("aria-pressed", "true");
+  syncDock();
   applySplitWidth();
   scheduleLayoutRefit();
   if (!board.data) loadBoardData();
@@ -10645,6 +10674,7 @@ function closeBoard() {
   $("boardBtn")?.setAttribute("aria-pressed", "false");
   board.stroke = null;
   board.selected = null;
+  syncDock();
   scheduleLayoutRefit();
 }
 function toggleBoard() {
@@ -14500,6 +14530,7 @@ function saveAssistantThread() {
 }
 function assistantLoadDocument() {
   assistantAbort?.abort();
+  setAssistantUnread(false);
   documentContextIndex = null;
   documentContextIndexId = currentBook?.id || "";
   documentIndexLoading = null;
@@ -14569,7 +14600,7 @@ async function refreshAssistantCapability() {
 }
 function applyAssistantGeometry() {
   const panel = $("assistantPanel");
-  if (window.innerWidth <= 700) {
+  if (window.innerWidth <= 700 || dock.on) {
     panel.style.cssText = "";
     return;
   }
@@ -14587,7 +14618,7 @@ function applyAssistantGeometry() {
 }
 function saveAssistantGeometry() {
   const panel = $("assistantPanel");
-  if (window.innerWidth <= 700 || panel.hidden) return;
+  if (window.innerWidth <= 700 || panel.hidden || dock.on) return;
   const box = panel.getBoundingClientRect();
   const saved = getJSON("paper.assistant-window", {});
   setJSON("paper.assistant-window", {
@@ -14610,6 +14641,8 @@ function setAssistantMinimized(minimized) {
   if (minimized) panel.tabIndex = 0;
   else panel.removeAttribute("tabindex");
   panel.setAttribute("aria-label", minimized ? "Asistente minimizado: pulsa para abrirlo" : "Asistente");
+  if (!minimized) dock.tab = "assistant";
+  syncDock();
   applyAssistantGeometry();
 }
 function openAssistant(options = {}) {
@@ -14625,17 +14658,33 @@ function openAssistant(options = {}) {
   }
   panel.hidden = false;
   if (panel.classList.contains("is-minimized")) setAssistantMinimized(false);
-  if (wasHidden) applyAssistantGeometry();
+  if (wasHidden) dock.tab = "assistant";
   document.body.classList.add("assistant-open");
+  setAssistantUnread(false);
+  syncDock();
+  if (wasHidden) applyAssistantGeometry();
   setAssistantButton(true);
   hideAnnotationActions();
   renderAssistant();
   if (wasHidden || !assistantCapability) refreshAssistantCapability();
-  if (options.focus !== false) requestAnimationFrame(() => $("assistantInput").focus({ preventScroll: true }));
+  // En el móvil el teclado taparía media hoja: solo sale solo si se viene a
+  // preguntar por algo concreto.
+  const focus = options.focus ?? (!!options.context || window.innerWidth > 700);
+  if (focus) requestAnimationFrame(() => $("assistantInput").focus({ preventScroll: true }));
   return true;
 }
+// Contraer el panel derecho no corta la respuesta a medias: sigue en segundo
+// plano y un punto avisa cuando llega. La ventana flotante sí la detiene.
 function closeAssistant() {
-  assistantAbort?.abort();
+  if (!dock.on) assistantAbort?.abort();
+  hideAssistantPanel();
+  syncDock();
+}
+function setAssistantUnread(unread) {
+  $("captureBtn").classList.toggle("has-unread", unread);
+  $("dockTabAssistant").classList.toggle("has-unread", unread);
+}
+function hideAssistantPanel() {
   $("assistantPanel").hidden = true;
   document.body.classList.remove("assistant-open", "assistant-minimized");
   setAssistantButton(false);
@@ -15153,6 +15202,7 @@ async function runAssistantAction(action, context) {
   await sendAssistant({ action });
 }
 async function sendAssistant({ action = "ask", question = "", request = null } = {}) {
+  let stopped = false;
   if (!currentBook || assistantBusy) return;
   request = request || assistantRequestFromContext(action, question.trim());
   action = request.action;
@@ -15274,6 +15324,7 @@ async function sendAssistant({ action = "ask", question = "", request = null } =
       return;
     }
     if (error?.name === "AbortError") {
+      stopped = true;
       if (message.content.trim()) {
         message.content = message.content.trim();
         message.meta = "Detenida";
@@ -15289,7 +15340,8 @@ async function sendAssistant({ action = "ask", question = "", request = null } =
     assistantAbort = null;
     aiStatus("");
     saveAssistantThread();
-    if ($("assistantPanel").classList.contains("is-minimized")) $("assistantPanel").classList.add("has-unread");
+    if ($("assistantPanel").hidden) setAssistantUnread(!stopped);
+    else if ($("assistantPanel").classList.contains("is-minimized")) $("assistantPanel").classList.add("has-unread");
     renderAssistant();
   }
 }
@@ -15371,7 +15423,7 @@ function bindAssistant() {
   $("assistantModel").tabIndex = 0;
   $("assistantModel").addEventListener("click", () => toggleAiSettings());
   $("assistantModel").addEventListener("keydown", (event) => (event.key === "Enter" || event.key === " ") && (event.preventDefault(), toggleAiSettings()));
-  setIcon("assistantNew", "trash");
+  setIcon("assistantNew", "newChat");
   setIcon("assistantMinimize", "minus");
   setIcon("assistantClose", "close");
   $("assistantSpark").innerHTML = iconSvg("sparkles");
@@ -15393,6 +15445,7 @@ function bindAssistant() {
     if (event.key !== "Escape") return;
     event.stopPropagation();
     if (assistantBusy) assistantAbort?.abort();
+    else if (dock.on) document.activeElement?.blur();
     else closeAssistant();
   });
   panel.addEventListener("click", (event) => {
@@ -15407,7 +15460,7 @@ function bindAssistant() {
     }
     if (data.assistantClear !== undefined) return setAssistantContext({ kind: "page" });
     if (data.assistantCrop !== undefined || data.areaAdd !== undefined) {
-      closeAssistant();
+      if (!dock.on) closeAssistant();
       return openCapture({ append: data.areaAdd !== undefined });
     }
     if (data.areaRemove) return removeCaptureArea(data.areaRemove);
@@ -15433,7 +15486,7 @@ function bindAssistant() {
   let drag = null;
   const handle = $("assistantDragHandle");
   handle.addEventListener("pointerdown", (event) => {
-    if (event.target.closest("button, #assistantModel") || window.innerWidth <= 700 || panel.classList.contains("is-minimized")) return;
+    if (event.target.closest("button, #assistantModel") || window.innerWidth <= 700 || dock.on || panel.classList.contains("is-minimized")) return;
     const box = panel.getBoundingClientRect();
     drag = { id: event.pointerId, dx: event.clientX - box.left, dy: event.clientY - box.top };
     handle.setPointerCapture(event.pointerId);
@@ -15453,7 +15506,7 @@ function bindAssistant() {
   handle.addEventListener("pointerup", endDrag);
   handle.addEventListener("pointercancel", endDrag);
   handle.addEventListener("dblclick", (event) => {
-    if (!event.target.closest("button") && !panel.classList.contains("is-minimized")) setAssistantMinimized(true);
+    if (!event.target.closest("button") && !dock.on && !panel.classList.contains("is-minimized")) setAssistantMinimized(true);
   });
   // El cuadradito minimizado se abre con un toque (o Enter).
   panel.addEventListener("click", (event) => {
@@ -16539,8 +16592,250 @@ function toggleSidebar() {
     document.body.classList.toggle("sidebar-open");
     return;
   }
-  document.body.classList.toggle("sidebar-collapsed");
+  setSidebarCollapsed(!document.body.classList.contains("sidebar-collapsed"));
+}
+// Contraída o no se recuerda entre sesiones. Cuando la app la despliega por su
+// cuenta (capas, citas…) no cuenta como una elección: `save: false`.
+function setSidebarCollapsed(collapsed, { save = true } = {}) {
+  const hadFocus = document.querySelector(".sidebar").contains(document.activeElement);
+  document.body.classList.toggle("sidebar-collapsed", collapsed);
+  if (save) kv.setItem("paper.sidebar-collapsed", collapsed ? "1" : "0");
+  if (collapsed && hadFocus) $("openSidebar").focus({ preventScroll: true });
   scheduleLayoutRefit();
+}
+const SIDEBAR_MIN = 220;
+const SIDEBAR_MAX = 480;
+const SIDEBAR_DEFAULT = 272;
+function setSidebarWidth(width, save = true) {
+  const value = Math.round(Math.max(SIDEBAR_MIN, Math.min(SIDEBAR_MAX, window.innerWidth * 0.4, width)));
+  document.documentElement.style.setProperty("--sidebar-user-w", `${value}px`);
+  $("sidebarResizer")?.setAttribute("aria-valuenow", String(value));
+  if (save) kv.setItem("paper.sidebar-width", String(value));
+  return value;
+}
+function sidebarWidth() {
+  return document.querySelector(".sidebar").getBoundingClientRect().width;
+}
+// Tirador de un panel lateral: arrastrar, doble clic (ancho de fábrica) y
+// flechas. Si se arrastra más allá de la mitad del mínimo, el panel se cierra.
+function bindSideResizer(resizer, { widthAt, current, set, min, reset, collapse, grow }) {
+  let drag = null;
+  resizer.tabIndex = 0;
+  resizer.addEventListener("pointerdown", (event) => {
+    if (event.button) return;
+    event.preventDefault();
+    drag = { id: event.pointerId, x: event.clientX, moved: false, start: current(), collapse: false };
+    resizer.setPointerCapture(event.pointerId);
+    document.body.classList.add("split-resizing");
+  });
+  resizer.addEventListener("pointermove", (event) => {
+    if (!drag || drag.id !== event.pointerId) return;
+    if (!drag.moved && Math.abs(event.clientX - drag.x) < 3) return;
+    drag.moved = true;
+    const width = widthAt(event.clientX);
+    drag.collapse = width < min * 0.5;
+    resizer.classList.toggle("will-collapse", drag.collapse);
+    set(width, false);
+  });
+  const finish = (event) => {
+    if (!drag || drag.id !== event.pointerId) return;
+    const { moved, collapse: close, start } = drag;
+    drag = null;
+    resizer.classList.remove("will-collapse");
+    document.body.classList.remove("split-resizing");
+    if (!moved) return;
+    // Al volver a abrirlo recupera el ancho que tenía antes de cerrarlo.
+    set(close ? start : current());
+    if (close) collapse();
+    scheduleLayoutRefit();
+  };
+  resizer.addEventListener("pointerup", finish);
+  resizer.addEventListener("pointercancel", finish);
+  resizer.addEventListener("dblclick", () => {
+    set(reset);
+    scheduleLayoutRefit();
+  });
+  resizer.addEventListener("keydown", (event) => {
+    const step = (event.shiftKey ? 64 : 16) * grow;
+    const delta = { ArrowRight: step, ArrowLeft: -step }[event.key];
+    if (delta) set(current() + delta);
+    else if (event.key === "Enter") set(reset);
+    else return;
+    event.preventDefault();
+    event.stopPropagation();
+    scheduleLayoutRefit();
+  });
+}
+
+// ---- Panel derecho ----
+// El asistente y las notas, acoplados a la derecha: la página se estrecha en
+// vez de quedar tapada. Si no cabe (tableta en vertical, móvil) o si se sueltan
+// con «Separar», siguen siendo ventanas flotantes u hojas inferiores.
+const DOCK_MIN_VIEWPORT = 900;
+const DOCK_MIN = 320;
+const DOCK_MAX = 640;
+const DOCK_DEFAULT = 380;
+function dockWidth() {
+  return dock.on ? dock.width : 0;
+}
+function dockPreferred() {
+  return kv.getItem("paper.dock-mode") !== "floating";
+}
+// Ancho que puede tener ahora mismo, o 0 si no queda sitio para leer al lado.
+function availableDockWidth(wanted) {
+  if (!dockPreferred() || !currentBook || window.innerWidth < DOCK_MIN_VIEWPORT) return 0;
+  const reading = splitOpen() || boardOpen() ? SPLIT_MIN_SIDE * 2 : 380;
+  const room = document.querySelector(".main").clientWidth - reading;
+  if (room < DOCK_MIN) return 0;
+  return Math.round(Math.max(DOCK_MIN, Math.min(DOCK_MAX, room, wanted || Number(kv.getItem("paper.dock-width")) || DOCK_DEFAULT)));
+}
+// Único sitio que decide si los paneles van acoplados o flotando. Se llama al
+// abrirlos o cerrarlos y cuando cambia el ancho de la zona de lectura.
+function syncDock({ wanted = 0 } = {}) {
+  const assistant = $("assistantPanel");
+  const notes = $("notebookPanel");
+  const visible = () => ({ assistant: !assistant.hidden && !assistant.classList.contains("is-minimized"), notes: !notes.hidden });
+  let open = visible();
+  // Mientras se arrastra el tirador manda el ancho del arrastre.
+  if (!wanted && dock.on && document.body.classList.contains("split-resizing")) wanted = dock.width;
+  const width = open.assistant || open.notes ? availableDockWidth(wanted) : 0;
+  const on = width > 0;
+  if (on && open.assistant && open.notes) {
+    // Acoplados comparten el sitio: solo se ve la pestaña activa.
+    if (dock.tab === "notes") hideAssistantPanel();
+    else hideNotebookPanel();
+    open = visible();
+  }
+  if (on) dock.tab = open.notes ? "notes" : "assistant";
+  const switched = on !== dock.on;
+  const changed = switched || width !== dock.width;
+  dock.on = on;
+  dock.width = width;
+  document.body.classList.toggle("dock-open", on);
+  document.body.style.setProperty("--dock-w", `${width}px`);
+  $("sideDock").hidden = !on;
+  for (const panel of [assistant, notes]) panel.classList.toggle("is-docked", on);
+  if (on) {
+    assistant.style.cssText = "";
+    notes.style.cssText = "";
+    notes.classList.remove("is-minimized");
+    $("dockResizer").setAttribute("aria-valuenow", String(width));
+    kv.setItem("paper.dock-tab", dock.tab);
+  } else if (switched) {
+    if (!assistant.hidden) applyAssistantGeometry();
+    if (!notes.hidden) {
+      notes.classList.toggle("is-minimized", kv.getItem("paper.notes-minimized") === "1");
+      applyNotesWindowGeometry();
+    }
+  }
+  // Solo cuenta como cerrado si estaba abierto y ya no se ve ningún panel: al
+  // arrancar, abrir el documento pasa por aquí antes de restaurarlo, y si es
+  // que no cabe, volverá cuando haya sitio.
+  if (on) kv.setItem("paper.dock-open", "1");
+  else if (switched && !open.assistant && !open.notes) kv.setItem("paper.dock-open", "0");
+  document.querySelectorAll("[data-dock-tab]").forEach((button) => {
+    const active = button.dataset.dockTab === dock.tab;
+    button.setAttribute("aria-selected", String(active));
+    button.tabIndex = active ? 0 : -1;
+  });
+  $("dockToggle").setAttribute("aria-pressed", String(on));
+  if (!changed) return;
+  if (splitOpen() || boardOpen()) applySplitWidth();
+  if (!document.body.classList.contains("split-resizing")) scheduleLayoutRefit();
+}
+function openDockTab(tab) {
+  dock.tab = tab;
+  if (tab === "notes") openNotebook();
+  else openAssistant();
+}
+function toggleDock() {
+  if (!currentBook) return toast("Abre un documento primero");
+  const panel = dock.tab === "notes" ? $("notebookPanel") : $("assistantPanel");
+  if (dock.on || (!panel.hidden && !panel.classList.contains("is-minimized"))) {
+    dock.tab === "notes" ? closeNotebook() : closeAssistant();
+  } else openDockTab(dock.tab);
+}
+function setDockPreferred(docked) {
+  kv.setItem("paper.dock-mode", docked ? "docked" : "floating");
+  syncDock();
+  if (docked && !dock.on && window.innerWidth >= DOCK_MIN_VIEWPORT && !$(dock.tab === "notes" ? "notebookPanel" : "assistantPanel").hidden) toast("Ahora no cabe junto a la página: se queda como ventana");
+}
+function setDockWidth(width, save = true) {
+  const value = availableDockWidth(Math.max(DOCK_MIN, width));
+  if (!value) return;
+  if (save) kv.setItem("paper.dock-width", String(value));
+  syncDock({ wanted: value });
+}
+function restoreDock() {
+  if (!currentBook || dock.on || !dockPreferred() || kv.getItem("paper.dock-open") !== "1" || window.innerWidth < DOCK_MIN_VIEWPORT) return;
+  if (dock.tab === "notes") openNotebook();
+  else openAssistant({ focus: false });
+}
+function bindSidePanels() {
+  if (kv.getItem("paper.dock-tab") === "notes") dock.tab = "notes";
+  const saved = Number(kv.getItem("paper.sidebar-width"));
+  const resizer = document.createElement("div");
+  resizer.id = "sidebarResizer";
+  resizer.className = "split-resizer sidebar-resizer";
+  resizer.title = "Arrastra para cambiar el ancho · doble clic: ancho normal";
+  for (const [name, value] of [["role", "separator"], ["aria-orientation", "vertical"], ["aria-label", "Ancho del panel lateral"], ["aria-valuemin", SIDEBAR_MIN], ["aria-valuemax", SIDEBAR_MAX], ["aria-valuenow", SIDEBAR_DEFAULT]]) resizer.setAttribute(name, value);
+  document.querySelector(".app").append(resizer);
+  if (saved) setSidebarWidth(saved, false);
+  bindSideResizer(resizer, {
+    widthAt: (x) => x,
+    current: sidebarWidth,
+    set: setSidebarWidth,
+    min: SIDEBAR_MIN,
+    reset: SIDEBAR_DEFAULT,
+    grow: 1,
+    collapse: () => setSidebarCollapsed(true),
+  });
+  bindSideResizer($("dockResizer"), {
+    widthAt: (x) => document.querySelector(".main").getBoundingClientRect().right - x,
+    current: dockWidth,
+    set: setDockWidth,
+    min: DOCK_MIN,
+    reset: DOCK_DEFAULT,
+    grow: -1,
+    collapse: () => dock.on && toggleDock(),
+  });
+  setIcon("dockTabAssistant", "sparkles", "Asistente");
+  setIcon("dockTabNotes", "notebook", "Notas");
+  setIcon("dockFloat", "detach");
+  setIcon("dockClose", "close");
+  setIcon("dockToggle", "panelRight");
+  document.querySelectorAll("[data-dock-tab]").forEach((button) => (button.onclick = () => openDockTab(button.dataset.dockTab)));
+  document.querySelectorAll("[data-dock-attach]").forEach((button) => {
+    setIcon(button, "panelRight");
+    button.onclick = () => {
+      dock.tab = button.dataset.dockAttach;
+      setDockPreferred(true);
+    };
+  });
+  $("dockFloat").onclick = () => setDockPreferred(false);
+  $("dockClose").onclick = toggleDock;
+  $("dockToggle").onclick = toggleDock;
+  // Los atajos se enseñan con las teclas del equipo.
+  $("openSidebar").title = `Mostrar el panel lateral (${shortcutText("Ctrl", "B")})`;
+  $("closeSidebar").title = `Ocultar el panel lateral (${shortcutText("Ctrl", "B")})`;
+  $("dockToggle").title = `Panel derecho: asistente y notas (${shortcutText("Ctrl", "⇧", "B")})`;
+  $("dockClose").title = `Cerrar el panel (${shortcutText("Ctrl", "⇧", "B")})`;
+  // `sidebar-open` se quita desde muchos sitios: el estado se anuncia aquí.
+  const announce = () => {
+    const { classList } = document.body;
+    const expanded = String(isDrawerLayout() ? classList.contains("sidebar-open") : !classList.contains("sidebar-collapsed"));
+    if ($("openSidebar").getAttribute("aria-expanded") !== expanded) $("openSidebar").setAttribute("aria-expanded", expanded);
+  };
+  new MutationObserver(announce).observe(document.body, { attributes: true, attributeFilter: ["class"] });
+  announce();
+  new ResizeObserver(() => syncDock()).observe(document.querySelector(".main"));
+  // Con poco sitio (panel, pizarra o vista dividida) el pie se queda con lo
+  // esencial en lugar de desbordarse.
+  new ResizeObserver(() => {
+    const width = $("viewer").clientWidth;
+    document.body.classList.toggle("reading-narrow", width < 700);
+    document.body.classList.toggle("reading-tight", width < 460);
+  }).observe($("viewer"));
 }
 function scheduleLayoutRefit() {
   clearTimeout(layoutRefitTimer);
@@ -16843,7 +17138,7 @@ function toolbarButtonShown(id) {
 // donde siempre está todo (antes varias funciones solo salían en Ctrl K).
 function openReferences() {
   if (isDrawerLayout()) document.body.classList.add("sidebar-open");
-  else if (document.body.classList.contains("sidebar-collapsed")) toggleSidebar();
+  else if (document.body.classList.contains("sidebar-collapsed")) setSidebarCollapsed(false, { save: false });
   setSidebarPanel("refs");
 }
 function mainMenuSections() {
@@ -16851,7 +17146,7 @@ function mainMenuSections() {
   const hasPdf = Boolean(pdfDoc);
   const pdfView = hasPdf && !reflowMode;
   const marked = isCurrentBookmarked();
-  const mod = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent) ? "⌘" : "Ctrl";
+  const mod = keyLabel("Ctrl");
   const sections = [
     { title: "Documento", items: [
       { id: "library", icon: "library", label: "Biblioteca", run: () => $("homeBtn").click() },
@@ -16992,10 +17287,7 @@ $("sidebarContentsTab").onclick = () => setSidebarPanel("contents");
 $("sidebarNotesTab").onclick = () => setSidebarPanel("notes");
 $("closeSidebar").onclick = () => {
   if (isDrawerLayout()) document.body.classList.remove("sidebar-open");
-  else {
-    document.body.classList.add("sidebar-collapsed");
-    scheduleLayoutRefit();
-  }
+  else setSidebarCollapsed(true);
 };
 bindLibrary();
 $("rotateBtn").onclick = async () => {
@@ -17696,14 +17988,20 @@ function configureResponsiveUi() {
     document.querySelector(".app").append(backdrop);
     backdrop.onclick = () => document.body.classList.remove("sidebar-open");
   }
+  let wasDrawer = null;
   const syncViewport = () => {
     document.body.classList.toggle("is-mobile", window.innerWidth <= 700);
     document.body.classList.toggle("is-tablet", window.innerWidth > 700 && window.innerWidth < 1180);
-    if (isDrawerLayout()) document.body.classList.remove("sidebar-collapsed");
+    // Al pasar de cajón a columna (o al arrancar) vuelve a como se dejó.
+    const drawer = isDrawerLayout();
+    if (drawer) document.body.classList.remove("sidebar-collapsed");
+    else if (wasDrawer !== false) document.body.classList.toggle("sidebar-collapsed", kv.getItem("paper.sidebar-collapsed") === "1");
+    wasDrawer = drawer;
     if (window.innerWidth >= 1180) document.body.classList.remove("sidebar-open");
   };
   syncViewport();
   window.addEventListener("resize", syncViewport, { passive: true });
+  bindSidePanels();
 }
 // Con el pie contraído queda una pastilla con la página actual.
 function updateFooterMini() {
@@ -17943,6 +18241,15 @@ window.addEventListener("keydown", (e) => {
     togglePalette("", "actions");
     return;
   }
+  // Paneles laterales: también mientras se escribe en el asistente o las notas.
+  if (commandKey && !e.altKey && e.key.toLowerCase() === "b") {
+    e.preventDefault();
+    const covered = presentationMode || ["libraryPanel", "palette", "shortcutsPanel", "studyPanel", "dataPanel"].some((id) => !$(id).hidden);
+    if (covered || e.repeat) return;
+    if (e.shiftKey) toggleDock();
+    else toggleSidebar();
+    return;
+  }
   if (commandKey && !e.altKey && e.key.toLowerCase() === "o") {
     e.preventDefault();
     openPalette("", "search");
@@ -18101,12 +18408,31 @@ window.addEventListener("keydown", (e) => {
     }
     if (document.body.classList.contains("reader-chrome-hidden") && !fullscreenElement())
       setReaderChromeHidden(false);
+    if (document.body.classList.contains("sidebar-open")) {
+      document.body.classList.remove("sidebar-open");
+      $("openSidebar").focus({ preventScroll: true });
+      return;
+    }
     hideAnnotationActions();
     if (selectedAnnotationId) closeAnnotationEditor();
     $("toolPopover").classList.remove("open");
     closeViewMenu();
   }
 });
+// Flechas en las pestañas: cambian de pestaña y no de página.
+document.addEventListener("keydown", (event) => {
+  const step = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
+  const tab = event.target.closest?.('[role="tab"]');
+  const list = tab?.closest('[role="tablist"]');
+  if (!step || !list || event.altKey || event.ctrlKey || event.metaKey) return;
+  const tabs = [...list.querySelectorAll('[role="tab"]')].filter((item) => !item.disabled && item.getClientRects().length);
+  if (tabs.length < 2) return;
+  event.preventDefault();
+  event.stopPropagation();
+  const next = tabs[(tabs.indexOf(tab) + step + tabs.length) % tabs.length];
+  next.click();
+  next.focus();
+}, true);
 // Botones laterales del ratón: atrás (3) / adelante (4) en el historial de vistas.
 window.addEventListener("mouseup", (e) => {
   if (!pdfDoc) return;
@@ -18400,7 +18726,7 @@ window.addEventListener("beforeunload", (event) => {
   const books = (await dbAll()).sort((a, b) => bookOpenedAt(b) - bookOpenedAt(a));
   if (books.length) requestPersistentStorage();
   const first = books[0] && isLinkedId(books[0].id) && !(await linkedRootGranted(books[0].linked?.root)) ? null : books[0];
-  if (first) openStored(first.id, { record: first });
+  if (first) Promise.resolve(openStored(first.id, { record: first })).then(restoreDock);
   refreshLinkedRoots({ quiet: true });
   startBackgroundSync();
   consumeSharedFiles();
