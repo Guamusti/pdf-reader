@@ -290,3 +290,23 @@ test("el diagnóstico distingue el respaldo en pantalla de una comparación post
   await expect(texto).toContainText("Respaldo de Lince a pdf.js: No se pudo descargar el motor (404)");
   await expect(texto).toContainText(/Motores: Lince \d+ ms · pdf\.js \d+ ms \(en uso: pdf\.js\)/);
 });
+
+test("una página lenta conserva la anterior hasta que llegan píxeles", async ({ context, page }) => {
+  await retenerDibujo(context);
+  await openDoc(page, "refs.pdf");
+  await page.waitForFunction(() => document.getElementById("pdfCanvas").dataset.page?.endsWith(":1"));
+  await page.evaluate(() => {
+    window.__retener = true;
+    window.__anterior = document.getElementById("pdfCanvas").toDataURL();
+    // Se salta la segunda página porque puede estar precargada.
+    document.getElementById("pageJump").value = "3";
+    document.getElementById("pageJump").dispatchEvent(new Event("change"));
+  });
+  await page.waitForFunction(() => !!window.__soltar);
+  // El espejo de páginas lentas se activa a los 320 ms y repite a los 220 ms.
+  await page.waitForTimeout(650);
+  expect(await page.evaluate(() => document.getElementById("pdfCanvas").toDataURL() === window.__anterior)).toBe(true);
+  await page.evaluate(() => window.__soltar());
+  await page.waitForFunction(() => document.getElementById("pdfCanvas").dataset.page?.endsWith(":3"));
+  await expect(page.locator("#textLayer")).toContainText("Combining");
+});

@@ -45,8 +45,14 @@ test("con mucho zoom, la zona visible se repasa a la densidad de la pantalla", a
     return dark;
   });
   expect(inked).toBeGreaterThan(50);
+  // El margen de 60 px absorbe el movimiento pequeño sin generar otro lienzo.
+  await detail.evaluate((lienzo) => { lienzo.dataset.muestra = "inicial"; });
   await page.locator("#viewer").hover();
+  await page.mouse.wheel(0, 24);
+  await page.waitForTimeout(1400);
+  await expect(detail).toHaveAttribute("data-muestra", "inicial");
   await page.mouse.wheel(0, 900);
+  await expect(detail).not.toHaveAttribute("data-muestra", "inicial");
   await expect.poll(covers).toBe(true);
 });
 

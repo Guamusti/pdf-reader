@@ -1,5 +1,5 @@
-import { pdfjsLib, loadPdfEngine, openPdfBlob, PdfPasswordCancelled } from "./pdf-engine.js?v=14";
-import { motorElegido, elegirMotor } from "./lince.js?v=8";
+import { pdfjsLib, loadPdfEngine, openPdfBlob, PdfPasswordCancelled } from "./pdf-engine.js?v=15";
+import { motorElegido, elegirMotor } from "./lince.js?v=9";
 
 import {
   openDatabase,
@@ -5077,8 +5077,16 @@ async function showSnapshot(id, superseded) {
 // vea avanzar en vez de esperar con la página anterior o en blanco.
 function mirrorSlowRaster(raster, target, viewport, onFirst) {
   let started = false;
+  let franjasMostradas = 0;
   const copy = () => {
     if (raster.done || !raster.canvas?.width) return;
+    // Mientras Lince calcula la primera franja el auxiliar está en blanco.
+    // Una vez recibida, copiar solo si hay contenido nuevo. pdf.js, también
+    // en caso de respaldo, sigue dibujando progresivamente por operaciones.
+    if (raster.task.motor === "lince") {
+      if (raster.task.franjasListas === franjasMostradas) return;
+      franjasMostradas = raster.task.franjasListas;
+    }
     if (!started) {
       started = true;
       target.width = raster.canvas.width;
@@ -5258,6 +5266,8 @@ async function prerenderPage(pageNumber, solicitud) {
   const viewport = page.getViewport({ scale, rotation });
   const dpr = pageRenderDpr(viewport);
   const cacheKey = rasterKey(pageNumber, viewport, dpr);
+  // Evitar preparar decenas de megapíxeles fuera de pantalla a mucho zoom.
+  if (viewport.width * viewport.height * dpr * dpr > TOPE_RECIENTES / 2) return;
   if (pageRasterCache.has(cacheKey) || paginasGuardadas.has(cacheKey)) return;
   while (pageRasterCache.size >= PAGE_RASTER_LIMIT) {
     const oldest = pageRasterCache.keys().next().value;
@@ -5342,6 +5352,15 @@ async function refineVisibleDetail() {
     }
     const dpr = Math.min(targetDpr, Math.sqrt(DETAIL_PIXELS / (width * height)));
     if (dpr <= currentDpr * 1.08) continue;
+    // El margen del último repaso ya cubre muchos movimientos pequeños.
+    // Al cambiar página, capas, giro o zoom se retira junto al lienzo base.
+    const detalle = host.querySelector(":scope > canvas.page-detail");
+    if (detalle) {
+      const zona = detalle.getBoundingClientRect();
+      if (detalle.width >= zona.width * dpr - 1 &&
+          zona.left <= Math.max(view.left, box.left) + 1 && zona.top <= Math.max(view.top, box.top) + 1 &&
+          zona.right >= Math.min(view.right, box.right) - 1 && zona.bottom >= Math.min(view.bottom, box.bottom) - 1) continue;
+    }
     try {
       const page = await getCachedPage(pageNumber);
       if (run !== detailRun || doc !== pdfDoc) return;

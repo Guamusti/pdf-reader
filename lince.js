@@ -255,11 +255,12 @@ function dibujarConLince(engine, page, original, doc, params) {
         if (!trabajos.delete(trabajo)) return;
         if (INCOMPLETO.test(avisos)) throw new Error(avisos);
         params.canvasContext.putImageData(new ImageData(pixeles, ancho, trabajo.datos.alto), 0, y);
+        tarea.franjasListas++;
       }));
     }
     await Promise.all(franjas);
   };
-  const tarea = { onContinue: null, separateAnnots: false, motor: "lince" };
+  const tarea = { onContinue: null, separateAnnots: false, motor: "lince", franjasListas: 0 };
   tarea.priorizar = () => {
     prioridad = PRIORIDAD.visible;
     for (const trabajo of trabajos) trabajo.prioridad = prioridad;
