@@ -5650,10 +5650,7 @@ function teardownContinuous() {
   cancelarVistaContinua();
   cancelScheduledPrefetch();
   clearPageRasters();
-  if (continuousObserver) {
-    continuousObserver.disconnect();
-    continuousObserver = null;
-  }
+  continuousObserver = null;
   continuousRendered = new Set();
   if (continuousScrollFrame) {
     cancelAnimationFrame(continuousScrollFrame);
@@ -5723,37 +5720,32 @@ async function rescaleContinuousView() {
   holdContinuousSync();
   // Las páginas a la vista conservan su imagen, estirada al tamaño nuevo,
   // hasta que llega la nítida: sin fogonazo blanco al hacer zoom.
-  for (const pageNumber of continuousRendered) {
-    const slot = container.children[pageNumber - 1];
-    if (!slot) continue;
-    const canvas = slot.querySelector("canvas");
-    if (Math.abs(pageNumber - target) <= 2 && canvas?.width) {
-      slot.dataset.stale = "1";
-      clearPageDetail(slot);
-      const ratio = canvas.height / canvas.width;
-      canvas.style.width = `${viewport.width}px`;
-      canvas.style.height = `${viewport.width * ratio}px`;
-      slot.querySelector(".textLayer")?.replaceChildren();
-      slot.querySelector(".link-layer")?.replaceChildren();
-    } else clearContinuousSlot(slot);
-  }
-  continuousRendered = new Set();
   for (const slot of container.children) {
-    if (slot.dataset.stale) {
+    const numero = Number(slot.dataset.page);
+    // Un segundo zoom puede llegar antes de terminar el primero. También
+    // se ajusta la imagen provisional, aunque su tarea ya se haya cancelado.
+    if (continuousRendered.has(numero) || slot.dataset.stale) {
       const canvas = slot.querySelector("canvas");
-      slot.style.width = canvas.style.width;
-      slot.style.height = canvas.style.height;
-      continue;
+      if (Math.abs(numero - target) <= 2 && canvas?.width) {
+        slot.dataset.stale = "1";
+        clearPageDetail(slot);
+        slot.style.width = canvas.style.width = `${viewport.width}px`;
+        slot.style.height = canvas.style.height = `${viewport.width * canvas.height / canvas.width}px`;
+        slot.querySelector(".textLayer")?.replaceChildren();
+        slot.querySelector(".link-layer")?.replaceChildren();
+        continue;
+      }
+      clearContinuousSlot(slot);
     }
     slot.style.width = `${viewport.width}px`;
     slot.style.height = `${viewport.height}px`;
   }
+  continuousRendered = new Set();
   resetPinchPreview();
   const after = container.children[target - 1];
   viewer.scrollTop = after.offsetTop + ratio * after.offsetHeight;
   viewer.scrollLeft = Math.max(0, horizontal * viewer.scrollWidth - viewer.clientWidth / 2);
   // Volver a observar provoca el aviso inicial y se dibujan las visibles.
-  continuousObserver?.disconnect();
   container.querySelectorAll(".cont-page").forEach((slot) => continuousObserver?.observe(slot));
   holdContinuousSync();
   syncCurrentFromScroll(target);
@@ -5771,6 +5763,7 @@ function cancelarVistaContinua() {
   clearTimeout(pausaPrecarga);
   pausaPrecarga = 0;
   continuousObserver?.disconnect();
+  continuousObserver?.takeRecords();
   contPending.clear();
   for (const control of contActive.values()) control.cancel();
 }
@@ -5779,7 +5772,7 @@ function onContinuousIntersect(entries, observer) {
   for (const { target: slot, isIntersecting } of entries) {
     const pageNumber = Number(slot.dataset.page);
     if (isIntersecting) {
-      if (!continuousRendered.has(pageNumber) || contActive.get(slot)?.cancelled) contPending.add(slot);
+      if (!continuousRendered.has(pageNumber)) contPending.add(slot);
     } else {
       contPending.delete(slot);
       contActive.get(slot)?.cancel();
@@ -5795,6 +5788,9 @@ function iniciarDibujoContinuo(slot, prioridad) {
     cancel() {
       if (this.cancelled) return;
       this.cancelled = true;
+      // getPage o la capa de texto pueden seguir esperando. Dejar el hueco
+      // libre de inmediato y proteger al siguiente dibujo de este mismo sitio.
+      contActive.delete(slot);
       continuousRendered.delete(Number(slot.dataset.page));
       if (slot.querySelector("canvas")?.width) slot.dataset.stale = "1";
       try { this.raster?.task.cancel(); } catch {}
@@ -5802,6 +5798,7 @@ function iniciarDibujoContinuo(slot, prioridad) {
   };
   contActive.set(slot, control);
   return renderContinuousSlot(slot, control).finally(() => {
+    if (contActive.get(slot) !== control) return;
     contActive.delete(slot);
     markRenderBusy(400);
     pumpContinuous();
