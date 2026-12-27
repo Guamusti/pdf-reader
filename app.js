@@ -180,6 +180,7 @@ const MIN_ZOOM = 0.35;
 const MAX_ZOOM = 5;
 const ZOOM_STEP = 0.15;
 const READING_IDLE_MS = 75_000;
+let lastReadingTouchAt = 0;
 const DEFAULT_PAGE_READING_MS = 105_000;
 const PAGE_CACHE_LIMIT = 12;
 const TEXT_CACHE_LIMIT = 8;
@@ -232,12 +233,29 @@ function updateCurrentInkToolStyle(patch) {
   applyInkToolStyle();
 }
 
-function toast(msg, duration = 1600) {
+// `action` ({ label, run }) añade un botón al aviso: deshacer un borrado, copiar
+// de otra forma… Entonces dura lo suficiente para poder pulsarlo.
+function toast(msg, duration = 1600, action = null) {
   const e = $("toast");
   e.textContent = msg;
+  e.classList.toggle("has-action", Boolean(action));
+  if (action) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = action.label;
+    button.onclick = () => {
+      e.classList.remove("show", "has-action");
+      action.run();
+    };
+    e.append(button);
+    duration = Math.max(duration, 6000);
+  }
   e.classList.add("show");
   clearTimeout(e.t);
-  e.t = setTimeout(() => e.classList.remove("show"), duration);
+  e.t = setTimeout(() => {
+    e.classList.remove("show", "has-action");
+    e.querySelector("button")?.remove();
+  }, duration);
 }
 function showLoader(
   show,
@@ -342,6 +360,7 @@ function canTrackReading() {
 }
 function markReadingActivity() {
   if (!canTrackReading()) return;
+  lastReadingTouchAt = Date.now();
   if (readingSession.bookId !== currentBook.id) {
     flushReadingSession(true);
     readingSession = { bookId: currentBook.id, page: currentPage, lastTick: Date.now(), active: true };
@@ -1340,7 +1359,7 @@ function formatBytes(bytes) {
 // Un único archivo .paperbackup con la biblioteca (opcionalmente sin los PDFs),
 // todas las notas, anotaciones, tarjetas y ajustes. Puede cifrarse con una
 // contraseña. Restaurar combina: no borra nada de lo que ya tengas.
-const DEVICE_ONLY_KEYS = /^paper\.(signature|split-doc|library-folder|notes-window|assistant-window|ink-position|notes-minimized|footer-minimized|design-version|last-backup-at|split-width|dock-[\w-]+|sidebar-[\w-]+|ai-profile|ai-server|ai-webllm-consent|ai-vision-consent|sync-[\w-]+|__[\w-]+)$/;
+const DEVICE_ONLY_KEYS = /^paper\.(signature|split-doc|library-folder|notes-window|assistant-window|ink-position|assistant-bubble|tts-[\w-]+|notes-minimized|footer-minimized|design-version|last-backup-at|split-width|dock-[\w-]+|sidebar-[\w-]+|ai-profile|ai-server|ai-webllm-consent|ai-vision-consent|sync-[\w-]+|__[\w-]+)$/;
 async function exportFullBackup({ includeFiles = true, passphrase = "" } = {}) {
   if (!db) return toast("El almacenamiento local no está disponible");
   await kv.flush().catch(() => {});
@@ -4270,6 +4289,8 @@ async function openStored(id, { record = null, savePromise = null, initialMode =
     }
     if (isTextBook(rec)) {
       layerConfig = null;
+      pageLabels = null;
+      $("listenSelectionBtn").style.display = "none";
       renderLayerList();
     }
     if (rec.kind !== "epub") {
@@ -4356,6 +4377,8 @@ async function openStored(id, { record = null, savePromise = null, initialMode =
     currentBook = rec;
     if (initialPage) touchCache(pageProxyCache, targetPage, Promise.resolve(initialPage), PAGE_CACHE_LIMIT);
     layerConfig = layers;
+    loadPageLabels(loadedDoc);
+    $("listenSelectionBtn").style.display = speechSupported ? "" : "none";
     renderLayerList();
     loadCurrentDocText(rec, pdfDoc);
     assistantLoadDocument();
@@ -4648,7 +4671,7 @@ function updatePageChrome() {
   }
   $("pageStatus").textContent = `Página ${currentPage} de ${pdfDoc.numPages}`;
   $("pageStatus").hidden = true;
-  $("pageTotal").textContent = `de ${pdfDoc.numPages}`;
+  updatePageLabel();
   updateBookmarkButton();
   $("pageJump").value = currentPage;
   $("pageJump").max = pdfDoc.numPages;
@@ -4898,6 +4921,35 @@ async function exportXfaForm() {
 // apagar (cotas, instalaciones, textos…). Se listan en el panel lateral; lo
 // elegido se recuerda por documento y se aplica a todo lo que se dibuja.
 let layerConfig = null;
+// Numeración impresa del libro (i, ii, 1, 2…), si el PDF la trae y no coincide
+// con el número de hoja: es la que se cita y la que aparece en los índices.
+let pageLabels = null;
+async function loadPageLabels(doc) {
+  pageLabels = null;
+  const labels = await doc.getPageLabels?.().catch(() => null);
+  if (doc !== pdfDoc || !labels?.some((label, index) => label && label !== String(index + 1))) return;
+  pageLabels = labels;
+  updatePageLabel();
+}
+function updatePageLabel() {
+  if (!pdfDoc) return;
+  const total = $("pageTotal");
+  const label = pageLabels?.[currentPage - 1];
+  total.textContent = `de ${pdfDoc.numPages}`;
+  total.title = label ? `Página impresa ${label} · hoja ${currentPage} del PDF` : "";
+  if (!label || label === String(currentPage)) return;
+  const printed = document.createElement("small");
+  printed.className = "page-printed";
+  printed.textContent = ` · impresa ${label}`;
+  total.append(printed);
+}
+function printedPageItems(raw) {
+  const wanted = raw.replace(/^p(?:[aá]g(?:ina)?)?\.?\s*/i, "").trim().toLowerCase();
+  if (!pageLabels || !wanted || wanted.length > 8) return [];
+  const index = pageLabels.findIndex((label) => label?.toLowerCase() === wanted);
+  if (index < 0 || wanted === String(index + 1)) return [];
+  return [{ icon: "#", title: `Ir a la página impresa ${pageLabels[index]}`, subtitle: `hoja ${index + 1} del PDF`, run: () => jumpToPage(index + 1) }];
+}
 // Cambia cada vez que se encienden o apagan capas: lo dibujado antes no vale.
 let layersVersion = 0;
 async function readLayerConfig(doc, id) {
@@ -6125,6 +6177,7 @@ let ttsSentences = [];
 let ttsSentenceIndex = 0;
 let ttsRate = 1;
 let ttsVoiceURI = "";
+let ttsStopAt = 0; // 0: sin límite · Infinity: al acabar la página · hora en ms
 let speechVoices = [];
 async function getPagePlainText(pageNumber) {
   const page = await getCachedPage(pageNumber);
@@ -6157,6 +6210,7 @@ function populateTtsVoices() {
   select.innerHTML = speechVoices
     .map((voice) => `<option value="${escapeHtml(voice.voiceURI)}">${escapeHtml(voice.name)} · ${voice.lang}</option>`)
     .join("");
+  ttsVoiceURI ||= kv.getItem("paper.tts-voice") || "";
   if (!ttsVoiceURI || !speechVoices.some((voice) => voice.voiceURI === ttsVoiceURI)) {
     const spanish = speechVoices.find((voice) => /^es/i.test(voice.lang));
     ttsVoiceURI = (spanish || speechVoices[0]).voiceURI;
@@ -6184,6 +6238,10 @@ function speakSentence() {
   if (!ttsActive || !speechSupported) return;
   const synth = window.speechSynthesis;
   synth.cancel();
+  if (ttsStopAt && Date.now() >= ttsStopAt) {
+    stopReadAloud();
+    return toast("Lectura detenida: se acabó el tiempo", 3000);
+  }
   const text = ttsSentences[ttsSentenceIndex];
   if (text == null) return;
   const utterance = new SpeechSynthesisUtterance(text);
@@ -6205,6 +6263,10 @@ function speakSentence() {
   synth.speak(utterance);
 }
 async function advanceTtsPage() {
+  if (ttsStopAt === Infinity) {
+    stopReadAloud();
+    return toast("Lectura detenida al acabar la página", 3000);
+  }
   if (!pdfDoc || currentPage >= pdfDoc.numPages) {
     updateTtsCaption("Fin del documento.");
     stopReadAloud();
@@ -6218,7 +6280,24 @@ async function advanceTtsPage() {
   if (ttsSentences.length) speakSentence();
   else advanceTtsPage();
 }
-async function startReadAloud() {
+// Frase de la página donde empieza un fragmento seleccionado. Se compara sin
+// espacios: la selección y el texto de la página no los reparten igual.
+function sentenceIndexOf(fragment) {
+  const squeeze = (text) => text.replace(/[\s\u00ad-]+/g, "").toLowerCase();
+  const at = squeeze(ttsSentences.join("")).indexOf(squeeze(fragment).slice(0, 48));
+  if (at < 0) return 0;
+  let end = 0;
+  return Math.max(0, ttsSentences.findIndex((sentence) => (end += squeeze(sentence).length) > at));
+}
+async function readAloudFromSelection() {
+  const selection = captureReaderSelection();
+  if (!selection || !pdfDoc) return;
+  hideAnnotationActions();
+  window.getSelection()?.removeAllRanges();
+  if (selection.page !== currentPage && viewMode !== "double") await jumpToPage(selection.page);
+  await startReadAloud(selection);
+}
+async function startReadAloud(from = null) {
   if (!speechSupported) {
     toast("Este navegador no admite lectura en voz alta");
     return;
@@ -6232,14 +6311,16 @@ async function startReadAloud() {
   $("ttsBar").hidden = false;
   populateTtsVoices();
   updateTtsCaption("Preparando lectura…");
-  await loadPageSentences(currentPage);
-  ttsSentenceIndex = 0;
+  await loadPageSentences(from?.page || currentPage);
+  ttsSentenceIndex = from?.text ? sentenceIndexOf(from.text) : 0;
   if (ttsSentences.length) speakSentence();
   else advanceTtsPage();
 }
 function stopReadAloud() {
   ttsActive = false;
   ttsPaused = false;
+  ttsStopAt = 0;
+  if ($("ttsTimer")) $("ttsTimer").value = "0";
   if (speechSupported) window.speechSynthesis.cancel();
   document.body.classList.remove("tts-active");
   $("readAloudBtn")?.classList.remove("active");
@@ -6467,6 +6548,7 @@ function buildPaletteItems(query) {
     const target = Math.max(1, Math.min(pdfDoc.numPages, Number(pageMatch[1])));
     push("Ir a", [{ icon: "#", title: `Ir a la página ${target}`, subtitle: `de ${pdfDoc.numPages}`, run: () => jumpToPage(target) }]);
   }
+  if (pdfDoc) push("Ir a", printedPageItems(raw));
   // 2) Texto del documento
   if (raw.length >= 2 && !pageMatch) {
     if (pdfDoc) {
@@ -8328,6 +8410,7 @@ function bindNotebook() {
       else closeNotebook();
     }
   });
+  bindSheetDrag(panel, $("notesDragHandle"), closeNotebook);
   // Arrastrar desde la cabecera; el tamaño se ajusta desde la esquina.
   let drag = null;
   $("notesDragHandle").addEventListener("pointerdown", (event) => {
@@ -11042,6 +11125,15 @@ function bindBoard() {
     reader.onload = () => insertBoardImages([reader.result]);
     reader.readAsDataURL(file);
   });
+  // Pegar archivos copiados en el explorador (o un PDF desde otra app): se
+  // añaden a la biblioteca, como al arrastrarlos.
+  document.addEventListener("paste", (event) => {
+    if (event.defaultPrevented) return;
+    const files = [...(event.clipboardData?.files || [])].filter((file) => !/^(image|audio|video)\//.test(file.type));
+    if (!files.length) return;
+    event.preventDefault();
+    addFiles(files);
+  });
   bindPaneResizer($("boardResizer"), () => {
     refreshBoardHeight();
     paintBoard();
@@ -11308,6 +11400,51 @@ function changeReaderZoom(delta) {
   $("zoomLabel").textContent = `${next}px`;
   $("zoomLabel").title = `Tamaño de lectura ${next}px`;
 }
+// Nombre propio de cada marcador de página («Demostración clave»). Va aparte de
+// la lista de páginas para no cambiar lo ya guardado ni lo sincronizado.
+function bookmarkNames() {
+  return currentBook ? getJSON(key(currentBook.id, "bookmark-names"), {}) : {};
+}
+function bookmarkRow(button, label) {
+  return `<div class="bookmark-row">${button}<span class="bookmark-tools"><button type="button" data-bookmark-rename title="Cambiar el nombre" aria-label="Cambiar el nombre de ${escapeHtml(label)}">${iconSvg("pen")}</button><button type="button" data-bookmark-remove title="Quitar el marcador" aria-label="Quitar ${escapeHtml(label)}">${iconSvg("close")}</button></span></div>`;
+}
+function bindBookmarkTools() {
+  $("bookmarkList").querySelectorAll(".bookmark-row").forEach((row) => {
+    const { p, ratio } = row.querySelector(".bookmark").dataset;
+    row.querySelector("[data-bookmark-rename]").onclick = () => renameBookmark(Number(p) || 0, Number(ratio));
+    row.querySelector("[data-bookmark-remove]").onclick = () => removeBookmark(Number(p) || 0, Number(ratio));
+  });
+}
+async function renameBookmark(page, ratio) {
+  const bookId = currentBook.id;
+  const item = page ? null : htmlBookmarks().find((entry) => entry.ratio === ratio);
+  const name = await askName({ title: "Nombre del marcador", value: item ? item.label || "" : bookmarkNames()[page] || "", action: "Guardar", placeholder: "Por ejemplo: demostración clave" });
+  if (!name || currentBook?.id !== bookId) return;
+  if (page) setJSON(key(bookId, "bookmark-names"), { ...bookmarkNames(), [page]: name });
+  else setJSON(key(bookId, "html-bookmarks"), htmlBookmarks().map((entry) => (entry.ratio === ratio ? { ...entry, label: name } : entry)));
+  renderBookmarks();
+}
+function removeBookmark(page, ratio) {
+  const bookId = currentBook.id;
+  const listKey = key(bookId, page ? "bookmarks" : "html-bookmarks");
+  const all = page ? getJSON(listKey, []) : htmlBookmarks();
+  const removed = all.find((entry) => (page ? entry === page : entry.ratio === ratio));
+  if (removed === undefined) return;
+  const { [page]: name, ...others } = bookmarkNames();
+  const save = (list, names) => {
+    setJSON(listKey, list);
+    if (page) setJSON(key(bookId, "bookmark-names"), names);
+    renderBookmarks();
+    updateBookmarkButton();
+  };
+  save(all.filter((entry) => entry !== removed), others);
+  toast("Marcador eliminado", 0, { label: "Deshacer", run: () => {
+    if (currentBook?.id !== bookId) return;
+    const now = page ? getJSON(listKey, []) : htmlBookmarks();
+    if (page && now.includes(page)) return;
+    save([...now, removed], name ? { ...bookmarkNames(), [page]: name } : bookmarkNames());
+  } });
+}
 function renderBookmarks() {
   if (!currentBook) {
     $("bookmarkList").innerHTML = "";
@@ -11319,7 +11456,7 @@ function renderBookmarks() {
       ? list
           .map(
             (item) =>
-              `<button class="bookmark" data-ratio="${item.ratio}"><strong>${escapeHtml(item.label || `${Math.round(item.ratio * 100)} %`)}</strong><small>Ir a esta posición</small></button>`,
+              bookmarkRow(`<button class="bookmark" data-ratio="${item.ratio}"><strong>${escapeHtml(item.label || `${Math.round(item.ratio * 100)} %`)}</strong><small>Ir a esta posición</small></button>`, item.label || "el marcador"),
           )
           .join("")
       : '<span class="outline-empty">Sin marcadores.</span>';
@@ -11330,17 +11467,20 @@ function renderBookmarks() {
           if (isDrawerLayout()) document.body.classList.remove("sidebar-open");
         }),
     );
+    bindBookmarkTools();
     return;
   }
   const isEpub = currentBook.kind === "epub";
   const list = getJSON(key(currentBook.id, "bookmarks"), []);
+  const names = bookmarkNames();
   $("bookmarkList").innerHTML = list.length
     ? list
         .sort((a, b) => a - b)
         .map((p) => {
-          const title = isEpub ? epubState.chapters[p - 1]?.title || `Capítulo ${p}` : `Página ${p}`;
-          const sub = isEpub ? `Capítulo ${p}` : "Ir al marcador";
-          return `<button class="bookmark" data-p="${p}"><strong>${escapeHtml(title)}</strong><small>${escapeHtml(sub)}</small></button>`;
+          const place = isEpub ? epubState.chapters[p - 1]?.title || `Capítulo ${p}` : `Página ${p}`;
+          const title = names[p] || place;
+          const sub = names[p] ? place : isEpub ? `Capítulo ${p}` : "Ir al marcador";
+          return bookmarkRow(`<button class="bookmark" data-p="${p}"><strong>${escapeHtml(title)}</strong><small>${escapeHtml(sub)}</small></button>`, title);
         })
         .join("")
     : '<span class="outline-empty">Sin marcadores.</span>';
@@ -11353,6 +11493,7 @@ function renderBookmarks() {
         if (isDrawerLayout()) document.body.classList.remove("sidebar-open");
       }),
   );
+  bindBookmarkTools();
 }
 function toggleBookmark() {
   if (!currentBook) return;
@@ -11375,14 +11516,10 @@ function toggleBookmark() {
     updateBookmarkButton();
     return;
   }
-  let list = getJSON(key(currentBook.id, "bookmarks"), []);
-  if (list.includes(currentPage)) {
-    list = list.filter((p) => p !== currentPage);
-    toast("Marcador eliminado");
-  } else {
-    list.push(currentPage);
-    toast(currentBook.kind === "epub" ? "Capítulo marcado" : "Página marcada");
-  }
+  const list = getJSON(key(currentBook.id, "bookmarks"), []);
+  if (list.includes(currentPage)) return removeBookmark(currentPage);
+  list.push(currentPage);
+  toast(currentBook.kind === "epub" ? "Capítulo marcado" : "Página marcada");
   setJSON(key(currentBook.id, "bookmarks"), list);
   renderBookmarks();
   updateBookmarkButton();
@@ -12495,7 +12632,10 @@ async function mergeBooks(firstId, secondId) {
 // voz alta) no se toca la pantalla: se evita que el dispositivo la apague.
 let wakeLock = null;
 async function syncWakeLock() {
-  const wanted = Boolean(currentBook) && document.visibilityState === "visible" && (autoScroll.on || presentationMode || ttsActive);
+  // En el móvil, leer una página densa lleva más que el apagado automático: la
+  // pantalla sigue encendida hasta cuatro minutos después del último toque.
+  const reading = $("libraryPanel").hidden && matchMedia("(pointer: coarse)").matches && lastReadingTouchAt > Date.now() - 240_000;
+  const wanted = Boolean(currentBook) && document.visibilityState === "visible" && (autoScroll.on || presentationMode || ttsActive || reading);
   if (!("wakeLock" in navigator)) return;
   if (wanted && !wakeLock) {
     try {
@@ -12992,7 +13132,13 @@ function deleteAnnotation(id) {
   if (!mark) return;
   commitAnnotations(annotations().filter((item) => item.id !== id));
   closeAnnotationEditor();
-  toast("Anotación eliminada");
+  const bookId = currentBook.id;
+  toast("Anotación eliminada", 0, { label: "Deshacer", run: () => {
+    if (currentBook?.id !== bookId || annotations().some((item) => item.id === id)) return;
+    commitAnnotations([...annotations(), mark]);
+    renderAnnotations();
+    renderAnnotationList();
+  } });
 }
 const COLOR_NAMES = { yellow: "Amarillo", green: "Verde", blue: "Azul", pink: "Rosa", orange: "Naranja", purple: "Morado", red: "Rojo", black: "Negro", navy: "Azul tinta" };
 // Rectángulo en pantalla de una anotación (para colocar su editor al lado).
@@ -13563,6 +13709,8 @@ function hideAnnotationActions() {
 async function copySelectionText() {
   const text = window.getSelection()?.toString().trim();
   if (!text) return;
+  const page = readerSelectionNow()?.page || currentPage;
+  const source = currentBook ? `${bookDisplayTitle(currentBook)}${pdfDoc ? `, p. ${pageLabels?.[page - 1] || page}` : ""}` : "";
   try {
     if (navigator.clipboard?.writeText) {
       await navigator.clipboard.writeText(text);
@@ -13576,7 +13724,7 @@ async function copySelectionText() {
       document.execCommand("copy");
       helper.remove();
     }
-    toast("Texto copiado");
+    toast("Texto copiado", 0, source ? { label: "Con cita", run: () => copyToClipboard(`«${text.replace(/\s+/g, " ")}» (${source})`, "Copiado con la cita") } : null);
   } catch {
     toast("No se pudo copiar");
   }
@@ -14538,6 +14686,8 @@ function assistantLoadDocument() {
   lastReaderSelection = null;
   assistantThread = currentBook ? getJSON(assistantStorageKey(), []).filter((message) => message?.role && (message.content || message.error)) : [];
   assistantContext = { kind: "page" };
+  $("assistantInput").value = currentBook ? kv.getItem(key(currentBook.id, "assistant-draft")) || "" : "";
+  autosizeAssistantInput();
   closePromptMenu();
   renderAreaMarks();
   if (!$("assistantPanel")?.hidden) renderAssistant();
@@ -14644,6 +14794,144 @@ function setAssistantMinimized(minimized) {
   if (!minimized) dock.tab = "assistant";
   syncDock();
   applyAssistantGeometry();
+  applyBubbleSpot();
+}
+// ---- Burbuja del asistente ----
+// Se arrastra a donde no estorbe: al soltarla se pega al lado más cercano y se
+// queda ahí. Soltada sobre la ✕ que aparece abajo, se cierra.
+const BUBBLE_SIZE = 52;
+function bubbleArea() {
+  const main = document.querySelector(".main").getBoundingClientRect();
+  const toolbar = document.querySelector(".toolbar").getBoundingClientRect();
+  return { left: Math.max(0, main.left) + 12, right: Math.min(window.innerWidth, main.right) - dockWidth() - BUBBLE_SIZE - 12, top: Math.max(0, toolbar.bottom) + 10, bottom: window.innerHeight - BUBBLE_SIZE - 14 };
+}
+function placeBubble(left, top) {
+  const panel = $("assistantPanel");
+  panel.style.setProperty("--bubble-x", `${Math.round(left)}px`);
+  panel.style.setProperty("--bubble-y", `${Math.round(top)}px`);
+}
+function applyBubbleSpot() {
+  const panel = $("assistantPanel");
+  const spot = getJSON("paper.assistant-bubble", null);
+  const moved = Boolean(spot) && panel.classList.contains("is-minimized");
+  panel.classList.toggle("is-moved", moved);
+  if (!moved) return;
+  const area = bubbleArea();
+  placeBubble(spot.side === "left" ? area.left : area.right, area.top + Math.max(0, Math.min(1, spot.y)) * Math.max(0, area.bottom - area.top));
+}
+function saveBubbleSpot(left, top) {
+  const area = bubbleArea();
+  setJSON("paper.assistant-bubble", { side: left < (area.left + area.right) / 2 ? "left" : "right", y: Math.max(0, Math.min(1, (top - area.top) / Math.max(1, area.bottom - area.top))) });
+  applyBubbleSpot();
+}
+function bindBubble(panel) {
+  const trash = document.createElement("div");
+  trash.className = "bubble-trash";
+  trash.hidden = true;
+  trash.innerHTML = iconSvg("close");
+  document.body.append(trash);
+  let drag = null;
+  let dragged = false;
+  const overTrash = (event) => {
+    const box = trash.getBoundingClientRect();
+    return Math.hypot(event.clientX - box.left - box.width / 2, event.clientY - box.top - box.height / 2) < 56;
+  };
+  panel.addEventListener("pointerdown", (event) => {
+    if (!panel.classList.contains("is-minimized") || event.button !== 0) return;
+    const box = panel.getBoundingClientRect();
+    dragged = false;
+    drag = { id: event.pointerId, x: event.clientX, y: event.clientY, left: box.left, top: box.top };
+    panel.setPointerCapture(event.pointerId);
+  });
+  panel.addEventListener("pointermove", (event) => {
+    if (!drag || drag.id !== event.pointerId) return;
+    const dx = event.clientX - drag.x, dy = event.clientY - drag.y;
+    if (!dragged && Math.hypot(dx, dy) < 7) return;
+    if (!dragged) {
+      dragged = true;
+      panel.classList.add("is-moved", "is-dragging");
+      trash.hidden = false;
+    }
+    placeBubble(Math.max(4, Math.min(window.innerWidth - BUBBLE_SIZE - 4, drag.left + dx)), Math.max(4, Math.min(window.innerHeight - BUBBLE_SIZE - 4, drag.top + dy)));
+    trash.classList.toggle("is-over", overTrash(event));
+  });
+  const end = (event) => {
+    if (!drag || drag.id !== event.pointerId) return;
+    const start = drag;
+    drag = null;
+    if (!dragged) {
+      // Con el dedo se abre al levantarlo: tras un arrastre el navegador puede
+      // no mandar el clic. Si llega después, no debe pulsar lo que haya debajo.
+      if (event.type !== "pointerup" || event.pointerType === "mouse") return;
+      const swallow = (click) => {
+        click.preventDefault();
+        click.stopPropagation();
+      };
+      window.addEventListener("click", swallow, { capture: true, once: true });
+      setTimeout(() => window.removeEventListener("click", swallow, true), 350);
+      setAssistantMinimized(false);
+      return;
+    }
+    const close = event.type === "pointerup" && overTrash(event);
+    panel.classList.remove("is-dragging");
+    trash.classList.remove("is-over");
+    trash.hidden = true;
+    if (close) return closeAssistant();
+    if (event.type === "pointercancel") return applyBubbleSpot();
+    saveBubbleSpot(start.left + event.clientX - start.x, start.top + event.clientY - start.y);
+  };
+  panel.addEventListener("pointerup", end);
+  panel.addEventListener("pointercancel", end);
+  panel.addEventListener("keydown", (event) => {
+    if (!panel.classList.contains("is-minimized") || !/^Arrow/.test(event.key)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const box = panel.getBoundingClientRect();
+    const area = bubbleArea();
+    const left = event.key === "ArrowLeft" ? area.left : event.key === "ArrowRight" ? area.right : box.left;
+    saveBubbleSpot(left, box.top + (event.key === "ArrowUp" ? -40 : event.key === "ArrowDown" ? 40 : 0));
+  });
+  window.addEventListener("resize", () => applyBubbleSpot(), { passive: true });
+  // El clic que llega al soltar un arrastre no la abre.
+  return () => {
+    const was = dragged;
+    dragged = false;
+    return was;
+  };
+}
+// ---- Hojas inferiores del móvil ----
+// La cabecera se arrastra: hacia abajo cierra, hacia arriba ocupa todo el alto.
+function bindSheetDrag(panel, handle, close) {
+  let drag = null;
+  handle.classList.add("sheet-handle");
+  handle.addEventListener("pointerdown", (event) => {
+    if (window.innerWidth > 700 || panel.classList.contains("is-minimized") || event.target.closest("button, [role=button]")) return;
+    drag = { id: event.pointerId, y: event.clientY, time: performance.now() };
+    handle.setPointerCapture(event.pointerId);
+  });
+  handle.addEventListener("pointermove", (event) => {
+    if (!drag || drag.id !== event.pointerId) return;
+    const dy = event.clientY - drag.y;
+    panel.style.transition = "none";
+    panel.style.transform = `translateY(${Math.round(dy > 0 ? dy : dy / 6)}px)`;
+  });
+  const end = (event) => {
+    if (!drag || drag.id !== event.pointerId) return;
+    const dy = event.clientY - drag.y;
+    const speed = dy / Math.max(1, performance.now() - drag.time);
+    drag = null;
+    panel.style.transition = panel.style.transform = "";
+    if (event.type === "pointercancel") return;
+    const tall = panel.classList.contains("is-tall");
+    if (dy < -36) panel.classList.add("is-tall");
+    else if (tall && dy > 36 && dy < 260) panel.classList.remove("is-tall");
+    else if (dy > 110 || (dy > 36 && speed > 0.6)) {
+      panel.classList.remove("is-tall");
+      close();
+    }
+  };
+  handle.addEventListener("pointerup", end);
+  handle.addEventListener("pointercancel", end);
 }
 function openAssistant(options = {}) {
   if (!currentBook) return toast("Abre un documento primero");
@@ -15393,11 +15681,21 @@ function createCardsFromAssistant(index) {
 }
 function clearAssistantThread() {
   if (assistantBusy) assistantAbort?.abort();
+  const previous = assistantThread.filter((message) => !message.pending);
+  const images = new Map(assistantImages);
   assistantThread = [];
   assistantImages.clear();
   const storageKey = assistantStorageKey();
   if (storageKey) kv.removeItem(storageKey);
   renderAssistant();
+  if (previous.length) toast("Conversación borrada", 0, { label: "Deshacer", run: () => {
+    // Si ya se ha preguntado otra cosa, la conversación recuperada va delante.
+    if (assistantStorageKey() !== storageKey || assistantBusy) return;
+    for (const [id, image] of images) if (!assistantImages.has(id)) assistantImages.set(id, image);
+    assistantThread = [...previous, ...assistantThread];
+    saveAssistantThread();
+    renderAssistant();
+  } });
   $("assistantInput").focus();
 }
 function submitAssistantInput() {
@@ -15409,8 +15707,16 @@ function submitAssistantInput() {
   const question = input.value.trim();
   if (!question) return;
   input.value = "";
+  saveAssistantDraft();
   autosizeAssistantInput();
   sendAssistant({ action: "ask", question });
+}
+// La pregunta a medio escribir se queda con su documento.
+function saveAssistantDraft() {
+  if (!currentBook) return;
+  const text = $("assistantInput").value;
+  if (text.trim()) kv.setItem(key(currentBook.id, "assistant-draft"), text.slice(0, 4000));
+  else kv.removeItem(key(currentBook.id, "assistant-draft"));
 }
 function autosizeAssistantInput() {
   const input = $("assistantInput");
@@ -15434,7 +15740,10 @@ function bindAssistant() {
     event.preventDefault();
     submitAssistantInput();
   });
-  $("assistantInput").addEventListener("input", autosizeAssistantInput);
+  $("assistantInput").addEventListener("input", () => {
+    autosizeAssistantInput();
+    saveAssistantDraft();
+  });
   $("assistantInput").addEventListener("keydown", (event) => {
     if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
       event.preventDefault();
@@ -15508,12 +15817,15 @@ function bindAssistant() {
   handle.addEventListener("dblclick", (event) => {
     if (!event.target.closest("button") && !dock.on && !panel.classList.contains("is-minimized")) setAssistantMinimized(true);
   });
+  const wasBubbleDrag = bindBubble(panel);
+  // Con una conversación a medias la hoja deja la burbuja; vacía, se cierra.
+  bindSheetDrag(panel, handle, () => (assistantThread.length || $("assistantInput").value.trim() ? setAssistantMinimized(true) : closeAssistant()));
   // El cuadradito minimizado se abre con un toque (o Enter).
   panel.addEventListener("click", (event) => {
     if (!panel.classList.contains("is-minimized")) return;
     event.preventDefault();
     event.stopPropagation();
-    setAssistantMinimized(false);
+    if (!wasBubbleDrag()) setAssistantMinimized(false);
   }, true);
   panel.addEventListener("keydown", (event) => {
     if (panel.classList.contains("is-minimized") && (event.key === "Enter" || event.key === " ")) {
@@ -16945,13 +17257,22 @@ $("ttsNext").onclick = () => ttsSkip(1);
 $("ttsClose").onclick = stopReadAloud;
 $("ttsRate").onchange = (event) => {
   ttsRate = Number(event.target.value) || 1;
+  kv.setItem("paper.tts-rate", String(ttsRate));
   if (ttsActive && !ttsPaused) speakSentence();
 };
 $("ttsVoice").onchange = (event) => {
   ttsVoiceURI = event.target.value;
+  kv.setItem("paper.tts-voice", ttsVoiceURI);
   if (ttsActive && !ttsPaused) speakSentence();
 };
+$("ttsTimer").onchange = (event) => {
+  const value = event.target.value;
+  ttsStopAt = value === "page" ? Infinity : Number(value) ? Date.now() + Number(value) * 60_000 : 0;
+};
+$("listenSelectionBtn").onclick = readAloudFromSelection;
 if (speechSupported) {
+  ttsRate = Number(kv.getItem("paper.tts-rate")) || 1;
+  $("ttsRate").value = String(ttsRate);
   populateTtsVoices();
   window.speechSynthesis.addEventListener?.("voiceschanged", populateTtsVoices);
 } else {
@@ -17379,6 +17700,26 @@ document.addEventListener("webkitfullscreenchange", syncFullscreenState);
 // (un toque no selecciona); con el ratón, solo fuera del texto, para no
 // estorbar al seleccionar.
 let paperTap = null;
+// Doble toque: amplía la zona que se toca y, repetido, vuelve al zoom de
+// antes. El toque simple espera un instante por si llega el segundo.
+let lastPageTap = null;
+let tapZoom = null;
+async function toggleTapZoom(clientX, clientY) {
+  if (tapZoom && tapZoom.doc === pdfDoc && Math.abs(scale - tapZoom.scale) < 0.02) {
+    const { before } = tapZoom;
+    tapZoom = null;
+    if (before.mode === "custom") return setZoom(before.scale, zoomAnchor(clientX, clientY));
+    return applyZoomMode(before.mode);
+  }
+  const before = { mode: zoomMode, scale };
+  const slot = viewMode === "continuous" ? document.elementFromPoint(clientX, clientY)?.closest(".cont-page") : null;
+  const box = slot?.getBoundingClientRect();
+  await setZoom(Math.min(MAX_ZOOM, scale * 2), slot ? null : zoomAnchor(clientX, clientY));
+  tapZoom = { doc: pdfDoc, scale, before };
+  if (!slot?.isConnected) return;
+  const now = slot.getBoundingClientRect();
+  $("viewer").scrollBy({ left: now.left + ((clientX - box.left) / box.width) * now.width - clientX, top: now.top + ((clientY - box.top) / box.height) * now.height - clientY, behavior: "auto" });
+}
 let viewerScrolledAt = 0;
 $("viewer").addEventListener("scroll", () => {
   viewerScrolledAt = performance.now();
@@ -17419,17 +17760,32 @@ $("viewer").addEventListener("pointerup", (event) => {
   // Ni el que detiene un desplazamiento con inercia: en el móvil se tocaba
   // para frenar el scroll y la cabecera desaparecía sin querer.
   if (touch && viewerScrolledAt > tap.time - 250) return;
+  const zoomable = touch && Boolean(pdfDoc) && !reflowMode && !presentationMode;
+  const earlier = lastPageTap;
+  lastPageTap = null;
+  if (zoomable && earlier && performance.now() - earlier.time < 330 && Math.hypot(event.clientX - earlier.x, event.clientY - earlier.y) < 36) {
+    clearTimeout(earlier.timer);
+    toggleTapZoom(event.clientX, event.clientY);
+    return;
+  }
+  const pageTap = { time: performance.now(), x: event.clientX, y: event.clientY, timer: 0 };
+  if (zoomable) lastPageTap = pageTap;
   setTimeout(() => {
     const selection = window.getSelection();
     if (selection && !selection.isCollapsed && selection.toString().trim()) return;
-    if (touch && !presentationMode && previewCitationAtTap(event.target, event.clientX, event.clientY)) return;
+    if (touch && !presentationMode && previewCitationAtTap(event.target, event.clientX, event.clientY)) {
+      if (lastPageTap === pageTap) lastPageTap = null;
+      return;
+    }
     if (presentationMode) {
       // En presentación, el toque avanza (mitad derecha) o retrocede (izquierda).
       const rect = $("viewer").getBoundingClientRect();
       stepPage(event.clientX < rect.left + rect.width / 2 ? -1 : 1);
       return;
     }
-    setReaderChromeHidden(!document.body.classList.contains("reader-chrome-hidden"));
+    const toggle = () => setReaderChromeHidden(!document.body.classList.contains("reader-chrome-hidden"));
+    if (!zoomable) toggle();
+    else if (lastPageTap === pageTap) pageTap.timer = setTimeout(toggle, 270);
   }, touch ? 60 : 0);
 });
 // Salida siempre visible del modo inmersivo: en móviles no hay tecla Esc y

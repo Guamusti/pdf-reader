@@ -151,6 +151,20 @@ Incluye:
 - **Móvil**: el asistente ya no saca el teclado al abrirse, el pie dice cuántas páginas hay y el aviso de «Página escaneada» no tapa el texto con una columna.
 - **Retoques**: iconos de historial y de conversación nueva que no se confunden con deshacer y borrar, avisos centrados en la zona de lectura, miniaturas a todo el ancho, atajos en columnas y pestañas que se recorren con las flechas.
 
+### Novedades v19: comodidades del día a día
+
+- **Burbuja del asistente movible**: arrástrala (ratón, dedo o flechas del teclado) y se queda pegada al lado que elijas; soltada en la ✕, se cierra.
+- **Hojas del móvil** (asistente y notas): arrastra la cabecera hacia arriba para ocupar toda la pantalla y hacia abajo para cerrar.
+- **Doble toque** en la página: amplía donde tocas y, repetido, vuelve al zoom de antes.
+- **Pantalla encendida mientras lees** en el móvil: hasta cuatro minutos después del último toque.
+- **«Deshacer» en el propio aviso** al borrar una anotación, un marcador o la conversación con la IA.
+- **Copiar con cita**: tras copiar, el aviso ofrece «Con cita» → «texto» (Título, p. N).
+- **Escuchar desde aquí**: en el menú de la selección. La voz y la velocidad se recuerdan, y la lectura puede pararse sola al acabar la página o a los 15, 30 o 60 minutos.
+- **Marcadores con nombre**, que se renombran y se quitan desde la lista.
+- **Numeración impresa**: si el libro empieza en «i, ii…», el pie muestra la página impresa, `Ctrl/⌘ + F` → «p 42» lleva a ella y las citas la usan.
+- **Pegar un archivo** copiado (`Ctrl/⌘ + V`) lo añade a la biblioteca.
+- **La pregunta a medio escribir** al asistente se guarda con cada documento.
+
 ### Pruebas
 
 ```bash

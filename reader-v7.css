@@ -950,3 +950,46 @@ html.ui4 body.presentation-mode .ocr-chip { display: none !important; }
   html.ui4 .ocr-chip .btn.icon { width: 36px; margin-left: auto; }
   html.ui4 body:not(.is-single-page) .page-total { display: inline; }
 }
+
+/* ---- 32. Burbuja movible, hojas que se arrastran y avisos con acción ---- */
+html.ui4 .assistant.is-minimized { touch-action: none; user-select: none; -webkit-user-select: none; }
+html.ui4 .assistant.is-minimized .as-head { touch-action: none; }
+html.ui4 .assistant.is-minimized.is-moved { left: var(--bubble-x) !important; top: var(--bubble-y) !important; right: auto !important; bottom: auto !important; transition: left .22s ease, top .22s ease, transform .15s ease; }
+html.ui4 .assistant.is-minimized.is-dragging { transition: none; transform: scale(1.06); cursor: grabbing; }
+html.ui4 .assistant.is-minimized.is-dragging .as-head { cursor: grabbing; }
+.bubble-trash { position: fixed; z-index: 158; left: 50%; bottom: calc(max(18px, env(safe-area-inset-bottom)) + 10px); width: 56px; height: 56px; margin-left: -28px; display: grid; place-items: center; border-radius: 50%; background: var(--text); color: var(--surface-solid); box-shadow: 0 10px 28px rgba(0, 0, 0, .22); opacity: .82; pointer-events: none; transition: transform .14s ease, background .14s ease; }
+.bubble-trash[hidden] { display: none; }
+.bubble-trash .ui-icon { width: 22px; height: 22px; }
+.bubble-trash.is-over { transform: scale(1.2); background: #d92d20; color: #fff; opacity: 1; }
+@media (max-width: 700px) {
+  html.ui4 :is(.assistant:not(.is-minimized), .notes-window) .sheet-handle { position: relative; touch-action: none; user-select: none; -webkit-user-select: none; padding-top: 16px !important; }
+  html.ui4 :is(.assistant:not(.is-minimized), .notes-window) .sheet-handle::before { content: ""; position: absolute; top: 6px; left: 50%; width: 38px; height: 4px; margin-left: -19px; border-radius: 99px; background: var(--muted); opacity: .4; }
+  html.ui4 .assistant.is-tall:not(.is-minimized), html.ui4 .notes-window.is-tall { height: calc(100dvh - var(--paper-topbar) - 8px) !important; }
+}
+html.ui4 .toast.has-action { display: flex; align-items: center; gap: 14px; padding-right: 8px !important; }
+html.ui4 .toast.has-action.show { pointer-events: auto; }
+html.ui4 .toast button { min-height: 32px; padding: 0 12px; border: 0; border-radius: var(--r-pill); background: color-mix(in srgb, var(--surface-solid) 18%, transparent); color: inherit; font: inherit; font-weight: 700; white-space: nowrap; cursor: pointer; }
+html.ui4 .toast button:hover { background: color-mix(in srgb, var(--surface-solid) 30%, transparent); }
+/* Marcadores con nombre: renombrar y quitar junto a cada uno. */
+.bookmark-row { position: relative; }
+html.ui4 .sidebar .bookmark-row .bookmark { width: 100%; padding-right: 66px !important; }
+.bookmark-tools { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); display: flex; opacity: 0; transition: opacity .12s ease; }
+.bookmark-row:is(:hover, :focus-within) .bookmark-tools { opacity: 1; }
+.bookmark-tools button { width: 28px; height: 28px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 7px; background: transparent; color: var(--muted); cursor: pointer; }
+.bookmark-tools button:hover { background: var(--soft); color: var(--text); }
+.bookmark-tools .ui-icon { width: 14px; height: 14px; }
+@media (hover: none) {
+  .bookmark-tools { opacity: 1; }
+  .bookmark-tools button { width: 38px; height: 38px; }
+  html.ui4 .sidebar .bookmark-row .bookmark { padding-right: 84px !important; }
+}
+.page-printed { font-size: inherit; }
+@media (max-width: 700px) { .page-printed { display: none; } }
+html.ui4 .tts-controls { flex-wrap: wrap; }
+html.ui4 #ttsVoice { flex: 1 1 120px; min-width: 0; }
+@media (prefers-reduced-motion: reduce) { html.ui4 .assistant.is-minimized.is-moved { transition: none; } }
+/* Cerrada, la burbuja no puede seguir en pantalla por su display propio. */
+html.ui4 .assistant.is-minimized[hidden] { display: none !important; }
+/* El aviso no puede quedar detrás de la barra de lectura en voz alta. */
+html.ui4 .toast { z-index: 170; }
+html.ui4 body.tts-active .toast { bottom: max(230px, calc(env(safe-area-inset-bottom) + 230px)); }
