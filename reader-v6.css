@@ -1041,3 +1041,15 @@ canvas.page-detail { position: absolute; z-index: 0; display: block; max-width: 
   html.ui4 .palette-trigger-label, html.ui4 .palette-kbd { display: none !important; }
   html.ui4 .palette-tabs .palette-kbd { display: inline-block !important; }
 }
+
+/* ---- v12: añadir desde un enlace ---- */
+.lib-url { display: flex; gap: 8px; margin: 0 0 16px; }
+.lib-url[hidden] { display: none; }
+.lib-url input { flex: 1; min-width: 0; min-height: 44px; padding: 0 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-solid); color: var(--text); font: inherit; font-size: 15px; }
+.lib-url button { min-height: 44px; padding: 0 16px; border: 0; border-radius: 12px; background: var(--accent); color: #fff; font: 650 14px/1 inherit; cursor: pointer; }
+
+/* ---- v12: modo oscuro sin negativos ---- */
+/* Recortes del lienzo original sobre cada imagen: no se invierten. */
+.img-patches { position: absolute; inset: 0; pointer-events: none; }
+.img-patches canvas { position: absolute; display: block; }
+html:not([data-page-dark]) .img-patches { display: none; }

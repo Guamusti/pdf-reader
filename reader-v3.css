@@ -406,7 +406,7 @@ html.ui4 .footer.footer-minimized .right > :not(.footer-collapse) { display: non
 .zoom-menu > button:hover { background: var(--soft); }
 .zoom-menu strong { display: block; font-size: 13.5px; font-weight: 600; }
 .zoom-menu small { display: block; margin-top: 1px; color: var(--muted); font-size: 12px; }
-.zoom-check { width: 18px; color: var(--accent); }
+.zoom-check { flex: none; width: 18px; color: var(--accent); }
 .zoom-menu hr { margin: 6px 4px; border: 0; border-top: 1px solid var(--line); }
 .zoom-presets { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; padding: 2px; }
 .zoom-presets button { height: 32px; border: 0; border-radius: 8px; background: var(--soft); color: var(--text); font: 600 12.5px/1 inherit; font-variant-numeric: tabular-nums; cursor: pointer; }

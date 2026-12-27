@@ -2702,6 +2702,7 @@ function bindLibrary() {
     openLibraryMenu($("libraryAddMore"), [
       { heading: "Añadir a la biblioteca" },
       { label: "Documentos del ordenador…", icon: "file", run: () => $("fileInput").click() },
+      { label: "Desde un enlace o arXiv…", icon: "link", run: openLinkImport },
       { label: "Nuevo documento…", icon: "pen", run: () => createNewTextDocument(here) },
       ...(linkedFoldersSupported() ? [{ label: "Vincular carpeta del ordenador…", icon: "link", run: linkComputerFolder }] : []),
       ...(inLinked
@@ -2741,6 +2742,7 @@ function bindLibrary() {
   $("emptyLibraryBtn").onclick = openLibrary;
   if ($("sidebarEmpty")) $("sidebarEmpty").querySelector(".sidebar-empty-icon").innerHTML = iconSvg("library");
   document.querySelectorAll(".palette-input-icon").forEach((holder) => (holder.innerHTML = iconSvg("search")));
+  bindLinkImport();
   $("closeLibrary").onclick = closeLibrary;
   $("librarySearch").addEventListener("input", () => {
     ++libraryRenderToken;
@@ -5111,7 +5113,7 @@ async function showSnapshot(id, superseded) {
     $("facingWrap").hidden = true;
     $("emptyState").hidden = true;
     for (const layer of ["textLayer", "linkLayer", "annotationLayer"]) $(layer)?.replaceChildren();
-    $("canvasWrap").querySelectorAll(":scope > .xfa-host, :scope > .form-host").forEach((node) => node.remove());
+    $("canvasWrap").querySelectorAll(":scope > .xfa-host, :scope > .form-host, :scope > .img-patches").forEach((node) => node.remove());
     clearPageDetail($("canvasWrap"));
     const canvas = $("pdfCanvas");
     canvas.width = bitmap.width;
@@ -5441,6 +5443,7 @@ async function refineVisibleDetail() {
       Object.assign(canvas.style, { left: `${x0}px`, top: `${y0}px`, width: `${width}px`, height: `${height}px` });
       clearPageDetail(host);
       main.after(canvas);
+      applyImagePatches(host, pageNumber);
     } catch (error) {
       if (error?.name !== "RenderingCancelledException") console.warn("No se pudo afinar el detalle de la página", error);
       if (run !== detailRun) return;
@@ -5725,6 +5728,7 @@ async function renderFacingPage(token) {
       sizeTarget: wrap,
     }, token);
     if (resultado && !control.cancelled && currentBook) renderPageAnnotations($("facingAnnotationLayer"), facingNumber);
+    if (resultado && !control.cancelled) applyImagePatches(wrap, facingNumber);
   } catch (error) {
     if (error?.name !== "RenderingCancelledException") console.error("No se pudo renderizar la página enfrentada", error);
   } finally {
@@ -5836,6 +5840,7 @@ async function rescaleContinuousView() {
   container.querySelectorAll(".cont-page").forEach((slot) => continuousObserver?.observe(slot));
   holdContinuousSync();
   syncCurrentFromScroll(target);
+  alignCropScroll(false);
 }
 // El observador incluye un margen de precarga. En cada desplazamiento solo
 // se comprueba la geometría de esas pocas páginas, nunca el libro entero.
@@ -5945,6 +5950,7 @@ async function renderContinuousSlot(slot, control) {
     }
     if (viewMode !== "continuous") return;
     if (currentBook) renderPageAnnotations(slot.querySelector(".annotation-layer"), pageNumber);
+    applyImagePatches(slot, pageNumber);
     if (captureAreas().some((area) => area.page === pageNumber)) renderAreaMarks();
     if (board.data?.items.some((item) => item.source?.page === pageNumber)) renderBoardLinks();
     if (pendingSearchScroll && pendingSearchScroll.page === pageNumber && pendingSearchScroll.token === searchToken) {
@@ -6002,6 +6008,7 @@ function clearContinuousSlot(slot) {
   }
   slot.querySelector(".textLayer")?.replaceChildren();
   slot.querySelector(".link-layer")?.replaceChildren();
+  slot.querySelector(":scope > .img-patches")?.remove();
 }
 function markContinuousCurrent() {
   const container = $("continuousView");
@@ -6020,6 +6027,7 @@ function scrollToContinuousPage(pageNumber, options = {}) {
     // Durante un salto suave no se va marcando cada página por la que pasa.
     holdContinuousSync(smooth ? 900 : 250);
     $("viewer").scrollTo({ top: slot.offsetTop - 12, behavior: smooth ? "smooth" : "auto" });
+    alignCropScroll(false);
   }
 }
 // Actualiza el estado a partir de la página visible al hacer scroll (sin
@@ -6117,6 +6125,32 @@ function stepPage(direction) {
   if (currentBook?.kind === "epub") return stepEpubChapter(direction);
   const step = viewMode === "double" ? 2 : 1;
   renderPage(currentPage + direction * step);
+}
+function readingEdgeAt(clientX) {
+  if (!pdfDoc || reflowMode || viewMode === "continuous") return 0;
+  const rect = $("viewer").getBoundingClientRect();
+  const zone = Math.min(96, rect.width * 0.22);
+  return clientX < rect.left + zone ? -1 : clientX > rect.right - zone ? 1 : 0;
+}
+// «Avanzar» al tocar el borde: si la página ampliada sigue por debajo, baja
+// una pantalla; al llegar al final, pasa a la siguiente (y al retroceder, se
+// vuelve al final de la anterior para seguir leyendo de corrido).
+function advanceReading(direction) {
+  const viewer = $("viewer");
+  const step = Math.round(viewer.clientHeight * 0.85);
+  // Se mira la página, no el relleno del visor: si solo falta el margen de
+  // abajo, bajar unos píxeles sería un toque perdido.
+  const page = $("canvasWrap").getBoundingClientRect();
+  const view = viewer.getBoundingClientRect();
+  if (direction > 0 && page.bottom > view.bottom + 48) return viewer.scrollBy({ top: step, behavior: "smooth" });
+  if (direction < 0 && page.top < view.top - 48) return viewer.scrollBy({ top: -step, behavior: "smooth" });
+  if (direction > 0 && currentPage >= pdfDoc.numPages) return toast("Fin del documento");
+  if (direction < 0) {
+    if (currentPage <= 1) return;
+    const target = Math.max(1, currentPage - (viewMode === "double" ? 2 : 1));
+    return renderPage(target).then(() => viewer.scrollTo({ top: viewer.scrollHeight }));
+  }
+  stepPage(1);
 }
 // Re-dibuja la vista actual tras cambiar zoom, rotación o tamaño de ventana.
 function refreshCurrentView() {
@@ -6393,6 +6427,7 @@ function paletteActions() {
     { icon: "💾", title: "Guardar cambios del documento", keys: "guardar salvar disco editar", shortcut: ["Ctrl", "S"], when: codeWorkspace.active || htmlDraftDirty(), run: () => saveEditableDocument() },
     { icon: "⇄", title: "Buscar y reemplazar en el editor", keys: "reemplazar sustituir buscar codigo markdown", shortcut: ["Ctrl", "H"], when: codeWorkspace.active, run: () => codeWorkspace.editor?.openReplace() },
     { icon: "⌕", title: "Cambiar de documento reciente", keys: "abrir archivo rapido switcher documentos recientes carpeta", shortcut: ["Ctrl", "O"], run: () => openPalette("", "search") },
+    { icon: "↧", title: "Añadir desde un enlace o arXiv", keys: "url link descargar arxiv web enlace importar", run: () => { openLibrary(); openLinkImport(); } },
     { icon: "⤒", title: "Ir a la primera página", shortcut: ["Inicio"], when: hasPdf, run: () => jumpToPage(1) },
     { icon: "⤓", title: "Ir a la última página", shortcut: ["Fin"], when: hasPdf, run: () => jumpToPage(pdfDoc.numPages) },
     { icon: "⟲", title: "Volver a la vista anterior", shortcut: ["Alt", "←"], when: hasPdf && navBackStack.length > 0, run: navigateBack },
@@ -7665,6 +7700,7 @@ function renderZoomMenu() {
     ["auto", "Automático", "Ancho cómodo para leer"],
     ["width", "Ajustar al ancho", "Llena el ancho disponible"],
     ["page", "Página completa", "La página entera a la vista"],
+    ["crop", "Sin márgenes", "El texto llena el ancho, sin el blanco de los lados"],
   ];
   menu.innerHTML =
     modes.map(([mode, label, hint]) => `<button role="menuitemradio" aria-checked="${zoomMode === mode}" data-zoom-mode="${mode}"><span class="zoom-check">${zoomMode === mode ? iconSvg("check") : ""}</span><span><strong>${label}</strong><small>${hint}</small></span></button>`).join("") +
@@ -8510,6 +8546,7 @@ async function performPageRender(num, options = {}, requestId = pageRenderReques
     $("canvasWrap").style.height = `${viewport.height}px`;
     for (const layer of ["textLayer", "linkLayer", "annotationLayer"]) $(layer)?.replaceChildren();
     clearPageDetail($("canvasWrap"));
+    $("canvasWrap").querySelector(":scope > .img-patches")?.remove();
     showLoader(false);
   });
   try {
@@ -8544,6 +8581,8 @@ async function performPageRender(num, options = {}, requestId = pageRenderReques
   updatePageChrome();
   if (anchor) restoreZoomAnchor(anchor);
   else if (resetScroll) $("viewer").scrollTo({ top: 0, left: 0 });
+  if (!anchor) alignCropScroll(resetScroll);
+  applyImagePatches($("canvasWrap"), currentPage);
   await renderXfaLayer($("canvasWrap"), page, viewport);
   await renderFormLayer($("canvasWrap"), page, viewport);
   await renderTextLayer(page, viewport);
@@ -11259,6 +11298,114 @@ function bindLaunchQueue() {
     await addFiles(files.filter(Boolean));
   });
 }
+// ---- Añadir desde un enlace ----
+// Un artículo de arXiv (identificador, página o PDF) o cualquier enlace a un
+// PDF. Se descarga directamente desde el dispositivo; si la web no lo permite
+// (CORS), se explica cómo hacerlo a mano.
+function arxivIdFrom(text) {
+  const value = String(text || "").trim();
+  const match =
+    value.match(/arxiv\.org\/(?:abs|pdf|html)\/([a-z-]+(?:\.[A-Z]{2})?\/\d{7}|\d{4}\.\d{4,5})(?:v\d+)?/i) ||
+    value.match(/^(?:arxiv:\s*)?(\d{4}\.\d{4,5})(?:v\d+)?$/i) ||
+    value.match(/10\.48550\/arxiv\.(\d{4}\.\d{4,5})/i);
+  return match ? match[1] : "";
+}
+function urlFileName(url, type) {
+  try {
+    const last = decodeURIComponent(new URL(url).pathname.split("/").filter(Boolean).pop() || "");
+    if (/\.(pdf|epub|md)$/i.test(last)) return last;
+    if (last) return `${last}.${type === "application/epub+zip" ? "epub" : "pdf"}`;
+  } catch {}
+  return "documento.pdf";
+}
+async function importFromUrl(input) {
+  const raw = String(input || "").trim();
+  if (!raw) return null;
+  const arxiv = arxivIdFrom(raw);
+  let url = arxiv ? `https://arxiv.org/pdf/${arxiv}` : raw;
+  if (!arxiv && !/^https?:\/\//i.test(url)) {
+    if (/^[\w-]+(\.[\w-]+)+\/\S*/.test(url)) url = `https://${url}`;
+    else {
+      toast("Pega un enlace a un PDF o un identificador de arXiv (p. ej. 2004.05150)", 4200);
+      return null;
+    }
+  }
+  let host = url;
+  try {
+    host = new URL(url).hostname;
+  } catch {
+    toast("Ese enlace no es válido", 3200);
+    return null;
+  }
+  showLoader(true, "Descargando…", arxiv ? `arXiv:${arxiv}` : host);
+  let blob;
+  try {
+    const response = await fetch(url, { redirect: "follow" });
+    if (!response.ok) throw Object.assign(new Error(`HTTP ${response.status}`), { code: "http" });
+    blob = await response.blob();
+  } catch (error) {
+    showLoader(false);
+    console.warn("No se pudo descargar", url, error);
+    toast(error.code === "http" ? "No se pudo descargar: el enlace no responde o ya no existe" : "Esa web no deja descargar el PDF desde la app. Ábrelo en el navegador y compártelo o descárgalo y añádelo.", 5200);
+    return null;
+  }
+  const head = new Uint8Array(await blob.slice(0, 5).arrayBuffer());
+  const isPdf = String.fromCharCode(...head) === "%PDF-";
+  const isEpub = head[0] === 0x50 && head[1] === 0x4b && /epub/i.test(blob.type || url);
+  if (!isPdf && !isEpub) {
+    showLoader(false);
+    toast("Ese enlace no lleva a un PDF sino a una página web. Busca el enlace de descarga del PDF.", 5200);
+    return null;
+  }
+  // Título y autores: los de arXiv llegan por su DOI (DataCite, sin enviar
+  // nada más que el identificador).
+  let meta = null;
+  if (arxiv) {
+    try {
+      const response = await fetch(`https://doi.org/10.48550/arXiv.${arxiv}`, { headers: { Accept: "application/vnd.citationstyles.csl+json" } });
+      if (response.ok) meta = { ...metaFromCsl(await response.json()), arxiv, enriched: true };
+    } catch {}
+  }
+  const type = isPdf ? "application/pdf" : "application/epub+zip";
+  const title = meta?.title ? meta.title.replace(/[\\/:*?"<>|\n]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 140) : "";
+  const name = title ? `${title}.${isPdf ? "pdf" : "epub"}` : arxiv ? `arXiv ${arxiv}.pdf` : urlFileName(url, type);
+  showLoader(false);
+  const id = await addFile(new File([blob], name, { type }));
+  if (id) {
+    if (meta) setJSON(key(id, "citation"), meta);
+    kv.setItem(key(id, "source-url"), arxiv ? `https://arxiv.org/abs/${arxiv}` : url);
+  }
+  return id;
+}
+function openLinkImport() {
+  const form = $("libraryLinkForm");
+  form.hidden = false;
+  $("libraryLinkInput").value = "";
+  $("libraryLinkInput").focus();
+}
+function bindLinkImport() {
+  $("libraryLinkForm").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const value = $("libraryLinkInput").value;
+    if (!value.trim()) return;
+    $("libraryLinkForm").hidden = true;
+    if (await importFromUrl(value)) closeLibrary();
+  });
+  $("libraryLinkInput").addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      event.stopPropagation();
+      $("libraryLinkForm").hidden = true;
+    }
+  });
+  // Pegar un enlace con la biblioteca abierta (o sin documento) lo añade.
+  document.addEventListener("paste", async (event) => {
+    if (event.target.closest?.("input, textarea, [contenteditable]") || (currentBook && $("libraryPanel").hidden) || !$("palette").hidden) return;
+    const text = event.clipboardData?.getData("text") || "";
+    if (!/^\s*(https?:\/\/\S+|arxiv:\s*\d{4}\.\d{4,5}|\d{4}\.\d{4,5}(v\d+)?)\s*$/i.test(text)) return;
+    event.preventDefault();
+    if (await importFromUrl(text)) closeLibrary();
+  });
+}
 async function consumeSharedFiles() {
   const params = new URLSearchParams(location.search);
   if (!params.has("shared")) return;
@@ -11267,20 +11414,225 @@ async function consumeSharedFiles() {
   try {
     const cache = await caches.open("paper-share");
     const files = [];
+    const links = [];
     for (const request of await cache.keys()) {
       const response = await cache.match(request);
-      if (response) {
+      if (response?.headers.get("X-Shared-Url")) links.push(decodeURIComponent(response.headers.get("X-Shared-Url")));
+      else if (response) {
         const blob = await response.blob();
         files.push(new File([blob], decodeURIComponent(response.headers.get("X-File-Name") || "documento.pdf"), { type: blob.type || "application/pdf" }));
       }
       await cache.delete(request);
     }
     if (files.length) await addFiles(files);
+    else if (links.length) await importFromUrl(links[0]);
     else toast("No llegó ningún PDF compartido");
   } catch (error) {
     console.error("No se pudieron recibir los archivos compartidos", error);
     toast("No se pudieron recibir los archivos compartidos");
   }
+}
+
+// ---- Sin márgenes ----
+// Se mide dónde está de verdad el contenido (una miniatura de la página y sus
+// píxeles no blancos) y el zoom «Sin márgenes» hace que ese bloque llene el
+// ancho. Con los márgenes de un artículo, en un móvil es letra bastante mayor.
+const contentBoxCache = new Map();
+async function pageContentBox(pageNumber) {
+  const cacheKey = `${currentBook?.id}:${pageNumber}:${rotation}`;
+  if (contentBoxCache.has(cacheKey)) return contentBoxCache.get(cacheKey);
+  const page = await getCachedPage(pageNumber);
+  const base = page.getViewport({ scale: 1, rotation });
+  const viewport = page.getViewport({ scale: 240 / base.width, rotation });
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.ceil(viewport.width);
+  canvas.height = Math.ceil(viewport.height);
+  const context = canvas.getContext("2d", { willReadFrequently: true });
+  context.fillStyle = "#fff";
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  await page.render({ canvasContext: context, viewport }).promise;
+  const { data, width, height } = context.getImageData(0, 0, canvas.width, canvas.height);
+  const cols = new Uint16Array(width),
+    rows = new Uint16Array(height);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const i = (y * width + x) * 4;
+      if (data[i] * 0.3 + data[i + 1] * 0.59 + data[i + 2] * 0.11 < 228) {
+        cols[x]++;
+        rows[y]++;
+      }
+    }
+  }
+  // Dos píxeles oscuros como mínimo: una mota de escaneo no cuenta.
+  const first = (counts) => counts.findIndex((value) => value >= 2);
+  const last = (counts) => counts.length - 1 - [...counts].reverse().findIndex((value) => value >= 2);
+  const x0 = first(cols),
+    y0 = first(rows);
+  let box = { x: 0, y: 0, w: 1, h: 1 };
+  if (x0 >= 0 && y0 >= 0) {
+    const pad = 0.015;
+    const x = Math.max(0, x0 / width - pad),
+      y = Math.max(0, y0 / height - pad);
+    box = { x, y, w: Math.min(1, (last(cols) + 1) / width + pad) - x, h: Math.min(1, (last(rows) + 1) / height + pad) - y };
+  }
+  touchCache(contentBoxCache, cacheKey, box, 300);
+  return box;
+}
+// Unión con las páginas vecinas: el encuadre no salta de una página a otra
+// aunque una tenga una figura algo más ancha.
+async function cropBox(pageNumber = currentPage) {
+  const pages = [pageNumber, pageNumber + 1, pageNumber - 1].filter((p) => p >= 1 && p <= pdfDoc.numPages);
+  const boxes = await Promise.all(pages.map((p) => pageContentBox(p).catch(() => ({ x: 0, y: 0, w: 1, h: 1 }))));
+  const x = Math.min(...boxes.map((b) => b.x)),
+    y = Math.min(...boxes.map((b) => b.y));
+  return { x, y, w: Math.max(...boxes.map((b) => b.x + b.w)) - x, h: Math.max(...boxes.map((b) => b.y + b.h)) - y };
+}
+// Desplaza la vista para que el contenido empiece en el borde izquierdo (y,
+// al cambiar de página, en el borde superior).
+async function alignCropScroll(resetTop = false) {
+  if (zoomMode !== "crop" || reflowMode || !pdfDoc) return;
+  const page = currentPage;
+  const box = await cropBox(page);
+  if (zoomMode !== "crop" || page !== currentPage) return;
+  const viewer = $("viewer");
+  const target = viewMode === "continuous" ? $("continuousView").children[page - 1] : $("canvasWrap");
+  if (!target) return;
+  const r = target.getBoundingClientRect(),
+    v = viewer.getBoundingClientRect();
+  const style = getComputedStyle(viewer);
+  viewer.scrollLeft += r.left + box.x * r.width - (v.left + parseFloat(style.paddingLeft || 0));
+  if (resetTop && viewMode !== "continuous") viewer.scrollTop += r.top + box.y * r.height - (v.top + 8);
+}
+
+// ---- Modo oscuro sin negativos ----
+// Los tonos oscuros invierten la página con un filtro (instantáneo y fiel con
+// el texto), pero las fotos y figuras quedaban en negativo. Se localizan las
+// imágenes en la lista de operaciones de la página y encima de cada una se
+// pone un recorte del lienzo original, sin invertir.
+const pageImageCache = new WeakMap();
+async function pageImageRects(page) {
+  if (pageImageCache.has(page)) return pageImageCache.get(page);
+  const { OPS, Util } = pdfjsLib;
+  const list = await page.getOperatorList();
+  const rects = [];
+  let ctm = [1, 0, 0, 1, 0, 0];
+  const stack = [];
+  for (let i = 0; i < list.fnArray.length; i++) {
+    const fn = list.fnArray[i],
+      args = list.argsArray[i];
+    if (fn === OPS.save) stack.push(ctm);
+    else if (fn === OPS.restore) ctm = stack.pop() || ctm;
+    else if (fn === OPS.transform) ctm = Util.transform(ctm, args);
+    else if (fn === OPS.paintFormXObjectBegin) {
+      stack.push(ctm);
+      if (Array.isArray(args?.[0]) || ArrayBuffer.isView(args?.[0])) ctm = Util.transform(ctm, Array.from(args[0]));
+    } else if (fn === OPS.paintFormXObjectEnd) ctm = stack.pop() || ctm;
+    else if (fn === OPS.paintImageXObject || fn === OPS.paintInlineImageXObject) {
+      // La imagen ocupa el cuadrado unidad bajo la matriz actual.
+      const corners = [[0, 0], [1, 0], [0, 1], [1, 1]].map((p) => Util.applyTransform(p, ctm));
+      const xs = corners.map((p) => p[0]),
+        ys = corners.map((p) => p[1]);
+      rects.push([Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]);
+    }
+  }
+  // Una imagen que ocupa casi toda la página es un escaneo o un fondo: esa sí
+  // debe oscurecerse con el resto.
+  const [vx0, vy0, vx1, vy1] = page.view;
+  const pageArea = (vx1 - vx0) * (vy1 - vy0);
+  const useful = rects.filter((r) => {
+    const area = (r[2] - r[0]) * (r[3] - r[1]);
+    return area > pageArea * 0.002 && area < pageArea * 0.6;
+  });
+  pageImageCache.set(page, useful);
+  return useful;
+}
+// Un esquema o una gráfica en blanco y negro se lee mejor oscurecido, como el
+// texto: solo se conservan las imágenes con color o con poco blanco.
+function isLineArt(patch) {
+  const probe = document.createElement("canvas");
+  probe.width = probe.height = 32;
+  const context = probe.getContext("2d", { willReadFrequently: true });
+  context.drawImage(patch, 0, 0, 32, 32);
+  const { data } = context.getImageData(0, 0, 32, 32);
+  let white = 0, color = 0;
+  for (let i = 0; i < data.length; i += 4) {
+    const max = Math.max(data[i], data[i + 1], data[i + 2]);
+    if (max - Math.min(data[i], data[i + 1], data[i + 2]) > 40) color++;
+    else if (max > 225) white++;
+  }
+  return white > 1024 * 0.55 && color < 1024 * 0.03;
+}
+const PATCH_PIXELS = 4_000_000;
+let patchRun = 0;
+async function applyImagePatches(host, pageNumber) {
+  if (!host) return;
+  const run = String(++patchRun);
+  host.dataset.patchRun = run;
+  const old = host.querySelector(":scope > .img-patches");
+  const dark = document.documentElement.hasAttribute("data-page-dark");
+  // Los de esta misma página se quedan hasta tener los nuevos (al ampliar no
+  // parpadean); los de otra sobran ya.
+  if (old && (!dark || !pdfDoc || old.dataset.page !== `${currentBook?.id}:${pageNumber}:${rotation}`)) old.remove();
+  if (!dark || !pdfDoc) return;
+  const doc = pdfDoc;
+  const canvas = host.querySelector(":scope > canvas:not(.page-detail)");
+  // En un plano que tarda segundos en dibujarse no compensa recorrerlo otra vez.
+  if (!canvas?.width || lastRenderMs > 1500) return;
+  try {
+    const page = await getCachedPage(pageNumber);
+    const rects = await pageImageRects(page);
+    if (host.dataset.patchRun !== run || doc !== pdfDoc || !canvas.isConnected || !canvas.width) return;
+    const viewport = page.getViewport({ scale: 1, rotation });
+    const detail = host.querySelector(":scope > canvas.page-detail");
+    const hostBox = host.getBoundingClientRect();
+    const detailBox = detail?.width ? detail.getBoundingClientRect() : null;
+    const ratio = canvas.width / viewport.width;
+    const sharp = detailBox && hostBox.width ? Math.max(ratio, (detail.width / detailBox.width) * (hostBox.width / viewport.width)) : ratio;
+    const layer = document.createElement("div");
+    layer.className = "img-patches";
+    layer.dataset.page = `${currentBook?.id}:${pageNumber}:${rotation}`;
+    layer.setAttribute("aria-hidden", "true");
+    for (const rect of rects) {
+      const [x1, y1, x2, y2] = viewport.convertToViewportRectangle(rect);
+      const left = Math.max(0, Math.min(x1, x2)),
+        top = Math.max(0, Math.min(y1, y2));
+      const width = Math.min(viewport.width, Math.max(x1, x2)) - left,
+        height = Math.min(viewport.height, Math.max(y1, y2)) - top;
+      if (width < 4 || height < 4) continue;
+      const density = Math.min(sharp, Math.sqrt(PATCH_PIXELS / (width * height)));
+      const patch = document.createElement("canvas");
+      patch.width = Math.max(1, Math.round(width * density));
+      patch.height = Math.max(1, Math.round(height * density));
+      const context = patch.getContext("2d");
+      context.drawImage(canvas, left * ratio, top * ratio, width * ratio, height * ratio, 0, 0, patch.width, patch.height);
+      if (isLineArt(patch)) {
+        patch.width = 0;
+        continue;
+      }
+      // Con la página ampliada, el repaso nítido de la zona visible va encima.
+      if (detailBox) {
+        const unit = (viewport.width / hostBox.width) * density;
+        context.drawImage(detail, (detailBox.left - hostBox.left) * unit - left * density, (detailBox.top - hostBox.top) * unit - top * density, detailBox.width * unit, detailBox.height * unit);
+      }
+      // En porcentajes: al ampliar con los dedos se estira con la página.
+      Object.assign(patch.style, { left: `${(left / viewport.width) * 100}%`, top: `${(top / viewport.height) * 100}%`, width: `${(width / viewport.width) * 100}%`, height: `${(height / viewport.height) * 100}%` });
+      layer.append(patch);
+    }
+    host.querySelector(":scope > .img-patches")?.remove();
+    if (layer.childElementCount) (detail || canvas).after(layer);
+  } catch (error) {
+    console.warn("No se pudieron conservar las imágenes en modo oscuro", error);
+  }
+}
+// Al pasar a un tono oscuro (o salir de él) se rehacen en las páginas dibujadas.
+function refreshImagePatches() {
+  if (!pdfDoc) return;
+  if (!$("canvasWrap").hidden) applyImagePatches($("canvasWrap"), currentPage);
+  if (!$("facingWrap").hidden) applyImagePatches($("facingWrap"), currentPage + 1);
+  document.querySelectorAll("#continuousView .cont-page").forEach((slot) => {
+    if (continuousRendered.has(Number(slot.dataset.page))) applyImagePatches(slot, Number(slot.dataset.page));
+    else slot.querySelector(":scope > .img-patches")?.remove();
+  });
 }
 
 // ---- Modos de zoom ----
@@ -11303,6 +11655,10 @@ async function computeZoomForMode(mode, pageNumber = currentPage) {
   const pageScale = Math.min(widthScale, availableHeight / base.height);
   let next = widthScale;
   if (mode === "page") next = pageScale;
+  else if (mode === "crop") {
+    const box = await cropBox(pageNumber);
+    next = (availableWidth - (pages - 1) * 14) / pages / (base.width * Math.max(0.2, box.w));
+  }
   else if (mode === "auto") {
     next = base.width > base.height
       ? pageScale
@@ -11370,7 +11726,7 @@ function updateZoomLabel() {
   const label = $("zoomLabel");
   if (!label) return;
   const percent = Math.round(scale * 100);
-  const modeName = { auto: "Automático", width: "Ajustado al ancho", page: "Página completa" }[zoomMode];
+  const modeName = { auto: "Automático", width: "Ajustado al ancho", page: "Página completa", crop: "Sin márgenes" }[zoomMode];
   label.textContent = `${percent}%`;
   label.title = `Zoom ${percent}%${modeName ? ` · ${modeName}` : ""} · pulsa para elegir`;
   label.setAttribute("aria-label", label.title);
@@ -17760,7 +18116,10 @@ $("viewer").addEventListener("pointerup", (event) => {
   // Ni el que detiene un desplazamiento con inercia: en el móvil se tocaba
   // para frenar el scroll y la cabecera desaparecía sin querer.
   if (touch && viewerScrolledAt > tap.time - 250) return;
-  const zoomable = touch && Boolean(pdfDoc) && !reflowMode && !presentationMode;
+  // Con el dedo, los bordes pasan página (como en un lector de libros); el
+  // centro muestra u oculta la interfaz y, con dos toques, amplía.
+  const edge = touch && !presentationMode ? readingEdgeAt(event.clientX) : 0;
+  const zoomable = touch && Boolean(pdfDoc) && !reflowMode && !presentationMode && !edge;
   const earlier = lastPageTap;
   lastPageTap = null;
   if (zoomable && earlier && performance.now() - earlier.time < 330 && Math.hypot(event.clientX - earlier.x, event.clientY - earlier.y) < 36) {
@@ -17783,6 +18142,7 @@ $("viewer").addEventListener("pointerup", (event) => {
       stepPage(event.clientX < rect.left + rect.width / 2 ? -1 : 1);
       return;
     }
+    if (edge) return advanceReading(edge);
     const toggle = () => setReaderChromeHidden(!document.body.classList.contains("reader-chrome-hidden"));
     if (!zoomable) toggle();
     else if (lastPageTap === pageTap) pageTap.timer = setTimeout(toggle, 270);
@@ -18284,7 +18644,9 @@ function updatePageColor() {
   // Tonos oscuros: la página se invierte. El personalizado lo es si su fondo es oscuro.
   const custom = customPaper();
   root.style.setProperty("--custom-page-color", custom.bg);
+  const wasDark = root.hasAttribute("data-page-dark");
   root.toggleAttribute("data-page-dark", ["quiet", "graphite", "night", "night-warm"].includes(pageColor) || (pageColor === "custom" && colorIsDark(custom.bg)));
+  if (wasDark !== root.hasAttribute("data-page-dark")) refreshImagePatches();
   document.querySelectorAll("[data-page-color]").forEach((button) => {
     button.classList.toggle("active", button.dataset.pageColor === pageColor);
     button.setAttribute("aria-pressed", String(button.dataset.pageColor === pageColor));
@@ -18890,7 +19252,10 @@ document.addEventListener(
     const pannedSideways = Math.abs(viewer.scrollLeft - start.scrollLeft) > 2;
     const selection = window.getSelection();
     if (Math.abs(dx) < 90 || Math.abs(dx) < Math.abs(dy) * 2 || performance.now() - start.time > 900) return;
-    if (canPanSideways || pannedSideways) return;
+    // «Sin márgenes»: lo que sobra a los lados es blanco, así que deslizar pasa
+    // página igual que con la página entera.
+    if (zoomMode === "crop") alignCropScroll(false);
+    else if (canPanSideways || pannedSideways) return;
     if (selection && !selection.isCollapsed) return;
     stepPage(dx < 0 ? 1 : -1);
   },

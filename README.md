@@ -165,6 +165,13 @@ Incluye:
 - **Pegar un archivo** copiado (`Ctrl/⌘ + V`) lo añade a la biblioteca.
 - **La pregunta a medio escribir** al asistente se guarda con cada documento.
 
+### Novedades v20: leer con menos estorbos
+
+- **Añadir desde un enlace o arXiv** (biblioteca → «Añadir ▾», pegando el enlace o compartiéndolo con la app): basta el identificador (`2004.05150`). Se descarga directamente en el dispositivo y los de arXiv llegan con título y autores (doi.org). Si la web no permite descargarlo desde otra página, se explica.
+- **Zoom «Sin márgenes»** (menú del zoom): mide dónde está el contenido y lo amplía hasta llenar el ancho. Deslizar sigue pasando página.
+- **Tocar los bordes** de la página con el dedo avanza o retrocede; si la página ampliada sigue por debajo, primero baja una pantalla. El centro muestra u oculta los controles y, con dos toques, amplía.
+- **Fotos y figuras en color sin negativo** en los tonos oscuros. Las páginas escaneadas y los esquemas en blanco y negro se oscurecen con el texto.
+
 ### Pruebas
 
 ```bash

@@ -94,5 +94,19 @@ export default async function globalSetup() {
   });
   await page.setContent(`<body style="margin:0"><img src="${image}" style="width:210mm;height:296mm;display:block"></body>`);
   await writeFile(`${FIXTURES}/scan.pdf`, await page.pdf({ format: "A4", margin: { top: 0, bottom: 0, left: 0, right: 0 } }));
+  // Artículo con márgenes muy anchos (columna estrecha centrada) y una foto
+  // roja, para «Sin márgenes» y el modo oscuro que no invierte las imágenes.
+  const photo = await page.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 300;
+    canvas.height = 200;
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#d02020";
+    ctx.fillRect(0, 0, 300, 200);
+    return canvas.toDataURL("image/png");
+  });
+  const column = `<p>Margins are wide on purpose. ${"The quick brown fox jumps over the lazy dog. ".repeat(40)}</p>`;
+  await page.setContent(`<body style="margin:0;font-family:serif;font-size:13px"><div style="width:360px;margin:0 auto;padding-top:120px">${column}<img src="${photo}" style="width:300px;height:200px;display:block;margin:20px auto"></div><div style="page-break-before:always;width:360px;margin:0 auto;padding-top:120px">${column}</div></body>`);
+  await writeFile(`${FIXTURES}/margins.pdf`, await page.pdf({ format: "A4", margin: { top: 0, bottom: 0, left: 0, right: 0 } }));
   await browser.close();
 }
