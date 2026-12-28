@@ -11,6 +11,9 @@ import { toBase64, fromBase64, randomBytes, sha256Hex } from "./storage.js?v=2";
 export const PART_SIZE = 3.5 * 1024 * 1024;
 export const MAX_ROOM_FILE = 59 * 1024 * 1024;
 const MAX_CIPHER = 390_000;
+export const MAX_CHAT_TEXT = 2000;
+const CHAT_KEPT = 500; // mensajes que se guardan en el dispositivo
+const isChat = (id) => id.startsWith("chat:");
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 const toUrl = (bytes) => toBase64(bytes).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
@@ -89,6 +92,18 @@ export function validMark(id, raw, pages = Infinity) {
   })).filter((stroke) => stroke.p.length);
   if (strokes.length) mark.ink = { h: number(raw.ink.h, 0.2, 6) ?? 0.5, strokes };
   return mark;
+}
+
+export function validChat(id, raw, pages = Infinity) {
+  if (!/^chat:[\w-]{1,40}$/.test(id) || !raw || typeof raw !== "object" || typeof raw.x !== "string" || !raw.x.trim()) return null;
+  return {
+    id,
+    n: (typeof raw.n === "string" && raw.n.trim().slice(0, 40)) || "Alguien",
+    x: raw.x.trim().slice(0, MAX_CHAT_TEXT),
+    p: Number.isInteger(raw.p) && raw.p >= 1 && raw.p <= pages ? raw.p : 0,
+    at: number(raw.at, 0, 1e14) ?? 0,
+    by: typeof raw.by === "string" ? raw.by.slice(0, 24) : "",
+  };
 }
 
 // ---- Combinar cambios ----
@@ -198,13 +213,24 @@ export async function closeRoom(api, keys) {
 // `state` se guarda en el dispositivo: { id, v, e, o, since, items, private }.
 //   items[id] = { s: versión, m: marca acordada (null si se borró) }
 //   private   = marcas que se quedan solo aquí
+//   chat      = mensajes recibidos, en orden: { id, s: versión, n, x, p, at, by }
+//   outbox    = mensajes propios que aún no han llegado al servidor
+//   me        = quién soy en esta sala (para distinguir mis mensajes)
 // `host` es la app: { getMarks, setMarks(marks, changes), save, name, page, pages,
-//   onStatus, onPeople, onNotice }.
+//   onStatus, onPeople, onNotice, onChat(nuevos, enVivo) }.
 export class RoomConnection {
   constructor(api, state, host) {
     this.api = api;
     this.state = state;
     this.host = host;
+    state.me ||= toUrl(randomBytes(9));
+    state.outbox ||= [];
+    // Sesión de antes de que hubiera chat: se pide todo otra vez, por si una
+    // versión anterior ya pasó de largo algún mensaje.
+    if (!state.chat) {
+      state.chat = [];
+      state.since = 0;
+    }
     this.status = "connecting";
     this.people = new Map();
     this.canEdit = Boolean(state.e);
@@ -346,7 +372,8 @@ export class RoomConnection {
       const seqs = [];
       for (const [id, seq] of message.ok) {
         seqs.push(seq);
-        if (sent.has(id) && seq > (this.state.items[id]?.s || 0)) this.state.items[id] = { s: seq, m: sent.get(id) };
+        if (isChat(id)) sent.has(id) && this.addChat({ ...sent.get(id), id, s: seq });
+        else if (sent.has(id) && seq > (this.state.items[id]?.s || 0)) this.state.items[id] = { s: seq, m: sent.get(id) };
       }
       if (message.choques.length) await this.apply(message.choques);
       if (this.socket !== socket) return;
@@ -354,8 +381,15 @@ export class RoomConnection {
       this.advance(seqs);
       this.host.save();
       const answered = new Set([...message.ok, ...message.choques].map(([id]) => id));
-      if (message.llena) for (const id of sent.keys()) if (!answered.has(id)) this.setPrivate(id, true);
-      if (message.llena) this.host.onNotice?.("La sesión está llena: las últimas marcas se quedan solo en este dispositivo");
+      if (message.llena)
+        for (const id of sent.keys()) {
+          if (answered.has(id)) continue;
+          const mine = this.state.outbox.find((item) => item.id === id);
+          if (mine) mine.failed = true;
+          else this.setPrivate(id, true);
+        }
+      if (message.llena) this.host.onNotice?.("La sesión está llena: lo último se queda solo en este dispositivo");
+      if ([...sent.keys()].some(isChat)) this.host.onChat?.([], true);
       const waiting = this.queue.splice(0);
       for (const item of waiting) await this.receiveItems(item);
       if (!message.llena) this.push();
@@ -383,7 +417,14 @@ export class RoomConnection {
   }
   async apply(items) {
     const incoming = [];
+    const messages = [];
     for (const [id, seq, cipher] of items) {
+      if (isChat(id)) {
+        const data = cipher && (await unsealJson(this.secrets.cipher, cipher, `${this.state.id}|marca|${id}`).catch(() => null));
+        const message = validChat(id, data, this.host.pages());
+        if (message && !this.ended && this.addChat({ ...message, s: seq }) && message.by !== this.state.me) messages.push(message);
+        continue;
+      }
       if (seq <= (this.state.items[id]?.s || 0)) continue;
       let theirs = null;
       if (cipher) {
@@ -395,7 +436,9 @@ export class RoomConnection {
       }
       incoming.push([id, seq, theirs]);
     }
-    if (!incoming.length || this.ended) return;
+    if (this.ended) return;
+    if (items.some(([id]) => isChat(id))) this.host.onChat?.(messages, this.synced);
+    if (!incoming.length) return;
     const marks = new Map(this.host.getMarks().map((mark) => [mark.id, mark]));
     const changes = [];
     for (const [id, seq, theirs] of incoming) {
@@ -419,6 +462,28 @@ export class RoomConnection {
       changes.push({ id, before: mine, after: result });
     }
     if (changes.length) this.host.setMarks([...marks.values()], changes);
+  }
+  // ---- Chat ----
+  // Los mensajes viajan como un elemento más, cifrados igual, pero no cambian.
+  addChat(message) {
+    const { chat, outbox } = this.state;
+    const waiting = outbox.findIndex((item) => item.id === message.id);
+    if (waiting >= 0) outbox.splice(waiting, 1);
+    if (chat.some((item) => item.id === message.id)) return false;
+    chat.push(message);
+    chat.sort((a, b) => a.s - b.s);
+    if (chat.length > CHAT_KEPT) chat.splice(0, chat.length - CHAT_KEPT);
+    return true;
+  }
+  sendChat(text) {
+    const id = `chat:${Date.now().toString(36)}-${toUrl(randomBytes(6))}`;
+    const message = validChat(id, { n: this.host.name(), x: text, p: this.host.page(), at: Date.now(), by: this.state.me });
+    if (!message) return false;
+    this.state.outbox.push(message);
+    this.host.save();
+    this.host.onChat?.([], true);
+    this.push();
+    return true;
   }
   setPrivate(id, on) {
     const list = this.state.private;
@@ -464,6 +529,7 @@ export class RoomConnection {
       this.host.setMarks([...marks.values()], restore);
       this.host.onNotice?.("En esta sesión solo puedes ver las marcas de los demás; las tuyas se quedan en tu dispositivo");
     }
+    for (const message of this.state.outbox) if (!message.failed) ops.push([message.id, 0, message]);
     if (!ops.length) return this.host.save();
     const socket = this.socket;
     const sent = new Map();
@@ -488,6 +554,6 @@ export class RoomConnection {
     this.send({ t: "cambios", ops: payload });
   }
   hasPending() {
-    return this.canEdit && this.pending().ops.length > 0;
+    return this.state.outbox.length > 0 || (this.canEdit && this.pending().ops.length > 0);
   }
 }

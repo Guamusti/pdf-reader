@@ -15,7 +15,7 @@ import {
   encryptBackupBlob,
   decryptBackupBlob,
 } from "./storage.js?v=2";
-import { RoomConnection, RoomError, MAX_ROOM_FILE, newRoomKeys, roomLink, parseRoomLink, createRoom, roomInfo, downloadRoomFile, closeRoom, mergeText, noteIsEmpty } from "./salas.js?v=1";
+import { RoomConnection, RoomError, MAX_ROOM_FILE, newRoomKeys, roomLink, parseRoomLink, createRoom, roomInfo, downloadRoomFile, closeRoom, mergeText, noteIsEmpty, MAX_CHAT_TEXT } from "./salas.js?v=2";
 import { folderSyncSupported, openSyncFolder, syncFolder } from "./sync.js?v=3";
 import { openEpub, cleanChapter, chapterAnchor, resolvePath, mediaTypeFor } from "./epub.js?v=2";
 import { isHtmlFile, decodeHtml, encodeHtml, htmlEncoding, htmlTitle, originalHtmlDocument, looksScriptRendered, FRAME_SANDBOX, validHtmlStorage } from "./html-doc.js?v=6";
@@ -6459,6 +6459,7 @@ function paletteActions() {
     { icon: "✎", title: "Nota en un punto de la página", keys: "post-it adhesiva comentario pegar anclar", shortcut: ["N"], when: hasPdf && !reflowMode, run: () => setStickyPlacement(true) },
     { icon: "✎", title: "Nuevo apunte de esta página", keys: "nota escribir mano lapiz cuaderno", when: hasDoc, run: () => createPageNote() },
     { icon: "▥", title: $("notebookPanel").hidden ? "Abrir notas" : "Cerrar notas", keys: "apuntes cuaderno notas pagina resumen", shortcut: ["C"], when: hasDoc, run: toggleNotebook },
+    { icon: "✉", title: "Chat de la sesión de «Leer juntos»", keys: "mensajes hablar escribir conversacion chat leer juntos", when: Boolean(room), run: () => openRoomChat({ focus: true }) },
     { icon: "▥", title: "Nota del documento", keys: "resumen general apuntes", when: hasDoc, run: () => openNotebook("doc") },
     { icon: "▭", title: rulerOn ? "Quitar la regla de lectura" : "Regla de lectura (foco en una franja)", keys: "guia foco concentracion dislexia linea", shortcut: ["G"], when: hasDoc, run: () => setReadingRuler(!rulerOn) },
     { icon: "⇣", title: autoScroll.on ? "Detener el desplazamiento automático" : "Desplazamiento automático", keys: "autoscroll teleprompter scroll", shortcut: ["A"], when: hasDoc, run: () => setAutoScroll(!autoScroll.on) },
@@ -7637,6 +7638,7 @@ const ICONS = {
   image: '<rect x="3.5" y="5" width="17" height="14" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="m5 17 5-4.5 3.5 3 2.5-2 3.5 3.5"/>',
   keyboard: '<rect x="2.5" y="6" width="19" height="12" rx="2"/><path d="M6.5 10h.01M10 10h.01M13.5 10h.01M17 10h.01M7 14h10"/>',
   command: '<path d="M9 9h6v6H9z"/><path d="M9 9V6.5A2.5 2.5 0 1 0 6.5 9H9M15 9V6.5A2.5 2.5 0 1 1 17.5 9H15M9 15v2.5A2.5 2.5 0 1 1 6.5 15H9M15 15v2.5a2.5 2.5 0 1 0 2.5-2.5H15"/>',
+  chat: '<path d="M20.5 11.5a7.5 7.5 0 0 1-7.5 7.5H5l-1.5 2v-9.5A7.5 7.5 0 0 1 11 4h2a7.5 7.5 0 0 1 7.5 7.5Z"/><path d="M8.5 10h7M8.5 13.5h4.5"/>',
   send: '<path d="M12 19V5"/><path d="m5 12 7-7 7 7"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   fitWidth: '<path d="M3 5v14M21 5v14"/><path d="m7 12 3-3M7 12l3 3M7 12h10m0 0-3-3m3 3-3 3"/>',
@@ -12995,6 +12997,7 @@ function roomLoadDocument() {
         renderRoom();
       },
       onNotice: (text) => room === joined && toast(text, 4500),
+      onChat: (messages, live) => room === joined && roomChatArrived(messages, live),
     });
     room = joined;
     roomLastActivity = Date.now();
@@ -13119,6 +13122,7 @@ const ROOM_STATUS = {
 function renderRoom() {
   const chip = $("roomChip");
   chip.hidden = !room;
+  syncRoomChat();
   if (!room) return;
   const { connection } = room;
   const people = [...connection.people.values()];
@@ -13151,6 +13155,7 @@ function openRoomPanel() {
       view: () => sendRoomLink(false),
       name: renameRoomUser,
       mine: shareMyMarks,
+      chat: () => (panel.remove(), openRoomChat({ focus: true })),
       leave: leaveRoom,
       end: endRoom,
     })[button.dataset.room]?.();
@@ -13172,8 +13177,173 @@ function renderRoomPanel(panel) {
   const send = navigator.share && document.body.classList.contains("is-mobile") ? "Enviar" : "Copiar";
   const linkRow = (id, title, hint) => `<div class="room-link"><span><strong>${title}</strong><small>${hint}</small></span><button type="button" class="${id === "edit" ? "is-primary" : ""}" data-room="${id}" aria-label="${send} el enlace: ${title}">${iconSvg(send === "Enviar" ? "share" : "copy")}${send}</button></div>`;
   const me = roomUserName() || "Tú";
-  panel.innerHTML = `<div class="lib-dialog-card" role="dialog" aria-modal="true" aria-label="Leer juntos"><header class="room-head"><strong>Leer juntos</strong><button type="button" class="btn icon" data-room="close" aria-label="Cerrar">${iconSvg("close")}</button></header>${connection.status === "online" ? "" : `<p class="room-status" role="status">${ROOM_STATUS[connection.status] || ""}</p>`}<div class="room-people"><div class="room-person">${roomAvatar(me)}<span><strong>${escapeHtml(me)}</strong><small>Tú${connection.canEdit ? "" : " · solo ver"}</small></span><button type="button" data-room="name">Cambiar nombre</button></div>${people.map((person) => `<div class="room-person">${roomAvatar(person.name)}<span><strong>${escapeHtml(person.name)}</strong><small>Página ${person.page}</small></span><button type="button" data-room-page="${person.page}">Ir a su página</button></div>`).join("")}${connection.status === "online" && !people.length ? '<p class="room-hint">Ahora no hay nadie más. Quien entre después verá todo lo compartido.</p>' : ""}</div><div class="room-links"><div class="label">Invitar</div>${state.e ? linkRow("edit", "Pueden anotar", "Marcas y notas de todos, al momento") : ""}${linkRow("view", "Solo ver", "Ven lo compartido, sin cambiarlo")}<p class="room-hint">Cualquiera que tenga el enlace puede entrar.</p></div>${mine ? `<button type="button" class="room-row" data-room="mine">${iconSvg("share")}<span>Compartir también ${mine === 1 ? "tu marca privada" : `tus ${mine} marcas privadas`}</span></button>` : ""}<div class="room-foot"><button type="button" data-room="leave">Salir de la sesión</button>${state.o ? '<button type="button" class="is-danger" data-room="end">Cerrarla para todos</button>' : ""}</div></div>`;
+  panel.innerHTML = `<div class="lib-dialog-card" role="dialog" aria-modal="true" aria-label="Leer juntos"><header class="room-head"><strong>Leer juntos</strong><button type="button" class="btn icon" data-room="close" aria-label="Cerrar">${iconSvg("close")}</button></header>${connection.status === "online" ? "" : `<p class="room-status" role="status">${ROOM_STATUS[connection.status] || ""}</p>`}<div class="room-people"><div class="room-person">${roomAvatar(me)}<span><strong>${escapeHtml(me)}</strong><small>Tú${connection.canEdit ? "" : " · solo ver"}</small></span><button type="button" data-room="name">Cambiar nombre</button></div>${people.map((person) => `<div class="room-person">${roomAvatar(person.name)}<span><strong>${escapeHtml(person.name)}</strong><small>Página ${person.page}</small></span><button type="button" data-room-page="${person.page}">Ir a su página</button></div>`).join("")}${connection.status === "online" && !people.length ? '<p class="room-hint">Ahora no hay nadie más. Quien entre después verá todo lo compartido.</p>' : ""}</div><button type="button" class="room-row" data-room="chat">${iconSvg("chat")}<span>Abrir el chat</span>${roomUnread() ? `<b class="room-unread">${roomUnread()} sin leer</b>` : ""}</button><div class="room-links"><div class="label">Invitar</div>${state.e ? linkRow("edit", "Pueden anotar", "Marcas y notas de todos, al momento") : ""}${linkRow("view", "Solo ver", "Ven lo compartido, sin cambiarlo")}<p class="room-hint">Cualquiera que tenga el enlace puede entrar.</p></div>${mine ? `<button type="button" class="room-row" data-room="mine">${iconSvg("share")}<span>Compartir también ${mine === 1 ? "tu marca privada" : `tus ${mine} marcas privadas`}</span></button>` : ""}<div class="room-foot"><button type="button" data-room="leave">Salir de la sesión</button>${state.o ? '<button type="button" class="is-danger" data-room="end">Cerrarla para todos</button>' : ""}</div></div>`;
   if (focused) panel.querySelector(`[data-room="${focused}"]`)?.focus();
+}
+// ---- Chat de la sesión ----
+// Tercera pestaña del panel derecho; en el móvil, una hoja inferior. Cada
+// mensaje recuerda en qué página estaba quien lo escribió.
+const chatDrafts = new Map();
+let chatRoom = "";
+function roomUnread() {
+  if (!room) return 0;
+  const { chat, chatRead = 0, me } = room.state;
+  return chat.filter((message) => message.s > chatRead && message.by !== me).length;
+}
+function roomChatVisible() {
+  return !$("roomChat").hidden && document.visibilityState === "visible";
+}
+function markRoomChatRead() {
+  if (!room || !roomChatVisible() || !roomUnread()) return;
+  room.state.chatRead = room.state.chat.at(-1).s;
+  setJSON(roomKey(room.bookId), room.state);
+}
+function syncRoomChat() {
+  $("dockTabChat").hidden = !room;
+  if (!room) {
+    if ($("roomChat").hidden) return;
+    // Al pasar a un documento sin sesión, el panel derecho sigue abierto.
+    const docked = dock.on && currentBook;
+    hideRoomChat();
+    if (docked) openAssistant({ focus: false });
+    else syncDock();
+    return;
+  }
+  if (chatRoom !== room.state.id) {
+    chatRoom = room.state.id;
+    $("roomChatInput").value = chatDrafts.get(chatRoom) || "";
+    autosizeRoomChat();
+    if (!$("roomChat").hidden) renderRoomChat({ toEnd: true });
+  }
+  const { connection } = room;
+  const people = connection.people.size;
+  $("roomChatStatus").textContent = connection.status === "online" ? (people ? `${people + 1} personas conectadas` : "Ahora solo estás tú: quien entre después lo leerá") : ROOM_STATUS[connection.status] || "";
+  const unread = roomUnread() > 0;
+  $("dockTabChat").classList.toggle("has-unread", unread);
+  $("roomChip").classList.toggle("has-unread", unread);
+}
+function roomChatArrived(messages, live) {
+  if (!$("roomChat").hidden) renderRoomChat();
+  markRoomChatRead();
+  renderRoom();
+  const last = messages.at(-1);
+  if (last && live && !roomChatVisible()) toast(`${last.n}: ${last.x.length > 90 ? `${last.x.slice(0, 88)}…` : last.x}`, 6000, { label: "Responder", run: () => openRoomChat({ focus: true }) });
+}
+function chatTime(at) {
+  const date = new Date(at);
+  const time = date.toLocaleTimeString("es", { hour: "2-digit", minute: "2-digit" });
+  return date.toDateString() === new Date().toDateString() ? time : `${date.toLocaleDateString("es", { day: "numeric", month: "short" })}, ${time}`;
+}
+function chatTextHtml(text) {
+  return text.split(/(https?:\/\/[^\s<>"]+)/g).map((part, index) => (index % 2 ? `<a href="${escapeHtml(part)}" target="_blank" rel="noopener noreferrer">${escapeHtml(part)}</a>` : escapeHtml(part))).join("");
+}
+function renderRoomChat({ toEnd = false } = {}) {
+  if (!room) return;
+  const list = $("roomChatList");
+  const { chat, outbox, me } = room.state;
+  // Si se está leyendo algo de más arriba, un mensaje nuevo no mueve la lista.
+  const atEnd = toEnd || list.scrollHeight - list.scrollTop - list.clientHeight < 60;
+  if (!chat.length && !outbox.length) {
+    list.innerHTML = `<div class="rc-empty">${iconSvg("chat")}<strong>Chat de la sesión</strong><p>Lo leen todos los que tengan el enlace, también quien entre más tarde. Va cifrado, como el PDF.</p></div>`;
+    return;
+  }
+  let previous = null;
+  list.innerHTML = [...chat, ...outbox]
+    .map((message) => {
+      const mine = message.by === me;
+      const waiting = !message.s;
+      // Seguidos, de la misma persona y en la misma página: una sola cabecera.
+      const joined = previous && previous.by === message.by && previous.n === message.n && previous.p === message.p && message.at - previous.at < 5 * 60_000;
+      previous = message;
+      const page = message.p ? `<button type="button" data-chat-page="${message.p}" title="Ir a la página ${message.p}">p. ${message.p}</button>` : "";
+      const head = joined ? "" : `<header>${mine ? "" : `${roomAvatar(message.n)}<strong>${escapeHtml(message.n)}</strong>`}<time>${chatTime(message.at)}</time>${page}</header>`;
+      const status = message.failed ? "No enviado: la sesión está llena" : room.connection.status === "online" ? "Enviando…" : "Se enviará al volver la conexión";
+      return `<article class="rc-msg${mine ? " is-mine" : ""}${waiting ? " is-waiting" : ""}${joined ? " is-joined" : ""}">${head}<p>${chatTextHtml(message.x)}</p>${waiting ? `<small>${status}</small>` : ""}</article>`;
+    })
+    .join("");
+  if (atEnd) list.scrollTop = list.scrollHeight;
+}
+function openRoomChat({ focus = window.innerWidth > 700 } = {}) {
+  if (!room) return;
+  $("roomChat").hidden = false;
+  document.body.classList.add("room-chat-open");
+  dock.tab = "chat";
+  syncDock();
+  fitRoomChat();
+  renderRoomChat({ toEnd: true });
+  markRoomChatRead();
+  renderRoom();
+  if (focus) $("roomChatInput").focus({ preventScroll: true });
+}
+function hideRoomChat() {
+  $("roomChat").hidden = true;
+  document.body.classList.remove("room-chat-open");
+}
+function closeRoomChat() {
+  hideRoomChat();
+  syncDock();
+}
+function autosizeRoomChat() {
+  const input = $("roomChatInput");
+  input.style.height = "";
+  if (input.value && input.scrollHeight) input.style.height = `${Math.min(140, input.scrollHeight)}px`;
+}
+// En el móvil el teclado no encoge la página: la hoja se sube por encima.
+function fitRoomChat() {
+  const view = window.visualViewport;
+  if (!view || $("roomChat").hidden) return;
+  const covered = window.innerWidth <= 700 ? Math.max(0, Math.round(window.innerHeight - view.height - view.offsetTop)) : 0;
+  $("roomChat").style.setProperty("--keyboard", `${covered}px`);
+  $("roomChat").style.setProperty("--visible-h", `${Math.round(view.height)}px`);
+}
+function sendRoomChat() {
+  const input = $("roomChatInput");
+  if (!room || !room.connection.sendChat(input.value)) return;
+  input.value = "";
+  chatDrafts.delete(room.state.id);
+  autosizeRoomChat();
+  renderRoomChat({ toEnd: true });
+}
+function bindRoomChat() {
+  const panel = $("roomChat");
+  const input = $("roomChatInput");
+  input.maxLength = MAX_CHAT_TEXT;
+  setIcon("roomChatSend", "send");
+  setIcon("roomChatClose", "close");
+  $("roomChatClose").onclick = closeRoomChat;
+  $("roomChatForm").addEventListener("submit", (event) => {
+    event.preventDefault();
+    sendRoomChat();
+    input.focus({ preventScroll: true });
+  });
+  input.addEventListener("input", () => {
+    if (room) chatDrafts.set(room.state.id, input.value);
+    autosizeRoomChat();
+  });
+  input.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
+    event.preventDefault();
+    sendRoomChat();
+  });
+  panel.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape") return;
+    event.stopPropagation();
+    if (dock.on) document.activeElement?.blur();
+    else closeRoomChat();
+  });
+  panel.addEventListener("click", (event) => {
+    const page = event.target.closest("[data-chat-page]")?.dataset.chatPage;
+    if (!page) return;
+    if (window.innerWidth <= 700) closeRoomChat();
+    jumpToPage(Math.min(pdfDoc?.numPages || 1, Number(page)));
+  });
+  bindSheetDrag(panel, $("roomChatHead"), closeRoomChat);
+  for (const type of ["resize", "scroll"]) window.visualViewport?.addEventListener(type, fitRoomChat);
+  document.addEventListener("visibilitychange", () => {
+    if (!room || !roomChatVisible()) return;
+    markRoomChatRead();
+    renderRoom();
+  });
 }
 async function sendRoomLink(canEdit) {
   const url = roomLink(roomBase, room.state, canEdit);
@@ -13210,12 +13380,12 @@ function shareMyMarks() {
 async function leaveRoom() {
   const pending = room.connection.hasPending();
   $("roomPanel")?.remove();
-  const text = `Las marcas se quedan en tu copia, pero dejarás de recibir y enviar cambios.${pending ? " Hay cambios tuyos sin enviar: los demás no los verán." : ""}${room.state.o ? " La creaste tú: si sales, ya no podrás cerrarla para todos (caduca sola a los 60 días sin uso)." : ""}`;
+  const text = `Las marcas se quedan en tu copia, pero dejarás de recibir y enviar cambios y el chat se borra de este dispositivo.${pending ? " Hay cambios tuyos sin enviar: los demás no los verán." : ""}${room.state.o ? " La creaste tú: si sales, ya no podrás cerrarla para todos (caduca sola a los 60 días sin uso)." : ""}`;
   if (await confirmDialog({ title: "¿Salir de la sesión?", text, confirmLabel: "Salir" })) roomForget("Has salido de la sesión");
 }
 async function endRoom() {
   $("roomPanel")?.remove();
-  const text = "Todos dejarán de compartir y el PDF se borrará del servidor. Cada persona conserva su copia con las marcas que tenga.";
+  const text = "Todos dejarán de compartir y el PDF se borrará del servidor. Cada persona conserva su copia con las marcas que tenga; el chat se borra.";
   if (!(await confirmDialog({ title: "¿Cerrar la sesión para todos?", text, confirmLabel: "Cerrar sesión", danger: true })) || !room) return;
   const { state } = room;
   showLoader(true, "Cerrando la sesión…", "Borrando el PDF del servidor");
@@ -18037,6 +18207,16 @@ const DOCK_MIN_VIEWPORT = 900;
 const DOCK_MIN = 320;
 const DOCK_MAX = 640;
 const DOCK_DEFAULT = 380;
+// El chat solo existe mientras el documento está en una sesión de «Leer juntos».
+const DOCK_PANELS = {
+  assistant: { id: "assistantPanel", open: (options) => openAssistant(options), close: () => closeAssistant(), hide: () => hideAssistantPanel() },
+  notes: { id: "notebookPanel", open: () => openNotebook(), close: () => closeNotebook(), hide: () => hideNotebookPanel() },
+  chat: { id: "roomChat", open: (options) => openRoomChat(options), close: () => closeRoomChat(), hide: () => hideRoomChat() },
+};
+function dockPanelOpen(tab) {
+  const panel = $(DOCK_PANELS[tab].id);
+  return !panel.hidden && !(tab === "assistant" && panel.classList.contains("is-minimized"));
+}
 function dockWidth() {
   return dock.on ? dock.width : 0;
 }
@@ -18056,19 +18236,23 @@ function availableDockWidth(wanted) {
 function syncDock({ wanted = 0 } = {}) {
   const assistant = $("assistantPanel");
   const notes = $("notebookPanel");
-  const visible = () => ({ assistant: !assistant.hidden && !assistant.classList.contains("is-minimized"), notes: !notes.hidden });
-  let open = visible();
+  const openTabs = () => Object.keys(DOCK_PANELS).filter(dockPanelOpen);
+  let open = openTabs();
   // Mientras se arrastra el tirador manda el ancho del arrastre.
   if (!wanted && dock.on && document.body.classList.contains("split-resizing")) wanted = dock.width;
-  const width = open.assistant || open.notes ? availableDockWidth(wanted) : 0;
+  const width = open.length ? availableDockWidth(wanted) : 0;
   const on = width > 0;
-  if (on && open.assistant && open.notes) {
+  if (on) {
     // Acoplados comparten el sitio: solo se ve la pestaña activa.
-    if (dock.tab === "notes") hideAssistantPanel();
-    else hideNotebookPanel();
-    open = visible();
+    if (!open.includes(dock.tab)) dock.tab = open[0];
+    for (const tab of open) if (tab !== dock.tab) DOCK_PANELS[tab].hide();
+    open = openTabs();
+  } else if (window.innerWidth <= 700 && open.includes("chat") && open.length > 1) {
+    // En el móvil las hojas se taparían unas a otras.
+    if (dock.tab !== "chat") hideRoomChat();
+    else for (const tab of open) if (tab !== "chat") DOCK_PANELS[tab].hide();
+    open = openTabs();
   }
-  if (on) dock.tab = open.notes ? "notes" : "assistant";
   const switched = on !== dock.on;
   const changed = switched || width !== dock.width;
   dock.on = on;
@@ -18076,7 +18260,7 @@ function syncDock({ wanted = 0 } = {}) {
   document.body.classList.toggle("dock-open", on);
   document.body.style.setProperty("--dock-w", `${width}px`);
   $("sideDock").hidden = !on;
-  for (const panel of [assistant, notes]) panel.classList.toggle("is-docked", on);
+  for (const { id } of Object.values(DOCK_PANELS)) $(id).classList.toggle("is-docked", on);
   if (on) {
     assistant.style.cssText = "";
     notes.style.cssText = "";
@@ -18094,7 +18278,7 @@ function syncDock({ wanted = 0 } = {}) {
   // arrancar, abrir el documento pasa por aquí antes de restaurarlo, y si es
   // que no cabe, volverá cuando haya sitio.
   if (on) kv.setItem("paper.dock-open", "1");
-  else if (switched && !open.assistant && !open.notes) kv.setItem("paper.dock-open", "0");
+  else if (switched && !open.length) kv.setItem("paper.dock-open", "0");
   document.querySelectorAll("[data-dock-tab]").forEach((button) => {
     const active = button.dataset.dockTab === dock.tab;
     button.setAttribute("aria-selected", String(active));
@@ -18106,21 +18290,19 @@ function syncDock({ wanted = 0 } = {}) {
   if (!document.body.classList.contains("split-resizing")) scheduleLayoutRefit();
 }
 function openDockTab(tab) {
+  if (tab === "chat" && !room) tab = "assistant";
   dock.tab = tab;
-  if (tab === "notes") openNotebook();
-  else openAssistant();
+  DOCK_PANELS[tab].open();
 }
 function toggleDock() {
   if (!currentBook) return toast("Abre un documento primero");
-  const panel = dock.tab === "notes" ? $("notebookPanel") : $("assistantPanel");
-  if (dock.on || (!panel.hidden && !panel.classList.contains("is-minimized"))) {
-    dock.tab === "notes" ? closeNotebook() : closeAssistant();
-  } else openDockTab(dock.tab);
+  if (dock.on || dockPanelOpen(dock.tab)) DOCK_PANELS[dock.tab].close();
+  else openDockTab(dock.tab);
 }
 function setDockPreferred(docked) {
   kv.setItem("paper.dock-mode", docked ? "docked" : "floating");
   syncDock();
-  if (docked && !dock.on && window.innerWidth >= DOCK_MIN_VIEWPORT && !$(dock.tab === "notes" ? "notebookPanel" : "assistantPanel").hidden) toast("Ahora no cabe junto a la página: se queda como ventana");
+  if (docked && !dock.on && window.innerWidth >= DOCK_MIN_VIEWPORT && !$(DOCK_PANELS[dock.tab].id).hidden) toast("Ahora no cabe junto a la página: se queda como ventana");
 }
 function setDockWidth(width, save = true) {
   const value = availableDockWidth(Math.max(DOCK_MIN, width));
@@ -18130,11 +18312,13 @@ function setDockWidth(width, save = true) {
 }
 function restoreDock() {
   if (!currentBook || dock.on || !dockPreferred() || kv.getItem("paper.dock-open") !== "1" || window.innerWidth < DOCK_MIN_VIEWPORT) return;
-  if (dock.tab === "notes") openNotebook();
-  else openAssistant({ focus: false });
+  if (dock.tab === "chat" && !room) dock.tab = "assistant";
+  DOCK_PANELS[dock.tab].open({ focus: false });
 }
 function bindSidePanels() {
-  if (kv.getItem("paper.dock-tab") === "notes") dock.tab = "notes";
+  const savedTab = kv.getItem("paper.dock-tab");
+  if (DOCK_PANELS[savedTab]) dock.tab = savedTab;
+  bindRoomChat();
   const saved = Number(kv.getItem("paper.sidebar-width"));
   const resizer = document.createElement("div");
   resizer.id = "sidebarResizer";
@@ -18163,6 +18347,7 @@ function bindSidePanels() {
   });
   setIcon("dockTabAssistant", "sparkles", "Asistente");
   setIcon("dockTabNotes", "notebook", "Notas");
+  setIcon("dockTabChat", "chat", "Chat");
   setIcon("dockFloat", "detach");
   setIcon("dockClose", "close");
   setIcon("dockToggle", "panelRight");

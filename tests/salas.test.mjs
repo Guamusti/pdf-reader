@@ -219,6 +219,44 @@ test("las marcas privadas no salen y las notas vacías tampoco", async () => {
   luis.room.stop();
 });
 
+test("chat: llega en orden, también a quien entra tarde, y quien solo ve puede escribir pero no cambiar nada", async () => {
+  const keys = await newRoom();
+  const ana = person(keys, "Ana");
+  const eva = person(viewer(keys), "Eva");
+  await ana.open();
+  await eva.open();
+  await ana.online();
+  await eva.online();
+  const texts = (who) => who.state.chat.map((message) => `${message.n}: ${message.x}`);
+  assert.equal(ana.room.sendChat("   "), false);
+  ana.room.sendChat("hola <b>");
+  await until(() => eva.state.chat.length === 1, "Eva lo lee");
+  eva.room.sendChat("¿p. 4?");
+  await until(() => ana.state.chat.length === 2, "Ana lee a Eva");
+  assert.deepEqual(texts(ana), ["Ana: hola <b>", "Eva: ¿p. 4?"]);
+  assert.notEqual(ana.state.chat[1].by, ana.state.me);
+  await until(() => !eva.state.outbox.length && !ana.state.outbox.length, "nada pendiente");
+  // El chat no se mezcla con las marcas.
+  assert.deepEqual([ana.marks, eva.marks, eva.state.private], [[], [], []]);
+  // Sin conexión se guarda y sale al volver, una sola vez.
+  ana.room.stop();
+  ana.room.sendChat("en el metro");
+  assert.equal(ana.state.outbox.length, 1);
+  await ana.open();
+  await until(() => eva.state.chat.length === 3 && !ana.state.outbox.length, "sale al volver");
+  // Un mensaje enviado no se puede cambiar ni borrar, ni siquiera editando.
+  const { id, s } = ana.state.chat[0];
+  for (const who of [eva, ana]) {
+    who.room.send({ t: "cambios", ops: [[id, s, null]] });
+    await until(() => who.notices.includes("Cambio no válido") || who.notices.includes("Solo puedes ver"), "se rechaza");
+  }
+  const luis = person(keys, "Luis");
+  await luis.open();
+  await luis.online();
+  assert.deepEqual(texts(luis), ["Ana: hola <b>", "Eva: ¿p. 4?", "Ana: en el metro"]);
+  for (const who of [ana, eva, luis]) who.room.stop();
+});
+
 test("cerrar la sesión echa a todos y borra el PDF", async () => {
   const keys = await newRoom();
   const luis = person(keys, "Luis");

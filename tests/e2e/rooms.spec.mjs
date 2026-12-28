@@ -214,3 +214,73 @@ test("«Abrir en la app» con Paper Reader ya abierta: el enlace llega sin recar
   await expect(luis.locator("#toast")).toContainText("Ya estás en esta sesión");
   expect(luis.errors).toEqual([]);
 });
+
+test("chat en el panel derecho: aviso, sin leer, ir a la página y móvil de solo ver", async ({ browser }) => {
+  const ana = await person(browser);
+  await openDoc(ana, "refs.pdf");
+  await expect(ana.locator("#dockTabChat")).toBeHidden();
+  const { view } = await createRoom(ana, "Ana");
+  const eva = await person(browser, iphone);
+  await join(eva, view, "Eva");
+
+  // Eva, desde el móvil y con enlace de solo ver.
+  await eva.click("#roomChip");
+  await eva.click('#roomPanel [data-room="chat"]');
+  await expect(eva.locator("#roomChatList")).toContainText("Chat de la sesión");
+  await eva.fill("#roomChatInput", "Mirad <img src=x onerror=alert(1)> https://example.org/a?b=1&c=2");
+  await eva.click("#roomChatSend");
+  await expect(eva.locator(".rc-msg.is-mine:not(.is-waiting)")).toHaveCount(1);
+
+  // Ana no tenía el chat abierto: aviso con respuesta directa y punto rojo.
+  await expect(ana.locator("#toast")).toContainText("Eva: Mirad");
+  await expect(ana.locator("#roomChip")).toHaveClass(/has-unread/);
+  await ana.click("#toast button");
+  await expect(ana.locator("#dockTabChat")).toHaveAttribute("aria-selected", "true");
+  await expect(ana.locator("#roomChat")).toHaveClass(/is-docked/);
+  await expect(ana.locator("#roomChip")).not.toHaveClass(/has-unread/);
+  await expect(ana.locator("#roomChatInput")).toBeFocused();
+  await expect(ana.locator(".rc-msg img")).toHaveCount(0);
+  await expect(ana.locator(".rc-msg a")).toHaveAttribute("href", "https://example.org/a?b=1&c=2");
+
+  // Escribir no dispara los atajos del lector.
+  await ana.evaluate(() => document.activeElement.blur());
+  await ana.keyboard.press("End");
+  await expect(ana.locator("#toolbarPage")).toHaveValue("3");
+  await ana.locator("#roomChatInput").click();
+  await ana.keyboard.type("nota b en la tres");
+  await ana.keyboard.press("Shift+Enter");
+  await ana.keyboard.type("y otra línea");
+  await ana.keyboard.press("Enter");
+  await expect(ana.locator("#roomChatInput")).toHaveValue("");
+  await expect(eva.locator(".rc-msg")).toHaveCount(2);
+  if (process.env.SHOTS) {
+    await ana.screenshot({ path: `${process.env.SHOTS}/chat-pc.png` });
+    await eva.screenshot({ path: `${process.env.SHOTS}/chat-movil.png` });
+  }
+  await eva.locator("[data-chat-page='3']").click();
+  await expect(eva.locator("#toolbarPage")).toHaveValue("3");
+  await expect(eva.locator("#roomChat")).toBeHidden();
+
+  // Pestañas: el chat cede el sitio a las notas y al asistente, y vuelve.
+  await ana.click("#dockTabNotes");
+  await expect(ana.locator("#roomChat")).toBeHidden();
+  await expect(ana.locator("#notebookPanel")).toBeVisible();
+  await ana.click("#dockTabAssistant");
+  await expect(ana.locator("#notebookPanel")).toBeHidden();
+  await ana.click("#dockTabChat");
+  await expect(ana.locator("#assistantPanel")).toBeHidden();
+  await expect(ana.locator(".rc-msg")).toHaveCount(2);
+  await ana.waitForTimeout(400);
+  await ana.reload();
+  await expect(ana.locator("#roomChat")).toBeVisible();
+  await expect(ana.locator(".rc-msg")).toHaveCount(2);
+
+  // Al terminar la sesión, el chat se va y el panel derecho se queda.
+  await ana.click("#roomChip");
+  await ana.click('#roomPanel [data-room="end"]');
+  await ana.click("[data-dialog-confirm]");
+  await expect(ana.locator("#dockTabChat")).toBeHidden();
+  await expect(ana.locator("#roomChat")).toBeHidden();
+  await expect(ana.locator("#assistantPanel")).toBeVisible();
+  expect([...ana.errors, ...eva.errors]).toEqual([]);
+});

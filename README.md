@@ -198,6 +198,7 @@ En el motor de IA (el indicador bajo «Asistente») hay una opción nueva, **«T
 Varias personas en el mismo PDF a la vez, como en un documento compartido: «Compartir PDF» → **«Leer juntos»** crea un enlace.
 
 - **En vivo**: quién está (en la barra), por qué página va cada uno («Ir a su página») y las marcas y notas de todos con su nombre. Si dos personas escriben en la misma nota, se conserva lo de las dos. Deshacer solo deshace lo tuyo.
+- **Chat**: en el panel derecho, junto a «Asistente» y «Notas» (en el móvil, una hoja que se abre desde el botón de quién está). Cada mensaje guarda la página en la que estabas y se puede saltar a ella. También pueden escribir quienes entran con «Solo ver». Los mensajes no se editan ni se borran sueltos: desaparecen al cerrar la sesión.
 - **Sin coincidir**: quien entra después lo encuentra todo, y lo hecho sin conexión se envía al volver.
 - **Dos enlaces**: «Pueden anotar» y «Solo ver». Quien creó la sesión puede cerrarla para todos, y el PDF se borra del servidor; si nadie entra en 60 días, caduca sola.
 - **Lo tuyo sigue siendo tuyo**: las marcas que ya tenías solo se comparten si lo pides. No se comparten la pizarra, la nota general del documento, las tarjetas, los marcadores ni los formularios.

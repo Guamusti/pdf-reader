@@ -21,6 +21,7 @@ export const LIMITS = {
   opsPerMessage: 100,
   message: 1 * MB,
   item: 400_000,
+  chat: 16_000,
   presence: 2000,
   connections: 30,
   uploadHours: 1,
@@ -40,6 +41,9 @@ const ORIGINS = new Set(["https://guamusti.github.io", "https://pdf-reader-beta-
 const ROOM_ID = /^[\w-]{22}$/;
 const HASH = /^[0-9a-f]{64}$/;
 const ITEM_ID = /^[\w.:-]{1,80}$/;
+// Los mensajes del chat son elementos «chat:…»: se añaden y ya no cambian, y
+// también puede escribirlos quien entró con el enlace de solo ver.
+const isChat = (id) => typeof id === "string" && id.startsWith("chat:");
 const CIPHER = /^[A-Za-z0-9+/]+=*$/;
 
 class HttpError extends Error {
@@ -309,8 +313,9 @@ export function createRoomServer({ store, files }) {
       }
       if (message.t === "cambios") {
         const ops = message.ops;
-        const valid = connection.role !== "ver" && Array.isArray(ops) && ops.length <= LIMITS.opsPerMessage && ops.every((op) => Array.isArray(op) && ITEM_ID.test(op[0]) && Number.isInteger(op[1]) && op[1] >= 0 && (op[2] === null || (typeof op[2] === "string" && op[2].length <= LIMITS.item && CIPHER.test(op[2]))));
-        if (!valid) return send({ t: "error", error: connection.role === "ver" ? "Solo puedes ver" : "Cambio no válido" });
+        const reader = connection.role === "ver";
+        const valid = Array.isArray(ops) && !(reader && ops.some((op) => !isChat(op?.[0]))) && ops.length <= LIMITS.opsPerMessage && ops.every((op) => Array.isArray(op) && ITEM_ID.test(op[0]) && Number.isInteger(op[1]) && op[1] >= 0 && (op[2] === null || (typeof op[2] === "string" && op[2].length <= LIMITS.item && CIPHER.test(op[2]))) && (!isChat(op[0]) || (op[1] === 0 && op[2]?.length <= LIMITS.chat)));
+        if (!valid) return send({ t: "error", error: reader ? "Solo puedes ver" : "Cambio no válido" });
         const { ok, conflicts, full, gone } = await store.apply(roomId, ops);
         if (gone) return socket.close(4404, "cerrada");
         send({ t: "ok", ok: ok.map(([id, seq]) => [id, seq]), choques: conflicts, ...(full ? { llena: true } : {}) });
