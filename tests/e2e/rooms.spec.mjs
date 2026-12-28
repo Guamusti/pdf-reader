@@ -190,3 +190,27 @@ test("un enlace cortado o de una sesión inexistente se explica; pegarlo en la b
   await expect(luis.locator("#docTitle")).toHaveText("refs.pdf");
   await expect(luis.locator("#roomChip .room-avatar")).toHaveCount(1);
 });
+
+test("«Abrir en la app» con Paper Reader ya abierta: el enlace llega sin recargar y no se pregunta dos veces", async ({ browser }) => {
+  const ana = await person(browser);
+  await openDoc(ana, "refs.pdf");
+  const { edit } = await createRoom(ana, "Ana");
+  const luis = await person(browser);
+  await luis.addInitScript(() => {
+    Object.defineProperty(window, "launchQueue", { configurable: true, value: { setConsumer: (consumer) => (window.__launch = consumer) } });
+  });
+  await openDoc(luis, "paper.pdf");
+  await luis.evaluate((targetURL) => {
+    window.__launch({ targetURL, files: [] });
+    window.__launch({ targetURL, files: [] });
+  }, edit);
+  await expect(luis.locator(".room-dialog")).toHaveCount(1);
+  await luis.fill('.room-dialog input[name="who"]', "Luis");
+  await luis.click('.room-dialog button[type="submit"]');
+  await expect(luis.locator("#docTitle")).toHaveText("refs.pdf");
+  await expect(ana.locator("#roomChip .room-avatar")).toHaveCount(1);
+  // Otra vez el mismo enlace: se dice que ya se está dentro.
+  await luis.evaluate((targetURL) => window.__launch({ targetURL, files: [] }), edit);
+  await expect(luis.locator("#toast")).toContainText("Ya estás en esta sesión");
+  expect(luis.errors).toEqual([]);
+});

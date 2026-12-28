@@ -11307,7 +11307,15 @@ function deleteBoardSelection() {
 function bindLaunchQueue() {
   if (!("launchQueue" in window)) return;
   window.launchQueue.setConsumer(async (params) => {
-    if (!params?.files?.length) return;
+    if (!params?.files?.length) {
+      // «Abrir en la app» con un enlace de «Leer juntos»: si ya estaba abierta,
+      // el navegador solo la trae al frente y entrega aquí la dirección. Al
+      // recargar puede repetir la última: esa ya se atendió.
+      const reloaded = performance.getEntriesByType("navigation")[0]?.type === "reload" && performance.now() < 5000;
+      const invite = parseRoomLink(params?.targetURL);
+      if (invite && !reloaded) await joinRoom(invite);
+      return;
+    }
     const files = await Promise.all(params.files.map((handle) => handle.getFile().catch(() => null)));
     if (!$("libraryPanel").hidden) closeLibrary();
     await addFiles(files.filter(Boolean));
@@ -13284,7 +13292,15 @@ async function createRoomFlow() {
   }
 }
 // Entrar con un enlace. Devuelve false si no se llegó a entrar.
-async function joinRoom(keys) {
+let roomJoining = null; // { id, done }: la misma invitación puede llegar por dos vías
+function joinRoom(keys) {
+  if (roomJoining?.id === keys.id) return roomJoining.done;
+  const joining = { id: keys.id };
+  roomJoining = joining;
+  joining.done = enterRoom(keys).finally(() => roomJoining === joining && (roomJoining = null));
+  return joining.done;
+}
+async function enterRoom(keys) {
   const known = kv.keys("paper.room.").find((name) => getJSON(name, null)?.id === keys.id);
   if (known) {
     const bookId = known.slice("paper.room.".length);
@@ -13295,8 +13311,10 @@ async function joinRoom(keys) {
         setJSON(known, { ...state, e: keys.e });
       }
       closeLibrary();
-      if (currentBook?.id === bookId) roomLoadDocument();
-      else await openStored(bookId);
+      if (currentBook?.id === bookId) {
+        roomLoadDocument();
+        toast("Ya estás en esta sesión", 2600);
+      } else await openStored(bookId);
       return true;
     }
     kv.removeItem(known);
