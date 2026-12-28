@@ -214,7 +214,7 @@ test("Vista dividida mixta: PDF a la izquierda, Markdown/Código a la derecha e 
   await expect(page.locator("#docTitle")).toHaveText("script.py");
   await page.setInputFiles("#fileInput", [`${FIXTURES}/paper.pdf`]);
   await expect(page.locator("#docTitle")).toContainText(/paper/i);
-  await page.waitForSelector("#textLayer span");
+  await page.waitForSelector("#continuousView .textLayer span");
 
   // Abrir vista dividida con D: aparece script.py a la derecha con resaltado de código.
   await page.keyboard.press("d");

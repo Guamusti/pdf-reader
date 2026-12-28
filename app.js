@@ -164,7 +164,8 @@ const pageProxyCache = new Map();
 const textContentCache = new Map();
 let navBackStack = [];
 let navForwardStack = [];
-let viewMode = "single"; // "single" | "double" | "continuous"
+const DEFAULT_PDF_VIEW = "continuous";
+let viewMode = DEFAULT_PDF_VIEW; // "single" | "double" | "continuous"
 let continuousObserver = null;
 let continuousRendered = new Set();
 let continuousScrollFrame = 0;
@@ -4395,8 +4396,9 @@ async function openStored(id, { record = null, savePromise = null, initialMode =
     teardownReflowDocument();
     resetNavHistory();
     teardownContinuous();
-    const storedViewMode = kv.getItem("paper.view-mode") || "single";
-    viewMode = reflowMode ? "single" : ["single", "double", "continuous"].includes(storedViewMode) ? storedViewMode : "single";
+    // El diseño elegido solo se aplica mientras está abierto este PDF.
+    viewMode = reflowMode ? "single" : DEFAULT_PDF_VIEW;
+    $("reflowReader").hidden = !reflowMode;
     $("viewer").classList.toggle("double-mode", viewMode === "double");
     $("continuousView").hidden = viewMode !== "continuous";
     $("canvasWrap").hidden = viewMode === "continuous" || reflowMode;
@@ -6089,11 +6091,10 @@ function onContinuousScroll() {
 
 // ---- Selector de diseño de página ----
 async function setViewMode(mode, options = {}) {
-  if (!["single", "double", "continuous"].includes(mode)) mode = "single";
-  if (reflowMode && mode !== "single") await setReadingMode("pdf");
+  if (!["single", "double", "continuous"].includes(mode)) mode = DEFAULT_PDF_VIEW;
+  if (reflowMode && mode !== "single") return setReadingMode("pdf", mode);
   const previous = viewMode;
   viewMode = mode;
-  kv.setItem("paper.view-mode", mode);
   document.querySelectorAll("[data-view-mode]").forEach((button) =>
     button.classList.toggle("active", button.dataset.viewMode === mode),
   );
@@ -6175,7 +6176,7 @@ function updatePresentationCount() {
 async function enterPresentation() {
   if (!pdfDoc) return;
   presentationMode = true;
-  zoomModeBeforePresentation = { mode: zoomMode, scale };
+  zoomModeBeforePresentation = { mode: zoomMode, scale, viewMode };
   document.body.classList.add("presentation-mode");
   if (viewMode !== "single") await setViewMode("single", { silent: true });
   updatePresentationCount();
@@ -6195,6 +6196,7 @@ async function exitPresentation() {
   } catch {}
   const previous = zoomModeBeforePresentation;
   zoomModeBeforePresentation = null;
+  if (previous && previous.viewMode !== viewMode) await setViewMode(previous.viewMode, { silent: true });
   requestAnimationFrame(() => {
     if (previous?.mode === "custom") {
       zoomMode = "custom";
@@ -19409,17 +19411,17 @@ function currentReadingMode() {
   if (currentBook?.kind === "html" && htmlState.view === "code") return "code";
   return reflowMode ? "reflow" : "pdf";
 }
-async function setReadingMode(mode) {
+async function setReadingMode(mode, pdfView = DEFAULT_PDF_VIEW) {
   if (currentBook?.kind === "html") {
     await setHtmlView(mode);
     return;
   }
+  const wasReflow = reflowMode;
   reflowMode = mode === "reflow";
   if (reflowMode && viewMode !== "single") {
     // La lectura maquetada usa el motor de página única.
     if (viewMode === "continuous") teardownContinuous();
     viewMode = "single";
-    kv.setItem("paper.view-mode", "single");
     document.querySelectorAll("[data-view-mode]").forEach((button) =>
       button.classList.toggle("active", button.dataset.viewMode === "single"),
     );
@@ -19436,7 +19438,8 @@ async function setReadingMode(mode) {
   document.querySelectorAll("[data-reading-mode]").forEach((button) => button.classList.toggle("active", button.dataset.readingMode === mode));
   if (reflowMode) applyReflowPreferences();
   else updateZoomLabel();
-  if (pdfDoc) await renderPage(currentPage);
+  if (pdfDoc && wasReflow && !reflowMode) await setViewMode(pdfView, { silent: true });
+  else if (pdfDoc) await renderPage(currentPage);
   if (reflowMode) {
     $("inkStrip")?.setAttribute("hidden", "");
     $("inkColorCard")?.setAttribute("hidden", "");

@@ -56,7 +56,7 @@ test("reanudar una biblioteca grande no construye tarjetas ocultas ni la lee tre
   await page.reload();
   await expect(page.locator("#docTitle")).toHaveText("paper.pdf");
   await expect(page.locator("#loader")).not.toHaveClass(/show/);
-  await expect(page.locator("#pdfCanvas")).toBeVisible();
+  await expect(page.locator("#continuousView .cont-page:first-child > canvas:first-child")).toBeVisible();
   expect(await page.evaluate(() => window.__pdfReads)).toBe(1);
   await expect(page.locator(".lib-book")).toHaveCount(0);
   await page.click("#homeBtn");

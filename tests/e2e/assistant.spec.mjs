@@ -11,7 +11,7 @@ test.beforeEach(async ({ context }) => {
 test("recorte de varias áreas, menú de preguntas y fórmulas con KaTeX", async ({ page, context }) => {
   await mockBuiltinAi(context, ANSWER);
   await openDoc(page, "paper.pdf");
-  const box = await page.locator("#pdfCanvas").boundingBox();
+  const box = await page.locator("#continuousView .cont-page:first-child > canvas:first-child").boundingBox();
   await page.keyboard.press("x");
   await expect(page.locator("#captureOverlay")).toHaveClass(/show/);
   await drag(page, box.x + box.width * 0.2, box.y + box.height * 0.13, box.x + box.width * 0.85, box.y + box.height * 0.2);

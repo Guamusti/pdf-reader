@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 import { stat } from "node:fs/promises";
-import { offlineCdn, openDoc, FIXTURES } from "./helpers.mjs";
+import { offlineCdn, selectSinglePage, openDoc, openSingleDoc, FIXTURES } from "./helpers.mjs";
 
 // Capas de planos y dibujos técnicos, y apertura rápida de PDFs grandes.
 test.use({ viewport: { width: 1400, height: 900 } });
@@ -19,7 +19,7 @@ const ink = (page, from, to) =>
   }, [from, to]);
 
 test("capas: se listan, se apagan y encienden, y se recuerdan", async ({ page }) => {
-  await openDoc(page, "layers.pdf");
+  await openSingleDoc(page, "layers.pdf");
   const rows = page.locator("#layerList .layer-row");
   await expect(page.locator("#layersSection")).toBeVisible();
   await expect(rows).toHaveText(["Cotas", "Notas"]);
@@ -35,6 +35,7 @@ test("capas: se listan, se apagan y encienden, y se recuerdan", async ({ page })
   // Se recuerda al volver a abrir.
   await page.waitForTimeout(800);
   await page.reload();
+  await selectSinglePage(page);
   await expect(page.locator('#layerList [data-layer]').first()).not.toBeChecked();
   await expect.poll(() => ink(page, 0.6, 0.68)).toBeGreaterThan(200);
   expect(await ink(page, 0.2, 0.35)).toBe(0);
@@ -63,7 +64,7 @@ test("un PDF grande se abre por trozos y el resto se lee después en bloques gra
       return slice.call(this, start, end, ...rest);
     };
   });
-  await openDoc(page, "big.pdf");
+  await openSingleDoc(page, "big.pdf");
   await expect(page.locator("#toolbarPageCount")).toHaveText("/ 3");
   await expect(page.locator("#textLayer")).toContainText("Documento grande, pagina 1");
   await page.keyboard.press("ArrowRight");
@@ -112,7 +113,7 @@ export function conLince(...args) {
 for (const archivo of ["refs.pdf", "heavy.pdf"]) {
   test(`volver a páginas recientes sin repetir el dibujo en ${archivo}`, async ({ page, context }) => {
     await countFullRenders(context);
-    await openDoc(page, archivo);
+    await openSingleDoc(page, archivo);
     await page.waitForFunction(() => document.getElementById("pdfCanvas").dataset.page?.endsWith(":1"));
     const resultado = await page.evaluate(async () => {
       const lienzo = document.getElementById("pdfCanvas");
@@ -164,11 +165,12 @@ test("plano pesado: al volver a una hoja ya vista no se redibuja, salvo si cambi
   // 400 ms) para guardarse, sea cual sea la máquina que pasa la prueba.
   const cdp = await context.newCDPSession(page);
   await cdp.send("Emulation.setCPUThrottlingRate", { rate: 4 });
-  await openDoc(page, "heavy.pdf");
+  await openSingleDoc(page, "heavy.pdf");
   const renders = (n) => page.evaluate((n) => window.__fullRenders[n] || 0, n);
   // Hoja 1 terminada (un dibujo interrumpido no se guarda).
   await page.waitForFunction(() => document.querySelector("#pdfCanvas").dataset.page?.endsWith(":1"), null, { timeout: 30000 });
-  expect(await renders(1)).toBe(1);
+  const iniciales = await renders(1);
+  expect(iniciales).toBeGreaterThan(0);
   await page.keyboard.press("ArrowRight");
   await expect(page.locator("#toolbarPage")).toHaveValue("2");
   await page.waitForFunction(() => document.querySelector("#pdfCanvas").dataset.page?.endsWith(":2"));
@@ -177,10 +179,10 @@ test("plano pesado: al volver a una hoja ya vista no se redibuja, salvo si cambi
   await page.waitForFunction(() => document.querySelector("#pdfCanvas").dataset.page?.endsWith(":1"));
   // La hoja 1 aparece de nuevo, completa, sin que pdf.js la vuelva a dibujar.
   await expect.poll(() => ink(page, 0.15, 0.9)).toBeGreaterThan(2000);
-  expect(await renders(1)).toBe(1);
+  expect(await renders(1)).toBe(iniciales);
   // Apagar una capa invalida lo guardado: se redibuja y los muros desaparecen.
   await page.locator("#layerList .layer-row").filter({ hasText: "Muros" }).locator("input").uncheck();
-  await expect.poll(() => renders(1)).toBe(2);
+  await expect.poll(() => renders(1)).toBe(iniciales + 1);
   await expect.poll(() => ink(page, 0.15, 0.9)).toBeLessThan(500);
   // Y al pasar de hoja y volver tampoco reaparecen los muros de antes.
   await page.keyboard.press("ArrowRight");
@@ -212,7 +214,7 @@ test("al reabrir un documento se pinta al instante la última página vista", as
   });
   await page.reload();
   await expect(page.locator("#canvasWrap")).toHaveClass(/is-snapshot/, { timeout: 1200 });
-  await expect(page.locator("#textLayer")).not.toBeEmpty();
+  await expect(page.locator('#continuousView [data-page="2"] .textLayer')).not.toBeEmpty();
   await expect(page.locator("#canvasWrap")).not.toHaveClass(/is-snapshot/);
 });
 

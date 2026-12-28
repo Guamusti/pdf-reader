@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { offlineCdn, openDoc } from "./helpers.mjs";
+import { offlineCdn, openSingleDoc } from "./helpers.mjs";
 
 // Enlaces internos del PDF (hyperref): «[2.1]», «(3.4)», «[12]».
 test.beforeEach(async ({ context }) => {
@@ -12,11 +12,13 @@ test.describe("con ratón", () => {
   test.use({ viewport: { width: 1300, height: 900 } });
 
   test("la vista previa nombra el destino, lo marca y deja leer el contexto", async ({ page }) => {
-    await openDoc(page, "links.pdf");
+    await openSingleDoc(page, "links.pdf");
     await expect(page.locator("#linkLayer a")).toHaveCount(4);
     for (const [index, expected] of [[0, "Teorema 2.1 · página 2"], [1, "Ecuación (3.4) · página 2"], [2, "Referencia [12] · página 3"], [3, "«the start of this page» · página 1"]]) {
       await page.mouse.move(10, 10);
       await page.keyboard.press("Escape");
+      // Si el enlace queda bajo el pliegue, desplazar después de entrar cierra la vista previa.
+      await link(page, index).scrollIntoViewIfNeeded();
       await link(page, index).hover();
       await expect(label(page)).toHaveText(expected);
     }
@@ -38,7 +40,7 @@ test.describe("con ratón", () => {
   });
 
   test("el clic salta al punto exacto, lo resalta y ofrece volver", async ({ page }) => {
-    await openDoc(page, "links.pdf");
+    await openSingleDoc(page, "links.pdf");
     await link(page, 0).click();
     await expect(page.locator("#pageJump")).toHaveValue("2");
     const flash = page.locator(".source-flash");
@@ -58,7 +60,7 @@ test.describe("con el dedo (iPad)", () => {
   test.use({ viewport: { width: 820, height: 1180 }, hasTouch: true });
 
   test("el primer toque muestra la vista previa; el segundo, o «Ir», salta", async ({ page }) => {
-    await openDoc(page, "links.pdf");
+    await openSingleDoc(page, "links.pdf");
     const box = await link(page, 2).boundingBox();
     await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
     await expect(label(page)).toHaveText("Referencia [12] · página 3");

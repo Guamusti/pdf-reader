@@ -2,7 +2,7 @@
 // toque, avisos con «Deshacer», marcadores con nombre, numeración impresa…
 import { test, expect, devices } from "@playwright/test";
 import { PDFDocument, PDFName, PDFNumber } from "pdf-lib";
-import { offlineCdn, mockBuiltinAi, openDoc, drag, stylus } from "./helpers.mjs";
+import { offlineCdn, mockBuiltinAi, openDoc, openSingleDoc, drag, stylus } from "./helpers.mjs";
 
 const { defaultBrowserType, ...iphone } = devices["iPhone 13"];
 const box = (page, selector) => page.locator(selector).boundingBox();
@@ -79,7 +79,7 @@ test.describe("escritorio", () => {
 
   test("copiar una selección ofrece copiarla con cita, y escucharla empieza ahí", async ({ page, context }) => {
     await context.grantPermissions(["clipboard-read", "clipboard-write"]);
-    await openDoc(page, "paper.pdf");
+    await openSingleDoc(page, "paper.pdf");
     await selectText(page, "Second part");
     await page.click("#copySelectionBtn");
     await page.click("#toast button");
@@ -91,7 +91,7 @@ test.describe("escritorio", () => {
     await page.selectOption("#ttsRate", "1.5");
     await page.waitForTimeout(500);
     await page.reload();
-    await page.waitForSelector("#canvasWrap:not([hidden])");
+    await page.waitForSelector("#continuousView:not([hidden]) .cont-page:first-child");
     await expect(page.locator("#ttsRate")).toHaveValue("1.5");
   });
 
@@ -122,7 +122,7 @@ test.describe("escritorio", () => {
     }));
     await page.goto("/");
     await page.setInputFiles("#fileInput", { name: "libro.pdf", mimeType: "application/pdf", buffer: Buffer.from(await doc.save()) });
-    await page.waitForSelector("#canvasWrap:not([hidden]) canvas");
+    await page.waitForSelector("#continuousView:not([hidden]) .cont-page:first-child canvas");
     await expect(page.locator("#pageTotal")).toHaveText("de 6 · impresa i");
     await page.keyboard.press("Control+f");
     await page.fill("#paletteInput", "p 42");

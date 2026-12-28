@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { offlineCdn, openDoc } from "./helpers.mjs";
+import { offlineCdn, openSingleDoc } from "./helpers.mjs";
 
 // Calidad de dibujo: nitidez con mucho zoom y cambios de zoom sin fogonazo.
 test.beforeEach(async ({ context }) => {
@@ -14,7 +14,7 @@ const density = (page, selector) =>
   }, selector);
 
 test("con mucho zoom, la zona visible se repasa a la densidad de la pantalla", async ({ page }) => {
-  await openDoc(page, "paper.pdf");
+  await openSingleDoc(page, "paper.pdf");
   // A tamaño normal el lienzo ya es nítido: no hace falta repaso.
   expect(await density(page, "#pdfCanvas")).toBeGreaterThan(1.9);
   await page.waitForTimeout(500);
@@ -57,7 +57,7 @@ test("con mucho zoom, la zona visible se repasa a la densidad de la pantalla", a
 });
 
 test("al cambiar el zoom el lienzo nunca se queda en blanco", async ({ page }) => {
-  await openDoc(page, "paper.pdf");
+  await openSingleDoc(page, "paper.pdf");
   await page.evaluate(() => {
     window.__blank = 0;
     const canvas = document.querySelector("#pdfCanvas");

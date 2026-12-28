@@ -1,11 +1,12 @@
 // Lince, el motor propio, dibuja las páginas; pdf.js queda de respaldo.
 import { test, expect, devices } from "@playwright/test";
-import { offlineCdn, openDoc } from "./helpers.mjs";
+import { offlineCdn, openDoc, openSingleDoc } from "./helpers.mjs";
 
 // Píxeles oscuros del lienzo de la página.
 const tinta = (page) =>
   page.evaluate(() => {
-    const c = document.querySelector("#pdfCanvas");
+    const c = document.querySelector("#continuousView .cont-page:first-child > canvas:first-child");
+    if (!c?.width || !c.height) return 0;
     const d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
     let n = 0;
     for (let i = 0; i < d.length; i += 4) if (d[i] + d[i + 1] + d[i + 2] < 300) n++;
@@ -77,7 +78,7 @@ for (const [nombre, opciones] of [["escritorio", {}], ["móvil", devices["iPhone
       await page.waitForTimeout(600);
       const antes = await dibujadas();
       await page.evaluate(() => {
-        const c = document.querySelector("#pdfCanvas");
+        const c = document.querySelector("#continuousView .cont-page:first-child > canvas:first-child");
         c.getContext("2d").clearRect(0, 0, c.width, c.height);
       });
       await opcion("pdfjs").click();
@@ -293,7 +294,7 @@ test("el diagnóstico distingue el respaldo en pantalla de una comparación post
 
 test("una página lenta conserva la anterior hasta que llegan píxeles", async ({ context, page }) => {
   await retenerDibujo(context);
-  await openDoc(page, "refs.pdf");
+  await openSingleDoc(page, "refs.pdf");
   await page.waitForFunction(() => document.getElementById("pdfCanvas").dataset.page?.endsWith(":1"));
   await page.evaluate(() => {
     window.__retener = true;

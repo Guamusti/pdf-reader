@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { offlineCdn, openDoc, FIXTURES } from "./helpers.mjs";
+import { offlineCdn, openDoc, openSingleDoc, FIXTURES } from "./helpers.mjs";
 
 // Dos PDFs a la vez, uno a cada lado, con el ancho ajustable.
 test.beforeEach(async ({ context }) => {
@@ -160,7 +160,7 @@ test("cerrar el panel cancela un dibujo pendiente sin cerrar el PDF principal", 
       }
     ` });
   });
-  await openDoc(page, "refs.pdf");
+  await openSingleDoc(page, "refs.pdf");
   await page.keyboard.press("d");
   await page.waitForFunction(() => window.__pendientes > 0);
   await page.click("#splitClose");

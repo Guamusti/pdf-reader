@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { offlineCdn, openDoc } from "./helpers.mjs";
+import { offlineCdn, openDoc, openSingleDoc } from "./helpers.mjs";
 
 // Dónde está cada cosa: «Buscar» (Ctrl F) y «Acciones» (Ctrl K) por separado,
 // y un menú «⋯» con todas las funciones.
@@ -119,7 +119,7 @@ test("el tema se cambia desde Vista, la biblioteca y el menú; «Automático» s
 });
 
 test("Ctrl F resalta la coincidencia exacta en el PDF (página única y scroll continuo)", async ({ page }) => {
-  await openDoc(page, "refs.pdf");
+  await openSingleDoc(page, "refs.pdf");
   await expect(page.locator("#textLayer span").first()).toBeAttached();
 
   // En página única (vista por defecto), resalta en la página actual sin requerir cambio de página.
@@ -186,7 +186,7 @@ test("con el índice de texto a medias, elegir un resultado lleva a ese y no a o
       return this.name === "texts" ? new EventTarget() : get.apply(this, args);
     };
   });
-  await openDoc(page, "refs.pdf");
+  await openSingleDoc(page, "refs.pdf");
   await expect(page.locator("#textLayer span").first()).toBeAttached();
   await page.keyboard.press("ArrowRight");
   const results = page.locator("#paletteList .palette-item", { hasText: /Página \d/ });

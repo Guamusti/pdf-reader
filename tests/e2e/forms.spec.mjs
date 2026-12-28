@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 import { readFile } from "node:fs/promises";
-import { offlineCdn, openDoc } from "./helpers.mjs";
+import { offlineCdn, selectSinglePage, openSingleDoc } from "./helpers.mjs";
 
 // Formularios rellenables normales (AcroForm): campos de verdad sobre la
 // página, valores recordados y exportados dentro del PDF.
@@ -10,7 +10,7 @@ test.beforeEach(async ({ context }) => {
 });
 
 test("se rellena, se recuerda al volver y se exporta con los datos", async ({ page }) => {
-  await openDoc(page, "acroform.pdf");
+  await openSingleDoc(page, "acroform.pdf");
   const form = page.locator("#canvasWrap .form-host");
   const name = form.locator('input[type="text"]');
   await expect(name).toBeVisible();
@@ -29,6 +29,7 @@ test("se rellena, se recuerda al volver y se exporta con los datos", async ({ pa
   await form.locator("select").selectOption("Sevilla");
   await page.waitForTimeout(700);
   await page.reload();
+  await selectSinglePage(page);
   await expect(page.locator('#canvasWrap .form-host input[type="text"]')).toHaveValue("Ana García");
   await expect(page.locator('#canvasWrap .form-host input[type="checkbox"]')).toBeChecked();
   await expect(page.locator("#canvasWrap .form-host select")).toHaveValue("Sevilla");

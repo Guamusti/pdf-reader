@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 import { readFile } from "node:fs/promises";
-import { offlineCdn, openDoc, FIXTURES } from "./helpers.mjs";
+import { offlineCdn, selectSinglePage, openSingleDoc, FIXTURES } from "./helpers.mjs";
 
 // Texto y firma sobre el documento, incrustados al exportar.
 test.use({ viewport: { width: 1200, height: 950 } });
@@ -33,6 +33,7 @@ test("formulario XFA: texto, fecha y firma en el «PDF para enviar»", async ({ 
   await page.goto("/");
   await page.waitForSelector("#fileInput", { state: "attached" });
   await page.setInputFiles("#fileInput", `${FIXTURES}/xfa.pdf`);
+  await selectSinglePage(page);
   await page.waitForSelector("#canvasWrap .xfa-host .xfaLayer input");
   await page.locator("#canvasWrap .xfa-host input").first().fill("Ana García");
   await page.keyboard.press("Tab");
@@ -71,7 +72,7 @@ test("formulario XFA: texto, fecha y firma en el «PDF para enviar»", async ({ 
 });
 
 test("PDF normal: texto y firma incrustados, moverlos y reutilizar la firma", async ({ page }) => {
-  await openDoc(page, "paper.pdf");
+  await openSingleDoc(page, "paper.pdf");
   const box = await page.locator("#canvasWrap").boundingBox();
   await chooseTool(page, "text");
   await page.mouse.click(box.x + box.width * 0.1, box.y + 380);

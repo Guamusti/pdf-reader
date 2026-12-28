@@ -123,8 +123,8 @@ test.describe("colores y tipografías", () => {
     await page.keyboard.press("Escape");
     await page.click("#appearanceBtn");
     await page.click('[data-reading-mode="pdf"]');
-    await page.waitForSelector("#canvasWrap:not([hidden]) canvas");
-    const tint = () => page.evaluate(() => ({ tint: getComputedStyle(document.querySelector("#canvasWrap"), "::after").backgroundColor, filter: getComputedStyle(document.querySelector("#canvasWrap canvas")).filter }));
+    await page.waitForSelector("#continuousView:not([hidden]) .cont-page:first-child canvas");
+    const tint = () => page.evaluate(() => ({ tint: getComputedStyle(document.querySelector("#continuousView .cont-page:first-child"), "::after").backgroundColor, filter: getComputedStyle(document.querySelector("#continuousView .cont-page:first-child canvas")).filter }));
     expect(await tint()).toEqual({ tint: "rgb(240, 228, 255)", filter: "none" });
     await page.click("#openThemeSheet");
     await pick("bg", "#102030");
@@ -136,7 +136,7 @@ test.describe("colores y tipografías", () => {
     // Se recuerda al volver a abrir.
     await page.waitForTimeout(500);
     await page.reload();
-    await page.waitForSelector("#canvasWrap:not([hidden]) canvas");
+    await page.waitForSelector("#continuousView:not([hidden]) .cont-page:first-child canvas");
     expect(await page.evaluate(() => [document.documentElement.dataset.pageTone, getComputedStyle(document.documentElement).getPropertyValue("--custom-page-color").trim()])).toEqual(["custom", "#102030"]);
   });
 });

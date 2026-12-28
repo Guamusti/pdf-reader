@@ -64,6 +64,18 @@ export async function openDoc(page, name, base = "/") {
   await page.keyboard.press("Escape");
 }
 
+// Las pruebas específicas del lienzo de página única lo piden expresamente.
+export async function selectSinglePage(page) {
+  await page.waitForSelector("#continuousView:not([hidden]) .cont-page");
+  await page.evaluate(() => document.querySelector('[data-view-mode="single"]').click());
+  await page.waitForSelector('#canvasWrap:not([hidden]) #pdfCanvas[data-page]:not([data-page=""])');
+}
+
+export async function openSingleDoc(page, name, base = "/") {
+  await openDoc(page, name, base);
+  await selectSinglePage(page);
+}
+
 // Arrastre con el ratón entre dos puntos.
 export async function drag(page, x1, y1, x2, y2, steps = 6) {
   await page.mouse.move(x1, y1);

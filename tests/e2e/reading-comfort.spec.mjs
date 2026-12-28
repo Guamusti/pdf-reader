@@ -1,7 +1,7 @@
 // Añadir desde un enlace, «Sin márgenes», pasar página tocando los bordes y
 // modo oscuro que no invierte las fotos.
 import { test, expect, devices } from "@playwright/test";
-import { offlineCdn, openDoc, stylus, FIXTURES } from "./helpers.mjs";
+import { offlineCdn, openSingleDoc, stylus, FIXTURES } from "./helpers.mjs";
 
 const { defaultBrowserType, ...iphone } = devices["iPhone 13"];
 
@@ -49,7 +49,7 @@ test.describe("móvil", () => {
   test.use({ ...iphone });
 
   test("«Sin márgenes» amplía hasta que el texto llena el ancho", async ({ page }) => {
-    await openDoc(page, "margins.pdf");
+    await openSingleDoc(page, "margins.pdf");
     const before = parseInt(await page.locator("#zoomLabel").textContent(), 10);
     await page.click("#zoomLabel");
     await page.click('#zoomMenu [data-zoom-mode="crop"]');
@@ -67,7 +67,7 @@ test.describe("móvil", () => {
   });
 
   test("tocar el borde derecho avanza y el centro muestra u oculta la interfaz", async ({ page }) => {
-    await openDoc(page, "margins.pdf");
+    await openSingleDoc(page, "margins.pdf");
     const { width, height } = page.viewportSize();
     for (let i = 0; i < 6 && (await page.locator("#pageJump").inputValue()) === "1"; i++) {
       await page.touchscreen.tap(width - 20, height / 2);
@@ -88,7 +88,7 @@ test.describe("modo oscuro", () => {
   test.use({ viewport: { width: 1300, height: 900 } });
 
   test("la página se invierte pero la foto conserva sus colores", async ({ page }) => {
-    await openDoc(page, "margins.pdf");
+    await openSingleDoc(page, "margins.pdf");
     await page.evaluate(() => document.querySelector('[data-page-color="night"]').click());
     await expect(page.locator("html")).toHaveAttribute("data-page-dark", "");
     const patch = page.locator("#canvasWrap > .img-patches canvas");
@@ -112,7 +112,9 @@ test.describe("móvil: gestos juntos", () => {
   test.use({ ...iphone });
 
   test("dos toques en el borde pasan dos veces y en el centro amplían; «Sin márgenes» se desliza", async ({ page, context }) => {
-    await openDoc(page, "refs.pdf");
+    await openSingleDoc(page, "refs.pdf");
+    // El cambio de diseño mueve el visor. Durante 250 ms, tocar frena la inercia.
+    await page.waitForTimeout(300);
     const { width, height } = page.viewportSize();
     const zoomBefore = await page.locator("#zoomLabel").textContent();
     await page.touchscreen.tap(width - 20, height / 2);

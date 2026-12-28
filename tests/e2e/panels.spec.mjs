@@ -22,7 +22,7 @@ test("Ctrl+B contrae el panel izquierdo, la página crece y se recuerda al volve
   await expect(page.locator("#bookmarkBtn")).toHaveAttribute("aria-pressed", "false");
   await page.waitForTimeout(500);
   await page.reload();
-  await page.waitForSelector("#canvasWrap:not([hidden])");
+  await page.waitForSelector("#continuousView:not([hidden]) .cont-page:first-child");
   await expect(page.locator(".sidebar")).toBeHidden();
   await page.keyboard.press("Control+b");
   await expect(page.locator(".sidebar")).toBeVisible();
@@ -47,7 +47,7 @@ test("Ctrl+Mayús+B acopla el asistente sin tapar la página; comparte sitio con
   await expect(page.locator("#assistantPanel")).toBeVisible();
   await page.waitForTimeout(700);
   const panel = await box(page, "#assistantPanel");
-  const canvas = await box(page, "#pdfCanvas");
+  const canvas = await box(page, "#continuousView .cont-page:first-child > canvas:first-child");
   expect(canvas.x + canvas.width).toBeLessThanOrEqual(panel.x);
   expect(Math.round(panel.x + panel.width)).toBe(1440);
   // Las notas ocupan el mismo sitio, y las flechas cambian de pestaña.

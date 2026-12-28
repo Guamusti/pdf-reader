@@ -49,11 +49,12 @@ test("Apple Pencil: trazos, palma, «Solo lápiz», deshacer y guardado", async 
   await touch("touchEnd");
   // La pizarra es corta: basta con comprobar que el dedo la desplaza.
   await expect.poll(() => page.evaluate(() => document.getElementById("boardScroll").scrollTop)).toBeGreaterThan(20);
+  // Compara la misma zona de la pizarra para incluir los dos trazos completos.
+  await page.evaluate(() => (document.getElementById("boardScroll").scrollTop = 0));
+  await page.waitForTimeout(200);
   expect(Math.abs((await yellowPixels(page, "#boardCanvas")) - two)).toBeLessThan(50);
 
   // Deshacer y rehacer.
-  await page.evaluate(() => (document.getElementById("boardScroll").scrollTop = 0));
-  await page.waitForTimeout(200);
   await page.keyboard.press("Control+z");
   expect(await yellowPixels(page, "#boardCanvas")).toBeLessThan(two - 100);
   await page.keyboard.press("Control+Shift+z");
@@ -70,11 +71,11 @@ test("Apple Pencil: trazos, palma, «Solo lápiz», deshacer y guardado", async 
 
 test("recortes enlazados: pastilla hacia el PDF y marca del PDF hacia la pizarra", async ({ page }) => {
   await openBoard(page);
-  const pdf = await page.locator("#pdfCanvas").boundingBox();
+  const pdf = await page.locator("#continuousView .cont-page:first-child > canvas:first-child").boundingBox();
   await page.click("[data-board-crop]");
   await drag(page, pdf.x + pdf.width * 0.1, pdf.y + pdf.height * 0.05, pdf.x + pdf.width * 0.9, pdf.y + pdf.height * 0.2);
   await expect(page.locator('[data-board-mode="move"]')).toHaveAttribute("aria-pressed", "true");
-  await expect(page.locator("#canvasWrap .board-link-mark")).toHaveCount(1);
+  await expect(page.locator("#continuousView .cont-page:first-child .board-link-mark")).toHaveCount(1);
   // La pastilla «p. N ↗» se dibuja en azul en el lienzo: se localiza y se pulsa.
   const badge = await page.evaluate(() => {
     const canvas = document.getElementById("boardCanvas");
@@ -94,7 +95,7 @@ test("recortes enlazados: pastilla hacia el PDF y marca del PDF hacia la pizarra
   await page.mouse.click(badge.x, badge.y);
   await expect(page.locator(".source-flash")).toHaveCount(1);
   await page.click("[data-board-close]");
-  await page.click("#canvasWrap .board-link-mark button");
+  await page.click("#continuousView .cont-page:first-child .board-link-mark button");
   await expect(page.locator("#boardPane")).toBeVisible();
 });
 

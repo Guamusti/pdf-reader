@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { offlineCdn, openDoc, drag, selectInkTool } from "./helpers.mjs";
+import { offlineCdn, openSingleDoc, drag, selectInkTool } from "./helpers.mjs";
 
 test.use({ viewport: { width: 1300, height: 900 } });
 
@@ -8,7 +8,7 @@ test.beforeEach(async ({ context }) => {
 });
 
 test("OCR de una página escaneada: texto seleccionable, resaltable y buscable", async ({ page }) => {
-  await openDoc(page, "scan.pdf");
+  await openSingleDoc(page, "scan.pdf");
   const chip = page.locator("#ocrChip");
   await expect(chip).toContainText("Página escaneada");
   await page.click('[data-ocr="page"]');

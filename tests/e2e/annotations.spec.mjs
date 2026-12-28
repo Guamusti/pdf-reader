@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 import { readFile } from "node:fs/promises";
-import { offlineCdn, openDoc, drag, stylus, wordRect, selectInkTool } from "./helpers.mjs";
+import { offlineCdn, openDoc, openSingleDoc, drag, stylus, wordRect, selectInkTool } from "./helpers.mjs";
 
 test.use({ viewport: { width: 1200, height: 850 }, hasTouch: true });
 
@@ -48,7 +48,7 @@ test("resaltar y dibujar con el lápiz en scroll continuo; el dedo desplaza", as
 });
 
 test("la palma no sustituye el trazo del lápiz sobre el PDF", async ({ page, context }) => {
-  await openDoc(page, "paper.pdf");
+  await openSingleDoc(page, "paper.pdf");
   await selectInkTool(page, "pen");
   const { pen, touch } = await stylus(context, page);
   const b = await page.locator("#canvasWrap").boundingBox();
@@ -67,7 +67,7 @@ test("la palma no sustituye el trazo del lápiz sobre el PDF", async ({ page, co
 });
 
 test("doble página muestra las anotaciones de la página derecha", async ({ page }) => {
-  await openDoc(page, "refs.pdf");
+  await openSingleDoc(page, "refs.pdf");
   await goTo(page, 2);
   await selectInkTool(page, "highlight");
   await selectWord(page, "#canvasWrap", "hook");
@@ -79,7 +79,7 @@ test("doble página muestra las anotaciones de la página derecha", async ({ pag
 });
 
 test("PDF anotado: anotaciones estándar con apariencia y la pizarra al final", async ({ page }) => {
-  await openDoc(page, "refs.pdf");
+  await openSingleDoc(page, "refs.pdf");
   // La nota se añade desde el menú de selección, antes de entrar en modo Ink
   // (el modo Ink sigue activo aunque se oculte su barra).
   await selectWord(page, "#canvasWrap", "hook length");
@@ -129,7 +129,7 @@ test.describe("anotar desde la selección y editar tocando", () => {
   };
 
   test("colores, subrayar, comentar y editar con un toque sin ocultar la interfaz", async ({ page }) => {
-    await openDoc(page, "refs.pdf");
+    await openSingleDoc(page, "refs.pdf");
     // Resaltar en verde desde el menú de la selección.
     await select(page, "pairwise");
     await expect(page.locator("#annotationActions")).toHaveClass(/show/);

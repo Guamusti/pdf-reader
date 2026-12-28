@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 import { readFile } from "node:fs/promises";
-import { offlineCdn, FIXTURES } from "./helpers.mjs";
+import { offlineCdn, selectSinglePage, FIXTURES } from "./helpers.mjs";
 
 // Formularios XFA dinámicos: los que en otros visores solo muestran
 // «Please wait… your PDF viewer may not be able to display this document».
@@ -12,6 +12,7 @@ async function openForm(page) {
   await page.goto("/");
   await page.waitForSelector("#fileInput", { state: "attached" });
   await page.setInputFiles("#fileInput", `${FIXTURES}/xfa.pdf`);
+  await selectSinglePage(page);
   await page.waitForSelector("#canvasWrap .xfa-host .xfaLayer input");
 }
 
@@ -33,6 +34,7 @@ test("se ve el formulario (no el aviso), se rellena, se recuerda y se exporta co
   await page.keyboard.press("Tab");
   await page.waitForTimeout(700);
   await page.reload();
+  await selectSinglePage(page);
   await page.waitForSelector("#canvasWrap .xfa-host .xfaLayer input");
   await expect(page.locator("#canvasWrap .xfa-host input").first()).toHaveValue("Ana García");
 

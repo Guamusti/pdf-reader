@@ -74,7 +74,7 @@ test("vincular una carpeta: subcarpetas, documentos, abrir, actualizar y desvinc
   await page.locator("#library .lib-folder.is-linked .lib-folder-open").click();
   await page.locator("#library .lib-book", { hasText: "guia" }).locator(".lib-open").click();
   await expect(page.locator("#docTitle")).toContainText("guia");
-  await expect(page.locator("#textLayer")).toContainText("Dimensions of irreducible representations");
+  await expect(page.locator("#continuousView .cont-page:first-child .textLayer")).toContainText("Dimensions of irreducible representations");
   // No se ha copiado: el registro guarda el acceso al archivo, no el PDF.
   expect(await page.evaluate(async () => {
     const db = await new Promise((resolve) => { const r = indexedDB.open("paper-reader-db"); r.onsuccess = () => resolve(r.result); });
@@ -146,7 +146,7 @@ test("si el navegador olvida el permiso: aviso en la biblioteca y «Dar acceso»
   await page.click("#libraryAddMore");
   await page.locator("#libraryMenu button", { hasText: "Vincular carpeta del ordenador" }).click();
   await page.locator("#library .lib-book", { hasText: "tema" }).locator(".lib-open").click();
-  await expect(page.locator("#textLayer")).toContainText("Dimensions");
+  await expect(page.locator("#continuousView .cont-page:first-child .textLayer")).toContainText("Dimensions");
   // Al volver a abrir la app, Chrome pide el permiso de nuevo.
   await page.addInitScript(() => {
     let granted = false;
@@ -164,5 +164,5 @@ test("si el navegador olvida el permiso: aviso en la biblioteca y «Dar acceso»
   await expect(page.locator("#libraryNotice")).toBeHidden();
   await page.locator("#library .lib-folder.is-linked .lib-folder-open").click();
   await page.locator("#library .lib-book", { hasText: "tema" }).locator(".lib-open").click();
-  await expect(page.locator("#textLayer")).toContainText("Dimensions");
+  await expect(page.locator("#continuousView .cont-page:first-child .textLayer")).toContainText("Dimensions");
 });

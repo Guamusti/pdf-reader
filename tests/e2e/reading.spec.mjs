@@ -1,5 +1,5 @@
 import { test, expect, devices } from "@playwright/test";
-import { offlineCdn, openDoc, wordRect } from "./helpers.mjs";
+import { offlineCdn, openDoc, openSingleDoc, wordRect } from "./helpers.mjs";
 
 const { defaultBrowserType, ...pixel7 } = devices["Pixel 7"];
 
@@ -17,7 +17,7 @@ test.describe("referencias matemáticas", () => {
   test.use({ viewport: { width: 1300, height: 900 } });
 
   test("vista previa de teorema, ecuación y sección; «Volver»", async ({ page }) => {
-    await openDoc(page, "refs.pdf");
+    await openSingleDoc(page, "refs.pdf");
     await goTo(page, 3);
     for (const [word, label] of [["Theorem 2.3", "Teorema 2.3 · página 1"], ["(6.1)", "Ecuación (6.1) · página 1"], ["Section 3.2", "Sección 3.2 · página 2"]]) {
       await page.keyboard.press("Escape");
@@ -43,7 +43,7 @@ test.describe("referencias matemáticas", () => {
   });
 
   test("color de página en todas las páginas y vistas", async ({ page }) => {
-    await openDoc(page, "refs.pdf");
+    await openSingleDoc(page, "refs.pdf");
     await expect(page.locator("#appearancePopover [data-page-color]")).toHaveCount(10);
     await page.evaluate(() => document.querySelector('[data-page-color="sepia"]').click());
     const tint = (selector) => page.evaluate((selector) => getComputedStyle(document.querySelector(selector), "::after").backgroundColor, selector);
@@ -68,7 +68,7 @@ test.describe("móvil", () => {
   test("referencias al tocar, cabecera bajo el notch, modo inmersivo, pie contraído y menú «Más»", async ({ page, context }) => {
     const cdp = await context.newCDPSession(page);
     await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { top: 47, bottom: 34, left: 0, right: 0 } });
-    await openDoc(page, "refs.pdf");
+    await openSingleDoc(page, "refs.pdf");
     expect(Math.round((await page.locator(".toolbar").boundingBox()).height)).toBe(101);
 
     await goTo(page, 3);
@@ -98,7 +98,7 @@ test.describe("iPad", () => {
   test.use({ viewport: { width: 820, height: 1180 }, hasTouch: true });
 
   test("el menú «Más» da acceso a lo que no está en la barra (OCR, estudiar, PDF anotado…)", async ({ page }) => {
-    await openDoc(page, "scan.pdf");
+    await openSingleDoc(page, "scan.pdf");
     await expect(page.locator("#mobileMoreBtn")).toBeVisible();
     await page.click("#mobileMoreBtn");
     // Todo está en el menú, ordenado por secciones.
