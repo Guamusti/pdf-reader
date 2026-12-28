@@ -1359,7 +1359,7 @@ function formatBytes(bytes) {
 // Un único archivo .paperbackup con la biblioteca (opcionalmente sin los PDFs),
 // todas las notas, anotaciones, tarjetas y ajustes. Puede cifrarse con una
 // contraseña. Restaurar combina: no borra nada de lo que ya tengas.
-const DEVICE_ONLY_KEYS = /^paper\.(signature|split-doc|library-folder|notes-window|assistant-window|ink-position|assistant-bubble|tts-[\w-]+|notes-minimized|footer-minimized|design-version|last-backup-at|split-width|dock-[\w-]+|sidebar-[\w-]+|ai-profile|ai-server|ai-webllm-consent|ai-vision-consent|sync-[\w-]+|__[\w-]+)$/;
+const DEVICE_ONLY_KEYS = /^paper\.(signature|split-doc|library-folder|notes-window|assistant-window|ink-position|assistant-bubble|tts-[\w-]+|notes-minimized|footer-minimized|design-version|last-backup-at|split-width|dock-[\w-]+|sidebar-[\w-]+|ai-profile|ai-server|ai-bridge|ai-webllm-consent|ai-vision-consent|sync-[\w-]+|__[\w-]+)$/;
 async function exportFullBackup({ includeFiles = true, passphrase = "" } = {}) {
   if (!db) return toast("El almacenamiento local no está disponible");
   await kv.flush().catch(() => {});
@@ -2261,6 +2261,7 @@ async function openMoveBookMenu(anchor, id) {
   const merge = canMerge ? [{ label: "Unir a continuación del actual", icon: "merge", run: () => mergeBooks(currentBook.id, id).then(renderLibrary) }] : [];
   openLibraryMenu(anchor, [
     { label: pinned ? "Quitar fijado" : "Fijar arriba", icon: pinned ? "pinOff" : "pin", run: () => toggleBookPinned(id) },
+    { label: "Compartir…", icon: "share", run: () => shareDocument(id) },
     { label: "Renombrar…", icon: "pen", run: () => renameBook(id) },
     ...sideBySide,
     ...merge,
@@ -4903,11 +4904,11 @@ async function exportXfaForm() {
   try {
     if (choice === "flat") {
       const bytes = await buildFlatXfaPdf();
-      await shareOrDownload(`${base}-para-enviar.pdf`, new Blob([bytes], { type: "application/pdf" }));
+      if ((await shareOrDownload(`${base}-para-enviar.pdf`, new Blob([bytes], { type: "application/pdf" }))) === "cancelled") return true;
       toast("PDF para enviar listo, con datos, texto y firma");
     } else {
       const bytes = await pdfDoc.saveDocument();
-      await shareOrDownload(`${base}-rellenado.pdf`, new Blob([bytes], { type: "application/pdf" }));
+      if ((await shareOrDownload(`${base}-rellenado.pdf`, new Blob([bytes], { type: "application/pdf" }))) === "cancelled") return true;
       toast("Formulario guardado con los datos escritos");
     }
   } catch (error) {
@@ -6470,7 +6471,7 @@ function paletteActions() {
     { icon: "✦", title: "Resumir esta página con IA", keys: "resumen sintesis puntos clave", when: hasDoc, run: () => runAssistantAction("summary", { kind: "page" }) },
     { icon: "✦", title: "Resumir todo el documento con IA", keys: "resumen general sintesis documento completo", when: hasDoc, run: () => runAssistantAction("summary", { kind: "document" }) },
     { icon: "✦", title: "Explicar la selección con IA", keys: "explicar simplificar entender", when: hasDoc, run: () => runAssistantAction("explain", captureReaderSelection() ? { kind: "selection" } : { kind: "page" }) },
-    { icon: "✦", title: "Preguntar al documento (IA local)", keys: "asistente ia chat pregunta", when: hasDoc, run: () => openAssistant({ context: { kind: "document" }, focus: true }) },
+    { icon: "✦", title: "Preguntar al documento (IA)", keys: "asistente ia chat pregunta", when: hasDoc, run: () => openAssistant({ context: { kind: "document" }, focus: true }) },
     { icon: "☀", title: "Tema claro", keys: "apariencia color", run: () => setTheme("light") },
     { icon: "☾", title: "Tema oscuro", keys: "apariencia noche", run: () => setTheme("dark") },
     { icon: "◐", title: "Tema automático (según el dispositivo)", keys: "apariencia sistema auto", run: () => setTheme("auto") },
@@ -6482,6 +6483,7 @@ function paletteActions() {
     { icon: "◫", title: "Capas del documento (mostrar u ocultar)", keys: "capas layers plano cad ocg contenido opcional", when: hasPdf && Boolean(layerConfig), run: openLayers },
     ...DRAW_ENGINES.filter(([id]) => id !== motorElegido()).map(([id, name]) => ({ icon: "⚙", title: `Dibujar los PDF con ${name}`, keys: "motor lince pdfjs pdf.js renderizado cambiar", run: () => setDrawEngine(id) })),
     { icon: "⏱", title: "Diagnóstico: por qué tarda esta página", keys: "motor comparar lento rendimiento velocidad tarda diagnostico renderizado pesado", when: hasPdf, run: diagnosePage },
+    { icon: "↗", title: shareLabel(), keys: "compartir enviar whatsapp correo email airdrop archivo mandar share", when: hasDoc, run: () => shareDocument() },
     { icon: "⎙", title: "Imprimir", keys: "imprimir print impresora papel", when: hasPdf || currentBook?.kind === "html", run: printDocument },
     { icon: "✂", title: "Extraer páginas a un PDF nuevo", keys: "extraer dividir separar recortar paginas rango split", when: hasPdf, run: extractPages },
     { icon: "⇩", title: "Guardar PDF con las anotaciones dentro", keys: "exportar descargar pdf anotado acrobat zotero goodnotes compartir", when: hasPdf, run: exportAnnotatedPdf },
@@ -6530,7 +6532,7 @@ const PALETTE_MODES = {
 };
 const ACTION_GROUPS = [
   ["Asistente IA", /\bIA\b|Asistente|Recortar una zona/],
-  ["Documento", /biblioteca|Añadir PDF|Nuevo documento|Guardar cambios|Imprimir|Extraer páginas|Guardar PDF|Exportar|Referencias|Copia de seguridad|Sincronizar/i],
+  ["Documento", /biblioteca|Añadir PDF|Nuevo documento|Guardar cambios|Compartir|Imprimir|Extraer páginas|Guardar PDF|Exportar|Referencias|Copia de seguridad|Sincronizar/i],
   ["Anotar y estudiar", /Anotar:|Nota|apunte|notas|Deshacer|Pizarra|tarjeta|Estudiar|Marcar o desmarcar/i],
   ["Vista", /Diseño|Temas|Tema |Modo lectura|PDF original|Presentación|enfoque|Zoom|Ajustar|Página completa|Acercar|Alejar|Girar|dividida|panel lateral|Miniaturas/i],
   ["Navegar", /Ir a|Volver a la vista|Cambiar de documento/i],
@@ -7619,6 +7621,7 @@ const ICONS = {
   sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
   moon: '<path d="M20.5 14.5A8.5 8.5 0 1 1 9.5 3.5a7 7 0 0 0 11 11z"/>',
   download: '<path d="M12 4v11"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/>',
+  share: '<path d="M12 15V3.5"/><path d="m8 7 4-3.5L16 7"/><path d="M8 10.5H6.5a1.5 1.5 0 0 0-1.5 1.5v7A1.5 1.5 0 0 0 6.5 20.5h11A1.5 1.5 0 0 0 19 19v-7a1.5 1.5 0 0 0-1.5-1.5H16"/>',
   printer: '<path d="M7 9V4h10v5"/><rect x="4" y="9" width="16" height="8" rx="2"/><path d="M7 14h10v6H7z"/>',
   scissors: '<circle cx="6.5" cy="6.5" r="2.5"/><circle cx="6.5" cy="17.5" r="2.5"/><path d="M8.6 8.2 20 18M8.6 15.8 20 6"/>',
   merge: '<rect x="4" y="3.5" width="9" height="12" rx="1.5"/><rect x="11" y="8.5" width="9" height="12" rx="1.5"/>',
@@ -8152,7 +8155,7 @@ function renderStudyOverview(added = 0) {
   $("studyBody").innerHTML = `<div class="study-stats"><div class="study-stat study-stat-main"><strong>${due.length}</strong><small>para repasar hoy</small></div><div class="study-stat"><strong>${fresh}</strong><small>nuevas</small></div><div class="study-stat"><strong>${learned}</strong><small>aprendidas (≥ 3 sem.)</small></div><div class="study-stat"><strong>${cards.length}</strong><small>en total</small></div></div>
   <div class="study-actions">
     <button class="btn primary-action" data-study="review" ${due.length ? "" : "disabled"}>${due.length ? `Empezar repaso · ${due.length} tarjeta${due.length > 1 ? "s" : ""}` : "Nada pendiente por hoy"}<small>${due.length ? "Espacio muestra la respuesta · 1–4 para calificar" : next ? `Próxima tarjeta ${new Date(next.due).toLocaleDateString("es-ES", { weekday: "long", day: "numeric", month: "short" })}` : "Crea tarjetas para empezar"}</small></button>
-    <button class="btn" data-study="ai">Generar tarjetas de la página ${currentPage} con IA local<small>El texto no sale de tu dispositivo</small></button>
+    <button class="btn" data-study="ai">Generar tarjetas de la página ${currentPage} con IA<small>${aiProfile() === "subscription" ? "El texto de la página se envía a tu proveedor" : "El texto no sale de tu dispositivo"}</small></button>
     <button class="btn" data-study="new">Nueva tarjeta<small>Escribe una pregunta y su respuesta</small></button>
   </div>
   <p class="study-hint">${added ? `<b>${added} tarjeta${added > 1 ? "s nuevas" : " nueva"}</b> a partir de tus notas. ` : ""}Las tarjetas se crean solas desde tus resaltados (ejercicio de huecos) y desde las notas escritas como <code>pregunta :: respuesta</code>, también en el cuaderno.</p>
@@ -8234,7 +8237,12 @@ async function completeLocalAi(prompt) {
       if (session !== base) session.destroy?.();
     }
   }
-  if (!localAiEngine && aiProfile() !== "server" && !webllmConsented()) throw new Error("Abre el asistente (I) y autoriza la descarga del modelo local para usar la IA.");
+  if (capability.kind === "server") {
+    let answer = "";
+    await streamServerChat({ model: aiServerConfig().model, messages: [{ role: "user", content: prompt }], maxTokens: 700, onToken: withoutThinking((delta) => (answer += delta)) });
+    return answer;
+  }
+  if (!localAiEngine && !webllmConsented()) throw new Error("Abre el asistente (I) y autoriza la descarga del modelo local para usar la IA.");
   const engine = await getWebLlmAi();
   const reply = await engine.chat.completions.create({
     messages: [{ role: "user", content: prompt }],
@@ -8248,7 +8256,7 @@ async function generateCardsWithAi() {
   const text = (await getPagePlainText(currentPage)).slice(0, 6000);
   if (text.trim().length < 80) return toast("Esta página tiene poco texto para generar tarjetas");
   $("studyPanel").hidden = false;
-  $("studyBody").innerHTML = '<div class="study-done"><strong>Generando tarjetas…</strong><p>La IA local está leyendo la página. La primera vez puede tardar mientras se prepara el modelo.</p></div>';
+  $("studyBody").innerHTML = '<div class="study-done"><strong>Generando tarjetas…</strong><p>La IA está leyendo la página. La primera vez puede tardar mientras se prepara el modelo.</p></div>';
   try {
     const answer = await completeLocalAi(`Eres un profesor. A partir del TEXTO, crea entre 3 y 6 tarjetas de estudio en español sobre las ideas más importantes. Responde SOLO con líneas con este formato exacto, una tarjeta por línea:\nP: <pregunta concreta> || R: <respuesta breve y correcta>\n\nTEXTO (página ${currentPage}):\n"""${text}"""`);
     const cards = String(answer)
@@ -13006,10 +13014,127 @@ async function syncWakeLock() {
 document.addEventListener("visibilitychange", () => syncWakeLock());
 setInterval(() => syncWakeLock(), 5000);
 
+// ---- Compartir ----
+// Abre la hoja de compartir del sistema con el archivo. Devuelve "shared",
+// "cancelled" o "downloaded" (cuando el navegador no sabe compartir archivos).
+async function shareFile(name, blob) {
+  const file = new File([blob], name, { type: blob.type || (/\.pdf$/i.test(name) ? "application/pdf" : /\.epub$/i.test(name) ? "application/epub+zip" : /\.x?html?$/i.test(name) ? "text/html" : "text/plain") });
+  const download = () => (downloadBlob(name, file), "downloaded");
+  let supported = false;
+  try {
+    supported = Boolean(navigator.share && navigator.canShare?.({ files: [file] }));
+  } catch {}
+  if (!supported) return download();
+  const share = async () => {
+    try {
+      await navigator.share({ files: [file], title: name });
+      return "shared";
+    } catch (error) {
+      return error?.name === "AbortError" ? "cancelled" : error?.name === "NotAllowedError" ? "blocked" : "failed";
+    }
+  };
+  let result = await share();
+  if (result === "blocked") {
+    // Preparar un PDF largo tarda más de lo que el navegador da por válido el
+    // toque que lo pidió: se pide otro con el archivo ya listo.
+    showLoader(false);
+    const choice = await chooseOption({ title: "Listo para compartir", text: name, options: [
+      { id: "share", label: "Compartir", hint: "Abrir el menú de compartir.", primary: true },
+      { id: "download", label: "Descargar", hint: "Guardarlo en este dispositivo." },
+    ] });
+    if (!choice) return "cancelled";
+    if (choice === "download") return download();
+    result = await share();
+  }
+  return result === "shared" || result === "cancelled" ? result : download();
+}
 async function shareOrDownload(name, blob) {
-  const file = new File([blob], name, { type: blob.type });
-  if (window.innerWidth <= 900 && navigator.canShare?.({ files: [file] })) await navigator.share({ files: [file], title: name }).catch(() => downloadBlob(name, blob));
-  else downloadBlob(name, blob);
+  if (window.innerWidth <= 900) return shareFile(name, blob);
+  downloadBlob(name, blob);
+  return "downloaded";
+}
+// Lo que se ha añadido a un PDF (abierto o no), en palabras; "" si nada.
+function addedToPdf(id) {
+  const parts = [];
+  const plural = (count, one, many) => count && parts.push(`${count} ${count === 1 ? one : many}`);
+  // Las importadas del propio PDF ya están en el original, y una nota vacía no se escribe.
+  const marks = getJSON(key(id, "annotations"), []).filter((mark) => !String(mark.sourceId || "").startsWith("pdf:") && (mark.type !== "sticky" || String(mark.note || "").trim()));
+  const notes = marks.filter((mark) => String(mark.note || "").trim()).length;
+  plural(marks.length - notes, "marca", "marcas");
+  plural(notes, "nota", "notas");
+  if ((kv.getItem(key(id, "doc-note")) || "").trim()) parts.push("la nota del documento");
+  const drawn = currentBook?.id === id ? board.data : getJSON(key(id, "board"), null);
+  if (drawn?.strokes?.length || drawn?.items?.length) parts.push("la pizarra");
+  if (["form-values", "xfa-values"].some((name) => Object.keys(getJSON(key(id, name), null) || {}).length)) parts.push("los datos del formulario");
+  return parts.length > 1 ? `${parts.slice(0, -1).join(", ")} y ${parts.at(-1)}` : parts[0] || "";
+}
+function shareLabel() {
+  return pdfDoc ? "Compartir PDF" : "Compartir documento";
+}
+function shareToast(result) {
+  if (result === "downloaded") toast("Este navegador no puede compartir este archivo: se ha descargado", 4000);
+}
+// Comparte el documento abierto o uno de la biblioteca. Si tiene cosas tuyas
+// encima se pregunta antes: así no se envían notas personales sin querer.
+async function shareDocument(id = currentBook?.id) {
+  if (!id) return toast("Abre un documento primero");
+  const isCurrent = currentBook?.id === id;
+  if (isCurrent) {
+    flushNotebook();
+    saveXfaValues();
+    if ((codeWorkspace.active && codeWorkspace.editor?.isDirty()) || htmlDraftDirty()) {
+      const choice = await chooseOption({ title: "Hay cambios sin guardar", options: [
+        { id: "save", label: "Guardar y compartir", hint: "Se envía con los últimos cambios.", primary: true },
+        { id: "saved", label: "Compartir sin los cambios", hint: "Se envía la última versión guardada." },
+      ] });
+      if (!choice || (choice === "save" && !(await saveEditableDocument()))) return;
+    }
+  }
+  try {
+    const record = isCurrent ? currentBook : await dbGet(id);
+    if (!record) return toast("Documento no encontrado");
+    const added = isTextBook(record) ? "" : addedToPdf(id);
+    if (added) {
+      const choice = await chooseOption({ title: "Compartir PDF", text: bookDisplayTitle(record), options: [
+        { id: "annotated", label: "Con lo que has añadido", hint: `Incluye ${added}.${isCurrent ? "" : " Se abrirá para prepararlo."}`, primary: true },
+        { id: "original", label: "PDF original", hint: "Tal como lo añadiste, sin nada tuyo." },
+      ] });
+      if (!choice) return;
+      if (choice === "annotated") {
+        if (!isCurrent) {
+          closeLibrary();
+          await openStored(id);
+          if (currentBook?.id !== id || !pdfDoc) return;
+        }
+        return await shareAnnotatedPdf();
+      }
+    }
+    const blob = record.blob || (record.handle ? await linkedFile(record, { interactive: true }) : (await dbGet(id))?.blob);
+    if (!blob) return toast("No se encontró el archivo de este documento");
+    shareToast(await shareFile(record.name, blob));
+  } catch (error) {
+    console.error("No se pudo compartir", error);
+    toast(error instanceof LinkedAccessError ? error.message : "No se pudo compartir el documento", 4000);
+  }
+}
+async function shareAnnotatedPdf() {
+  const book = currentBook;
+  const base = book.name.replace(/\.pdf$/i, "");
+  showLoader(true, "Preparando el PDF…", "Con lo que has añadido");
+  try {
+    const xfa = isXfaDocument();
+    const bytes = xfa ? await buildFlatXfaPdf() : (await buildAnnotatedPdf()).bytes;
+    showLoader(false);
+    shareToast(await shareFile(`${base}-${xfa ? "para-enviar" : isFormDocument() ? "rellenado" : "anotado"}.pdf`, new Blob([bytes], { type: "application/pdf" })));
+  } catch (error) {
+    if (error?.code !== "encrypted") throw error;
+    toast("Este PDF está protegido: solo se puede compartir el original", 6000, { label: "Compartir original", run: async () => {
+      const blob = await recordBlob(book);
+      if (blob) shareToast(await shareFile(book.name, blob));
+    } });
+  } finally {
+    showLoader(false);
+  }
 }
 async function buildAnnotatedPdf({ includeBoard = true } = {}) {
   const lib = await loadPdfLib();
@@ -13111,15 +13236,11 @@ async function exportAnnotatedPdf() {
     const marks = `${count} ${count === 1 ? "anotación" : "anotaciones"}${boardPages ? ` y ${boardPages} página${boardPages === 1 ? "" : "s"} de pizarra` : ""}`;
     const summary = isForm ? `los datos del formulario${count || boardPages ? ` y ${marks}` : ""}` : marks;
     // En el móvil se ofrece compartir (GoodNotes, Files, Drive…); si no, se descarga.
-    if (document.body.classList.contains("is-mobile") && navigator.canShare?.({ files: [file] })) {
-      try {
-        await navigator.share({ files: [file], title: name });
-        return toast(`PDF anotado listo: ${summary}`);
-      } catch (error) {
-        if (error?.name === "AbortError") return;
-      }
-    }
-    downloadBlob(name, file);
+    if (document.body.classList.contains("is-mobile")) {
+      const result = await shareFile(name, file);
+      if (result === "cancelled") return;
+      if (result === "shared") return toast(`PDF anotado listo: ${summary}`);
+    } else downloadBlob(name, file);
     toast(`PDF anotado descargado: ${summary}`);
   } catch (error) {
     console.error("No se pudo crear el PDF anotado", error);
@@ -15082,7 +15203,7 @@ async function refreshAssistantCapability() {
   const model = $("assistantModel");
   if (!model) return;
   model.dataset.state = "checking";
-  model.querySelector("span").textContent = "Comprobando la IA local…";
+  model.querySelector("span").textContent = "Comprobando la IA…";
   const capability = await inspectAiCapability();
   assistantCapability = capability;
   const consented = webllmConsented();
@@ -15097,11 +15218,13 @@ async function refreshAssistantCapability() {
           ? ["ready", `${profile.label} · listo`]
           : ["download", consented ? `${profile.label} · se cargará al usarlo` : `${profile.label} · requiere descarga (${profile.size})`]
         : capability.kind === "server"
-          ? ["ready", `Tu ordenador · ${aiServerConfig().model || "elige un modelo"}`]
+          ? aiProfile() === "subscription"
+            ? [aiServerConfig().model ? "ready" : "download", `Tu suscripción · ${aiServerConfig().model ? subscriptionModelName(aiServerConfig().model) : "sin conectar"}`]
+            : ["ready", `Tu ordenador · ${aiServerConfig().model || "elige un modelo"}`]
           : ["off", "IA local no disponible"];
   model.dataset.state = state;
   model.querySelector("span").textContent = `${text} ▾`;
-  model.title = capability.kind === "none" ? `${capability.reason} Pulsa para elegir otro motor.` : "Motor de IA (pulsa para cambiarlo). Todo es gratuito y se procesa en tu dispositivo.";
+  model.title = capability.kind === "none" ? `${capability.reason} Pulsa para elegir otro motor.` : `Motor de IA (pulsa para cambiarlo). ${aiPrivacyNote()}`;
   if (!assistantThread.length) renderAssistantThread();
 }
 function applyAssistantGeometry() {
@@ -15496,7 +15619,7 @@ function renderAssistantDock() {
 function assistantEmptyHtml() {
   const capability = assistantCapability;
   const unavailable = capability?.kind === "none";
-  return `<div class="as-empty"><div class="as-empty-mark">${iconSvg("sparkles")}</div><strong>Tu asistente de lectura</strong><p>${pdfDoc && !isTextBook(currentBook) ? "Elige sobre qué trabajar —una <b>selección</b>, la <b>página</b> o <b>todo el documento</b>— y pulsa una acción o escribe una pregunta." : "Elige sobre qué trabajar —una <b>selección</b> o <b>todo el documento</b>— y pulsa una acción o escribe una pregunta."}</p><ul><li><b>Selecciona texto</b> en el documento y usa los botones que aparecen junto a él.</li><li>Las respuestas citan las páginas: pulsa <span class="as-cite">p. 4</span> para ir allí.</li><li>Todo se procesa en este dispositivo. Nada sale de tu navegador.</li></ul>${
+  return `<div class="as-empty"><div class="as-empty-mark">${iconSvg("sparkles")}</div><strong>Tu asistente de lectura</strong><p>${pdfDoc && !isTextBook(currentBook) ? "Elige sobre qué trabajar —una <b>selección</b>, la <b>página</b> o <b>todo el documento</b>— y pulsa una acción o escribe una pregunta." : "Elige sobre qué trabajar —una <b>selección</b> o <b>todo el documento</b>— y pulsa una acción o escribe una pregunta."}</p><ul><li><b>Selecciona texto</b> en el documento y usa los botones que aparecen junto a él.</li><li>Las respuestas citan las páginas: pulsa <span class="as-cite">p. 4</span> para ir allí.</li><li>${aiPrivacyNote()}</li></ul>${
     unavailable ? `<div class="as-warning"><strong>IA local no disponible</strong><p>${escapeHtml(capability.reason)}</p><p>Funciona en Chrome o Edge actualizados (IA integrada o WebGPU).</p></div>` : ""
   }</div>`;
 }
@@ -15561,7 +15684,7 @@ async function assistantPageText(pageNumber) {
 // completo sin superar la ventana de contexto de un modelo local.
 function sampleDocumentChunks(chunks, budget = 8000) {
   if (!chunks.length) return [];
-  const perChunk = Math.max(400, Math.floor(budget / Math.min(chunks.length, 12)));
+  const perChunk = Math.max(400, Math.floor(budget / Math.min(chunks.length, Math.max(12, Math.floor(budget / 1400)))));
   const count = Math.max(1, Math.min(chunks.length, Math.floor(budget / perChunk)));
   const picked = [];
   for (let index = 0; index < count; index++) picked.push(chunks[Math.floor((index * chunks.length) / count)]);
@@ -15583,13 +15706,16 @@ async function assistantSourceText(context, action, question, signal) {
     return { text, pages: isTextBook(currentBook) ? [] : [page], label: isTextBook(currentBook) ? "documento" : `página ${page}` };
   }
   const chunks = await ensureDocumentContextIndex(signal);
+  // Los modelos de la suscripción leen mucho más texto que los del navegador.
+  const large = aiProfile() === "subscription";
+  const room = large ? 60_000 : 8000;
   if (action === "ask") {
     const ranked = rankAiChunks(chunks, question);
-    const chosen = (ranked.filter((chunk) => chunk.score > 0.5).length ? ranked.filter((chunk) => chunk.score > 0.5) : ranked).slice(0, 6);
-    const text = chosen.map((chunk) => `[p. ${chunk.page}]\n${chunk.content}`).join("\n\n").slice(0, 8000);
+    const chosen = (ranked.filter((chunk) => chunk.score > 0.5).length ? ranked.filter((chunk) => chunk.score > 0.5) : ranked).slice(0, large ? 45 : 6);
+    const text = chosen.map((chunk) => `[p. ${chunk.page}]\n${chunk.content}`).join("\n\n").slice(0, room);
     return { text, pages: [...new Set(chosen.map((chunk) => chunk.page))].sort((a, b) => a - b), label: "fragmentos más relevantes del documento", cited: true };
   }
-  const sample = sampleDocumentChunks(chunks, 8000);
+  const sample = sampleDocumentChunks(chunks, room);
   const text = sample.map((chunk) => `[p. ${chunk.page}]\n${chunk.content}`).join("\n\n");
   return { text, pages: [], label: "fragmentos repartidos por todo el documento", cited: true, sampled: true };
 }
@@ -16300,7 +16426,20 @@ const AI_PROFILES = {
   advanced: { label: "Avanzado", hint: "Qwen 3.5 de 4B: para matemáticas y artículos técnicos. GPU con unos 4 GB.", size: "3,9 GB", mb: 3900, models: ["Qwen3.5-4B-q4f16_1-MLC", "Qwen3-4B-q4f16_1-MLC", "Phi-4-mini-instruct-q4f16_1-MLC"] },
   max: { label: "Máximo", hint: "Qwen 3.5 de 9B: lo más capaz que funciona dentro del navegador. GPU con 8 GB.", size: "6,4 GB", mb: 6500, models: ["Qwen3.5-9B-q4f16_1-MLC", "Qwen3-8B-q4f16_1-MLC", "Qwen2.5-7B-Instruct-q4f16_1-MLC"] },
   server: { label: "Tu ordenador (Ollama / LM Studio)", hint: "Modelos grandes y con visión que ya tengas instalados. Gratis y privado.", size: "", mb: 0, models: [] },
+  subscription: { label: "Tu suscripción (ChatGPT, Claude o Gemini)", hint: "Sin clave de API: usa el plan que ya pagas mediante un puente en tu ordenador. El texto que consultas se envía a ese proveedor.", size: "", mb: 0, models: [] },
 };
+// Motores que atiende un programa del ordenador, con la API de OpenAI.
+function isServerProfile(profile = aiProfile()) {
+  return profile === "server" || profile === "subscription";
+}
+// Con la suscripción, el texto consultado sale del dispositivo: hay que decirlo.
+function aiPrivacyNote() {
+  return aiProfile() === "subscription" ? "Lo que consultas se envía a tu proveedor de IA; el resto del documento se queda aquí." : "Todo se procesa en este dispositivo. Nada sale de tu navegador.";
+}
+function subscriptionModelName(id) {
+  const known = bridgeStatus?.data.find((model) => model.id === id);
+  return known?.name || String(id).split("/").pop();
+}
 function aiProfile() {
   const value = kv.getItem("paper.ai-profile");
   return AI_PROFILES[value] ? value : "auto";
@@ -16308,9 +16447,14 @@ function aiProfile() {
 // Perfil de WebLLM efectivo («auto» usa el ligero cuando no hay IA integrada).
 function webllmProfileKey() {
   const profile = aiProfile();
-  return profile === "auto" || profile === "server" ? "light" : profile;
+  return profile === "auto" || isServerProfile(profile) ? "light" : profile;
 }
 function aiServerConfig() {
+  if (aiProfile() === "subscription") {
+    const bridge = { url: "http://localhost:8765", model: "", key: "", ...getJSON("paper.ai-bridge", {}) };
+    // Gemini, por suscripción, solo acepta texto.
+    return { ...bridge, visionModel: bridge.model.startsWith("gemini/") ? "" : bridge.model };
+  }
   return { url: "http://localhost:11434", model: "", visionModel: "", ...getJSON("paper.ai-server", {}) };
 }
 // El permiso de descarga es por modelo: aceptar 0,9 GB no autoriza 6 GB.
@@ -16381,25 +16525,32 @@ function withoutThinking(onToken) {
 function serverError(message) {
   return Object.assign(new Error(message), { name: "ServerAIError" });
 }
+function serverHeaders() {
+  const { key } = aiServerConfig();
+  return key ? { Authorization: `Bearer ${key}` } : {};
+}
 // Chat en streaming con un servidor compatible con la API de OpenAI (Ollama,
 // LM Studio, llama.cpp…) que corre en el ordenador del usuario.
 async function streamServerChat({ model, messages, maxTokens, signal, onToken }) {
   const { url } = aiServerConfig();
-  if (!model) throw serverError("Elige el modelo de tu servidor en el motor de IA (pulsa el indicador bajo «Asistente»).");
+  const subscription = aiProfile() === "subscription";
+  if (!model) throw serverError(subscription ? "Elige un modelo de tu suscripción en el motor de IA (pulsa el indicador bajo «Asistente»)." : "Elige el modelo de tu servidor en el motor de IA (pulsa el indicador bajo «Asistente»).");
   let response;
   try {
     response = await fetch(`${url.replace(/\/+$/, "")}/v1/chat/completions`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...serverHeaders() },
       body: JSON.stringify({ model, messages, stream: true, temperature: 0.2, max_tokens: maxTokens }),
       signal,
     });
   } catch (error) {
     if (error?.name === "AbortError") throw error;
+    if (subscription) throw serverError(`El puente no responde en ${url}. Ábrelo en tu ordenador (node puente.mjs) y reintenta.`);
     throw serverError(`No se pudo conectar con ${url}. Comprueba que Ollama o LM Studio está abierto y que admite conexiones desde esta web (en Ollama, arráncalo con OLLAMA_ORIGINS=${location.origin}).`);
   }
   if (!response.ok) {
     const detail = await response.text().catch(() => "");
+    if (subscription) throw serverError(bridgeErrorText(detail) || `El puente respondió con un error ${response.status}.`);
     throw serverError(response.status === 404 ? `El servidor no tiene el modelo «${model}». Descárgalo (en Ollama: ollama pull ${model}) o elige otro.` : `El servidor de IA respondió con un error ${response.status}. ${detail.slice(0, 160)}`);
   }
   const reader = response.body.getReader();
@@ -16414,12 +16565,72 @@ async function streamServerChat({ model, messages, maxTokens, signal, onToken })
     for (const line of lines) {
       const data = line.replace(/^data:\s*/, "").trim();
       if (!data || data === "[DONE]" || !line.startsWith("data:")) continue;
+      let event;
       try {
-        const delta = JSON.parse(data).choices?.[0]?.delta?.content;
-        if (delta) onToken(delta);
-      } catch {}
+        event = JSON.parse(data);
+      } catch {
+        continue;
+      }
+      if (event.error) throw serverError(event.error.message || "El servidor de IA interrumpió la respuesta.");
+      const delta = event.choices?.[0]?.delta?.content;
+      if (delta) onToken(delta);
     }
   }
+}
+function bridgeErrorText(body) {
+  try {
+    return JSON.parse(body).error?.message || "";
+  } catch {
+    return "";
+  }
+}
+// Último estado conocido del puente: proveedores con sesión y sus modelos.
+let bridgeStatus = null;
+async function refreshBridge() {
+  const status = () => $("assistantSettings")?.querySelector("[data-ai-bridge-status]");
+  if (status()) status().textContent = "Buscando el puente…";
+  let message = "";
+  try {
+    const { url } = aiServerConfig();
+    const response = await fetch(`${url.replace(/\/+$/, "")}/v1/models`, { headers: serverHeaders() });
+    const body = await response.text();
+    if (!response.ok) message = bridgeErrorText(body) || `Error ${response.status}.`;
+    else {
+      // Recién conectado, las instrucciones ya sobran.
+      if (!bridgeStatus) $("assistantSettings")?.querySelector('details[data-keep="setup"]')?.removeAttribute("open");
+      const { data = [], providers = [] } = JSON.parse(body);
+      bridgeStatus = { data, providers };
+    }
+  } catch {
+    message = "El puente no está abierto en este ordenador. Sigue los pasos de abajo.";
+  }
+  if (aiProfile() !== "subscription") return;
+  if (message) bridgeStatus = null;
+  else if (!bridgeStatus.data.some((model) => model.id === aiServerConfig().model)) saveBridge({ model: bridgeStatus.data[0]?.id || "" });
+  renderAiSettings();
+  if (status()) status().textContent = message || (bridgeStatus.data.length ? "Conectado." : "El puente está abierto, pero no hay ninguna sesión iniciada.");
+  refreshAssistantCapability();
+}
+function saveBridge(changes) {
+  const { url, model, key } = aiServerConfig();
+  setJSON("paper.ai-bridge", { url, model, key, ...changes });
+}
+function bridgeSettingsHtml() {
+  const { url, model, key } = aiServerConfig();
+  const { data = [], providers = [] } = bridgeStatus || {};
+  const groups = providers
+    .filter((provider) => provider.ok)
+    .map((provider) => `<optgroup label="${escapeHtml(provider.name)}">${data.filter((item) => item.owned_by === provider.id).map((item) => `<option value="${escapeHtml(item.id)}"${item.id === model ? " selected" : ""}>${escapeHtml(item.name)}</option>`).join("")}</optgroup>`)
+    .join("");
+  const missing = providers.filter((provider) => !provider.ok);
+  return `<div class="as-server"><label>Modelo<select class="field" data-ai-bridge="model" ${groups ? "" : "disabled"}>${groups || `<option>${model ? escapeHtml(subscriptionModelName(model)) : "Conecta el puente para verlos"}</option>`}</select></label>
+  <div class="as-server-test"><button type="button" class="btn" data-ai-bridge-test>Conectar</button><span data-ai-bridge-status role="status"></span></div>
+  ${missing.length ? `<ul class="as-bridge-missing">${missing.map((provider) => `<li><b>${escapeHtml(provider.name)}</b>: ${escapeHtml(provider.reason || "no disponible")}</li>`).join("")}</ul>` : ""}
+  ${model.startsWith("gemini/") ? `<p class="as-set-note">Gemini, por suscripción, solo acepta texto. Para recortes elige ChatGPT o Claude.</p>` : ""}
+  <details data-keep="setup" ${bridgeStatus ? "" : "open"}><summary>Cómo prepararlo</summary><ol><li>En el ordenador, instala <b>Node.js</b> y la herramienta oficial de tu plan, e inicia sesión en ella: <code>codex login</code> (ChatGPT), <code>claude</code> (Claude) o <code>agy login</code> (Gemini).</li><li>Descarga <a href="puente-ia/puente.mjs" download>puente.mjs</a> y ejecútalo: <code>node puente.mjs</code>. Déjalo abierto mientras lees.</li><li>Pulsa «Conectar». Si el navegador pregunta por el acceso a la red local, permítelo.</li></ol><p>Cada pregunta gasta de los límites de tu plan, no de una API. El puente no ve tus contraseñas.</p></details>
+  <details data-keep="mobile" ${key || !/localhost|127\.0\.0\.1/.test(url) ? "open" : ""}><summary>Usarlo desde el móvil</summary><p>Arranca el puente con <code>node puente.mjs --movil</code>, publícalo con HTTPS en tu red privada (por ejemplo, <code>tailscale serve 8765</code>) y escribe aquí la dirección y la clave que muestra.</p>
+  <label>Dirección<input class="field" data-ai-bridge="url" value="${escapeHtml(url)}" placeholder="http://localhost:8765" inputmode="url" autocapitalize="off" spellcheck="false"></label>
+  <label>Clave del puente<input class="field" type="password" data-ai-bridge="key" value="${escapeHtml(key)}" autocomplete="off" autocapitalize="off" spellcheck="false"></label></details></div>`;
 }
 async function listServerModels() {
   const { url } = aiServerConfig();
@@ -16433,8 +16644,10 @@ function renderAiSettings() {
   if (!box || box.hidden) return;
   const current = aiProfile();
   const server = aiServerConfig();
+  // Redibujar no debe cerrar el apartado en el que estás escribiendo.
+  const opened = [...box.querySelectorAll("details[data-keep][open]")].map((item) => item.dataset.keep);
   box.innerHTML = `<header><strong>Motor de IA</strong><button type="button" class="btn icon" data-ai-settings-close aria-label="Cerrar">${iconSvg("close")}</button></header>
-  <p class="as-set-note">Todas las opciones son gratuitas y funcionan en tu dispositivo: el documento no sale de él. Los modelos se descargan una sola vez.</p>
+  <p class="as-set-note">Las opciones de tu dispositivo son gratuitas y privadas: el documento no sale de él. «Tu suscripción» envía a tu proveedor el texto que consultas.</p>
   <div class="as-profiles" role="radiogroup" aria-label="Motor de IA">${Object.entries(AI_PROFILES)
     .map(
       ([id, profile]) =>
@@ -16449,8 +16662,11 @@ function renderAiSettings() {
   <datalist id="aiServerModels"></datalist>
   <div class="as-server-test"><button type="button" class="btn" data-ai-server-test>Probar conexión</button><span data-ai-server-status></span></div>
   <details><summary>Cómo prepararlo (5 minutos)</summary><ol><li>Instala <b>Ollama</b> (ollama.com) o <b>LM Studio</b>.</li><li>Descarga un modelo: <code>ollama pull qwen2.5:7b</code>; para fórmulas y figuras, uno visual: <code>ollama pull qwen2.5vl:7b</code>.</li><li>Permite esta web: cierra Ollama y arráncalo con <code>OLLAMA_ORIGINS=${escapeHtml(location.origin)} ollama serve</code>. En LM Studio, activa el servidor y «CORS» (dirección <code>http://localhost:1234</code>).</li></ol></details></div>`
-      : ""
+      : current === "subscription"
+        ? bridgeSettingsHtml()
+        : ""
   }`;
+  for (const name of opened) box.querySelector(`details[data-keep="${name}"]`)?.setAttribute("open", "");
 }
 function toggleAiSettings(force) {
   let box = $("assistantSettings");
@@ -16464,7 +16680,15 @@ function toggleAiSettings(force) {
       const button = event.target.closest("button");
       if (!button) return;
       if (button.dataset.aiSettingsClose !== undefined) return toggleAiSettings(false);
-      if (button.dataset.aiProfile) return setAiProfile(button.dataset.aiProfile);
+      if (button.dataset.aiProfile) {
+        await setAiProfile(button.dataset.aiProfile);
+        if (aiProfile() === "subscription") {
+          box.querySelector(".as-server")?.scrollIntoView({ block: "nearest" });
+          refreshBridge();
+        }
+        return;
+      }
+      if (button.dataset.aiBridgeTest !== undefined) return refreshBridge();
       if (button.dataset.aiServerTest !== undefined) {
         const status = box.querySelector("[data-ai-server-status]");
         status.textContent = "Conectando…";
@@ -16478,6 +16702,13 @@ function toggleAiSettings(force) {
       }
     });
     box.addEventListener("change", (event) => {
+      const bridgeField = event.target.dataset.aiBridge;
+      if (bridgeField) {
+        saveBridge({ [bridgeField]: event.target.value.trim() });
+        if (bridgeField !== "model") return refreshBridge();
+        renderAiSettings();
+        return refreshAssistantCapability();
+      }
       const field = event.target.dataset.aiServer;
       if (!field) return;
       setJSON("paper.ai-server", { ...aiServerConfig(), [field]: event.target.value.trim() });
@@ -16486,10 +16717,11 @@ function toggleAiSettings(force) {
   }
   box.hidden = force === undefined ? !box.hidden : !force;
   renderAiSettings();
+  if (!box.hidden && aiProfile() === "subscription" && !bridgeStatus) refreshBridge();
 }
 async function inspectAiCapability() {
   const profile = aiProfile();
-  if (profile === "server") {
+  if (isServerProfile(profile)) {
     return aiServerConfig().url ? { kind: "server" } : { kind: "none", reason: "Indica la dirección de tu servidor de IA (Ollama o LM Studio)." };
   }
   // Con un modelo elegido a mano se usa ese, aunque el navegador traiga el suyo.
@@ -16536,7 +16768,8 @@ async function inspectAiCapability() {
   }
 }
 async function inspectVisionCapability() {
-  if (aiProfile() === "server" && aiServerConfig().visionModel) return { ok: true, kind: "server" };
+  if (isServerProfile() && aiServerConfig().visionModel) return { ok: true, kind: "server" };
+  if (aiProfile() === "subscription") return { ok: false, kind: "none", reason: aiServerConfig().model ? "Gemini, por suscripción, solo acepta texto. Para recortes elige un modelo de ChatGPT o Claude en el motor de IA." : "Elige un modelo de tu suscripción en el motor de IA." };
   if (globalThis.LanguageModel?.availability) {
     try {
       const availability = await globalThis.LanguageModel.availability(
@@ -17830,6 +18063,7 @@ function mainMenuSections() {
       { id: "link-folder", icon: "link", label: "Vincular carpeta", when: linkedFoldersSupported(), run: linkComputerFolder },
       { id: "unlink-folder", icon: "close", label: "Desvincular carpeta", when: linkedRoots.size > 0, run: chooseUnlink },
       { id: "search", icon: "search", label: "Buscar", keys: [mod, "F"], when: hasDoc, run: () => openPalette("", "search") },
+      { id: "share", icon: "share", label: shareLabel(), when: hasDoc, run: () => shareDocument() },
       { id: "print", icon: "printer", label: "Imprimir", when: hasPdf || currentBook?.kind === "html", run: printDocument },
       { id: "pdf", icon: "download", label: isXfaDocument() || isFormDocument() ? "Guardar formulario" : "Guardar PDF anotado", when: hasPdf, run: exportAnnotatedPdf },
       { id: "extract", icon: "scissors", label: "Extraer páginas", when: hasPdf, run: extractPages },
@@ -18194,6 +18428,7 @@ $("viewer").addEventListener("wheel", (event) => {
 $("exportNotes").onclick = exportAnnotations;
 $("exportMarkdown").onclick = exportMarkdown;
 $("exportAnnotatedPdf").onclick = exportAnnotatedPdf;
+$("shareBtn").onclick = () => (closeViewMenu(), shareDocument());
 $("printBtn").onclick = () => (closeViewMenu(), printDocument());
 $("extractPagesBtn").onclick = () => (closeViewMenu(), extractPages());
 $("annotationImportInput").onchange = async (event) => {

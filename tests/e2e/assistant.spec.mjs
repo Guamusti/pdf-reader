@@ -79,7 +79,7 @@ test("motor de IA: servidor local compatible con OpenAI, sin <think>", async ({ 
     await openDoc(page, "paper.pdf");
     await page.click("#captureBtn");
     await page.click("#assistantModel");
-    await expect(page.locator(".as-profiles b")).toHaveText(["Automático", "Ligero", "Equilibrado", "Avanzado", "Máximo", "Tu ordenador (Ollama / LM Studio)"]);
+    await expect(page.locator(".as-profiles b")).toHaveText(["Automático", "Ligero", "Equilibrado", "Avanzado", "Máximo", "Tu ordenador (Ollama / LM Studio)", "Tu suscripción (ChatGPT, Claude o Gemini)"]);
     await page.click('[data-ai-profile="server"]');
     await page.fill('[data-ai-server="url"]', url);
     await page.dispatchEvent('[data-ai-server="url"]', "change");
@@ -95,6 +95,58 @@ test("motor de IA: servidor local compatible con OpenAI, sin <think>", async ({ 
     const answer = page.locator(".as-msg.as-bot:not(.is-pending) .as-answer").last();
     await expect(answer).toContainText("Modelo texto:7b");
     await expect(page.locator("#assistantThread")).not.toContainText("secreto");
+  } finally {
+    server.close();
+  }
+});
+
+test("motor de IA: tu suscripción a través del puente", async ({ page }) => {
+  const seen = [];
+  const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "content-type, authorization" };
+  const server = http.createServer((request, response) => {
+    if (request.method === "OPTIONS") return response.writeHead(204, cors).end();
+    if (request.headers.authorization !== "Bearer secreta") return response.writeHead(401, cors).end(JSON.stringify({ error: { message: "Clave del puente incorrecta." } }));
+    if (request.url === "/v1/models") {
+      const model = (id, owned_by, name) => ({ id, owned_by, name });
+      return response.writeHead(200, cors).end(JSON.stringify({ data: [model("chatgpt/gpt", "chatgpt", "GPT"), model("gemini/flash", "gemini", "Gemini Flash")], providers: [{ id: "chatgpt", name: "ChatGPT", ok: true }, { id: "claude", name: "Claude", ok: false, reason: "Sin sesión: ejecuta «claude»." }, { id: "gemini", name: "Gemini", ok: true }] }));
+    }
+    let body = "";
+    request.on("data", (chunk) => (body += chunk));
+    request.on("end", () => {
+      seen.push(JSON.parse(body));
+      if (seen.length === 1) return response.writeHead(502, cors).end(JSON.stringify({ error: { message: "Has llegado al límite de tu plan." } }));
+      response.writeHead(200, { ...cors, "Content-Type": "text/event-stream" });
+      response.end(`data: ${JSON.stringify({ choices: [{ delta: { content: "Respuesta del plan." } }] })}\n\ndata: [DONE]\n\n`);
+    });
+  });
+  await new Promise((resolve) => server.listen(0, resolve));
+  try {
+    await openDoc(page, "paper.pdf");
+    await page.click("#captureBtn");
+    await expect(page.locator(".as-empty")).toContainText("Nada sale de tu navegador");
+    await page.click("#assistantModel");
+    await page.click('[data-ai-profile="subscription"]');
+    const status = page.locator("[data-ai-bridge-status]");
+    await expect(status).not.toHaveText(/^(|Buscando el puente…)$/);
+    await page.locator("summary", { hasText: "móvil" }).click();
+    await page.fill('[data-ai-bridge="url"]', `http://localhost:${server.address().port}`);
+    await page.dispatchEvent('[data-ai-bridge="url"]', "change");
+    await expect(status).toHaveText("Clave del puente incorrecta.");
+    await page.fill('[data-ai-bridge="key"]', "secreta");
+    await page.dispatchEvent('[data-ai-bridge="key"]', "change");
+    await expect(status).toHaveText("Conectado.");
+    await expect(page.locator(".as-bridge-missing")).toContainText("Sin sesión");
+    await page.selectOption('[data-ai-bridge="model"]', "gemini/flash");
+    await expect(page.locator(".as-server")).toContainText("solo acepta texto");
+    await page.click("[data-ai-settings-close]");
+    await expect(page.locator("#assistantModel")).toContainText("Tu suscripción · Gemini Flash");
+    await expect(page.locator(".as-empty")).toContainText("se envía a tu proveedor");
+    await page.fill("#assistantInput", "¿Dimensión?");
+    await page.keyboard.press("Enter");
+    await expect(page.locator(".as-error")).toContainText("límite de tu plan");
+    await page.click("[data-assistant-retry]");
+    await expect(page.locator(".as-msg.as-bot:not(.is-pending) .as-answer").last()).toContainText("Respuesta del plan");
+    expect(seen.map((body) => body.model)).toEqual(["gemini/flash", "gemini/flash"]);
   } finally {
     server.close();
   }

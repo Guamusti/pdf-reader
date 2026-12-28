@@ -172,10 +172,31 @@ Incluye:
 - **Tocar los bordes** de la página con el dedo avanza o retrocede; si la página ampliada sigue por debajo, primero baja una pantalla. El centro muestra u oculta los controles y, con dos toques, amplía.
 - **Fotos y figuras en color sin negativo** en los tonos oscuros. Las páginas escaneadas y los esquemas en blanco y negro se oscurecen con el texto.
 
+### Novedades v21: la IA de tu suscripción, sin clave de API
+
+En el motor de IA (el indicador bajo «Asistente») hay una opción nueva, **«Tu suscripción»**, que usa el plan que ya pagas de ChatGPT, Claude o Google. Ninguno deja que una web entre con tu plan, así que hace falta un pequeño programa en tu ordenador: `puente-ia/puente.mjs`, sin dependencias.
+
+1. Instala Node.js y la herramienta oficial de tu plan, e inicia sesión: `codex login` (ChatGPT), `claude` (Claude Code) o `agy login` (Antigravity CLI, para Gemini).
+2. Ejecuta `node puente-ia/puente.mjs` (en Windows, doble clic en `puente-ia/iniciar-puente.cmd`) y déjalo abierto.
+3. Elige «Tu suscripción» en la app, pulsa «Conectar» y escoge modelo.
+
+- **Qué hace el puente**: por cada pregunta ejecuta la herramienta oficial sin modificar. No lee ni guarda credenciales, y quita del entorno las claves de API para que no haya cobros por uso.
+- **Privacidad**: el texto que consultas se envía al proveedor. Con los demás motores, nada sale del dispositivo.
+- **Seguridad**: solo escucha en `localhost` y solo responde a Paper Reader (`--origen https://…` añade otra dirección). Los modelos arrancan sin acceso a archivos, comandos ni web; si aun así intentan usar una herramienta, la respuesta se corta.
+- **Recortes**: los leen ChatGPT y Claude. La herramienta de Gemini solo acepta texto.
+- **Móvil**: `node puente-ia/puente.mjs --movil` muestra una clave; publica el puerto con HTTPS en tu red privada (por ejemplo, `tailscale serve 8765`) y escribe la dirección y la clave en la app.
+- **Condiciones de uso**: es para uso personal, cada uno con su cuenta y en su ordenador. Los proveedores no permiten compartir una suscripción ni ofrecer su inicio de sesión dentro de otra app, y pueden cambiar estas reglas.
+
+### Novedades v22: compartir el PDF
+
+- **Compartir PDF** («⋯», menú «Vista», Ctrl+K o el menú de cada documento en la biblioteca) abre el menú de compartir del sistema: WhatsApp, correo, AirDrop, Drive… Si el navegador no sabe compartir archivos, se descarga.
+- **Con lo tuyo o sin ello**: si el PDF tiene anotaciones, notas, pizarra o datos de formulario, se pregunta si van dentro o se envía el original, y se dice qué se incluye.
+- Cancelar el menú de compartir ya no descarga el archivo al imprimir o guardar un formulario en el móvil.
+
 ### Pruebas
 
 ```bash
-node --test tests/storage.test.mjs tests/sync.test.mjs tests/references.test.mjs
+node --test tests/*.test.mjs
 ```
 
 Pruebas de navegador (incluyen arranque sin el CDN de PDF.js y una biblioteca de 81 documentos):
