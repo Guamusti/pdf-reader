@@ -48,11 +48,13 @@ async function addNote(page, text) {
 test.describe("escritorio", () => {
   test.use({ viewport: { width: 1300, height: 900 } });
 
-  test("sin nada añadido se comparte el original sin preguntar", async ({ page, context }) => {
+  test("sin nada añadido se envía el original", async ({ page, context }) => {
     await mockShare(context);
     await openDoc(page, "refs.pdf");
     await page.click("#appearanceBtn");
     await page.click("#shareBtn");
+    await expect(page.locator('[data-choose="annotated"]')).toHaveCount(0);
+    await page.click('[data-choose="original"]');
     await expect.poll(async () => (await shared(page)).length).toBe(1);
     const [file] = await shared(page);
     expect([file.name, file.type]).toEqual(["refs.pdf", "application/pdf"]);
@@ -87,7 +89,8 @@ test.describe("escritorio", () => {
     await mockShare(context, [], false);
     await openDoc(page, "paper.pdf");
     await page.click("#appearanceBtn");
-    const [download] = await Promise.all([page.waitForEvent("download"), page.click("#shareBtn")]);
+    await page.click("#shareBtn");
+    const [download] = await Promise.all([page.waitForEvent("download"), page.click('[data-choose="original"]')]);
     expect(download.suggestedFilename()).toBe("paper.pdf");
     await expect(page.locator("#toast")).toContainText("se ha descargado");
   });
@@ -104,10 +107,12 @@ test.describe("móvil", () => {
     await page.click("#mobileMoreBtn");
     await expect(page.locator('[data-mm="share"]')).toHaveText("Compartir PDF");
     await page.click('[data-mm="share"]');
+    await page.click('[data-choose="original"]');
     await page.click('[data-choose="share"]');
     await expect.poll(async () => (await shared(page)).length).toBe(1);
     await page.click("#mobileMoreBtn");
     await page.click('[data-mm="share"]');
+    await page.click('[data-choose="original"]');
     await page.waitForTimeout(500);
     expect(await shared(page)).toHaveLength(1);
     expect(downloads).toHaveLength(0);

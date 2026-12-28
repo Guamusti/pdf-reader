@@ -15,6 +15,7 @@ import {
   encryptBackupBlob,
   decryptBackupBlob,
 } from "./storage.js?v=2";
+import { RoomConnection, RoomError, MAX_ROOM_FILE, newRoomKeys, roomLink, parseRoomLink, createRoom, roomInfo, downloadRoomFile, closeRoom, mergeText, noteIsEmpty } from "./salas.js?v=1";
 import { folderSyncSupported, openSyncFolder, syncFolder } from "./sync.js?v=3";
 import { openEpub, cleanChapter, chapterAnchor, resolvePath, mediaTypeFor } from "./epub.js?v=2";
 import { isHtmlFile, decodeHtml, encodeHtml, htmlEncoding, htmlTitle, originalHtmlDocument, looksScriptRendered, FRAME_SANDBOX, validHtmlStorage } from "./html-doc.js?v=6";
@@ -79,6 +80,7 @@ try {
 kv.onRemoteChange = (keys) => {
   if (keys.some(isLibraryMetaKey)) kvMetaVersion++;
   if (currentBook && keys.some((k) => k.startsWith(`paper.${currentBook.id}.`))) refreshCurrentDocumentData();
+  if (room && keys.includes(key(room.bookId, "annotations"))) room.connection.changed();
 };
 kv.onError = (error) => {
   console.error("No se pudieron guardar los cambios", error);
@@ -871,6 +873,8 @@ async function removeBook(id, { quiet = false } = {}) {
   // Todo lo guardado para este documento: anotaciones, notas, tarjetas,
   // progreso, conversación con la IA, colores de página…
   for (const k of documentKeys(id)) kv.removeItem(k);
+  if (room?.bookId === id) roomForget();
+  kv.removeItem(roomKey(id));
   await deleteTextIndex(id);
   if (currentBook?.id === id) {
     resetRenderEngine();
@@ -1359,7 +1363,7 @@ function formatBytes(bytes) {
 // Un único archivo .paperbackup con la biblioteca (opcionalmente sin los PDFs),
 // todas las notas, anotaciones, tarjetas y ajustes. Puede cifrarse con una
 // contraseña. Restaurar combina: no borra nada de lo que ya tengas.
-const DEVICE_ONLY_KEYS = /^paper\.(signature|split-doc|library-folder|notes-window|assistant-window|ink-position|assistant-bubble|tts-[\w-]+|notes-minimized|footer-minimized|design-version|last-backup-at|split-width|dock-[\w-]+|sidebar-[\w-]+|ai-profile|ai-server|ai-bridge|ai-webllm-consent|ai-vision-consent|sync-[\w-]+|__[\w-]+)$/;
+const DEVICE_ONLY_KEYS = /^paper\.(signature|split-doc|library-folder|notes-window|assistant-window|ink-position|assistant-bubble|tts-[\w-]+|notes-minimized|footer-minimized|design-version|last-backup-at|split-width|dock-[\w-]+|sidebar-[\w-]+|ai-profile|ai-server|ai-bridge|room\..+|ai-webllm-consent|ai-vision-consent|sync-[\w-]+|__[\w-]+)$/;
 async function exportFullBackup({ includeFiles = true, passphrase = "" } = {}) {
   if (!db) return toast("El almacenamiento local no está disponible");
   await kv.flush().catch(() => {});
@@ -2127,13 +2131,13 @@ async function deleteFolder(id) {
 }
 // Pequeño diálogo para escribir un nombre (el prompt() nativo se ve fuera de
 // lugar y en algunas vistas de iPad no aparece).
-function askName({ title, value = "", action = "Crear", text = "", type = "text", placeholder = "" }) {
+function askName({ title, value = "", action = "Crear", text = "", type = "text", placeholder = "", max = 80 }) {
   return new Promise((resolve) => {
     const host = $("libraryPanel").hidden ? document.body : $("libraryPanel");
     document.querySelector(".lib-dialog")?.remove();
     const dialog = document.createElement("form");
     dialog.className = "lib-dialog";
-    dialog.innerHTML = `<div class="lib-dialog-card" role="dialog" aria-modal="true" aria-label="${escapeHtml(title)}"><strong>${escapeHtml(title)}</strong>${text ? `<p class="lib-dialog-text">${escapeHtml(text)}</p>` : ""}<input type="${type}" maxlength="${type === "password" ? 200 : 80}" autocomplete="off" enterkeyhint="done" placeholder="${escapeHtml(placeholder)}" /><div class="lib-dialog-actions"><button type="button" data-dialog-cancel>Cancelar</button><button type="submit" class="is-primary">${escapeHtml(action)}</button></div></div>`;
+    dialog.innerHTML = `<div class="lib-dialog-card" role="dialog" aria-modal="true" aria-label="${escapeHtml(title)}"><strong>${escapeHtml(title)}</strong>${text ? `<p class="lib-dialog-text">${escapeHtml(text)}</p>` : ""}<input type="${type}" maxlength="${type === "password" ? 200 : max}" autocomplete="off" enterkeyhint="done" placeholder="${escapeHtml(placeholder)}" /><div class="lib-dialog-actions"><button type="button" data-dialog-cancel>Cancelar</button><button type="submit" class="is-primary">${escapeHtml(action)}</button></div></div>`;
     const input = dialog.querySelector("input");
     input.value = value;
     const finish = (result) => {
@@ -6484,6 +6488,7 @@ function paletteActions() {
     ...DRAW_ENGINES.filter(([id]) => id !== motorElegido()).map(([id, name]) => ({ icon: "⚙", title: `Dibujar los PDF con ${name}`, keys: "motor lince pdfjs pdf.js renderizado cambiar", run: () => setDrawEngine(id) })),
     { icon: "⏱", title: "Diagnóstico: por qué tarda esta página", keys: "motor comparar lento rendimiento velocidad tarda diagnostico renderizado pesado", when: hasPdf, run: diagnosePage },
     { icon: "↗", title: shareLabel(), keys: "compartir enviar whatsapp correo email airdrop archivo mandar share", when: hasDoc, run: () => shareDocument() },
+    { icon: "↗", title: room ? "Leer juntos: quién está e invitar" : "Leer juntos: compartir en vivo", keys: "colaborar tiempo real simultaneo sesion invitar grupo clase amigos", when: hasPdf, run: openRoomPanel },
     { icon: "⎙", title: "Imprimir", keys: "imprimir print impresora papel", when: hasPdf || currentBook?.kind === "html", run: printDocument },
     { icon: "✂", title: "Extraer páginas a un PDF nuevo", keys: "extraer dividir separar recortar paginas rango split", when: hasPdf, run: extractPages },
     { icon: "⇩", title: "Guardar PDF con las anotaciones dentro", keys: "exportar descargar pdf anotado acrobat zotero goodnotes compartir", when: hasPdf, run: exportAnnotatedPdf },
@@ -6532,7 +6537,7 @@ const PALETTE_MODES = {
 };
 const ACTION_GROUPS = [
   ["Asistente IA", /\bIA\b|Asistente|Recortar una zona/],
-  ["Documento", /biblioteca|Añadir PDF|Nuevo documento|Guardar cambios|Compartir|Imprimir|Extraer páginas|Guardar PDF|Exportar|Referencias|Copia de seguridad|Sincronizar/i],
+  ["Documento", /biblioteca|Añadir PDF|Nuevo documento|Guardar cambios|Compartir|Leer juntos|Imprimir|Extraer páginas|Guardar PDF|Exportar|Referencias|Copia de seguridad|Sincronizar/i],
   ["Anotar y estudiar", /Anotar:|Nota|apunte|notas|Deshacer|Pizarra|tarjeta|Estudiar|Marcar o desmarcar/i],
   ["Vista", /Diseño|Temas|Tema |Modo lectura|PDF original|Presentación|enfoque|Zoom|Ajustar|Página completa|Acercar|Alejar|Girar|dividida|panel lateral|Miniaturas/i],
   ["Navegar", /Ir a|Volver a la vista|Cambiar de documento/i],
@@ -6950,7 +6955,7 @@ function renderStickyNotes() {
       pin.classList.toggle("active", mark.id === activeStickyId);
       pin.textContent = String(i + 1);
       const preview = String(mark.note || "").trim() || (mark.ink?.strokes?.length ? "Nota escrita a mano" : "Nota vacía");
-      pin.title = preview.slice(0, 180);
+      pin.title = `${mark.author ? `${mark.author}: ` : ""}${preview.slice(0, 180)}`;
       pin.setAttribute("aria-label", `Nota ${i + 1}: ${preview.slice(0, 80)}`);
       layer.append(pin);
     });
@@ -7621,6 +7626,7 @@ const ICONS = {
   sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
   moon: '<path d="M20.5 14.5A8.5 8.5 0 1 1 9.5 3.5a7 7 0 0 0 11 11z"/>',
   download: '<path d="M12 4v11"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/>',
+  people: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0"/><path d="M16 4.8a3.5 3.5 0 0 1 0 6.4M18 14.2a6.5 6.5 0 0 1 3.5 5.8"/>',
   share: '<path d="M12 15V3.5"/><path d="m8 7 4-3.5L16 7"/><path d="M8 10.5H6.5a1.5 1.5 0 0 0-1.5 1.5v7A1.5 1.5 0 0 0 6.5 20.5h11A1.5 1.5 0 0 0 19 19v-7a1.5 1.5 0 0 0-1.5-1.5H16"/>',
   printer: '<path d="M7 9V4h10v5"/><rect x="4" y="9" width="16" height="8" rx="2"/><path d="M7 14h10v6H7z"/>',
   scissors: '<circle cx="6.5" cy="6.5" r="2.5"/><circle cx="6.5" cy="17.5" r="2.5"/><path d="M8.6 8.2 20 18M8.6 15.8 20 6"/>',
@@ -7832,7 +7838,7 @@ function noteCardHtml(mark, kind = "note") {
   const actions = kind === "doc"
     ? ""
     : `<button class="note-act" data-note-color="${id}" title="Cambiar color" aria-label="Cambiar color"><i style="--swatch:${stickyColorValue(mark.color)}"></i></button><button class="note-act" data-note-pin="${id}" title="${pinned ? "Quitar de la página" : "Anclar en un punto de la página"}" aria-label="${pinned ? "Quitar de la página" : "Anclar en la página"}">${iconSvg(pinned ? "pinOff" : "pin")}</button><button class="note-act danger" data-note-delete="${id}" title="Eliminar nota" aria-label="Eliminar nota">${iconSvg("trash")}</button>`;
-  return `<article class="nw-card${activeStickyId === id ? " is-active" : ""}" data-note="${escapeHtml(id)}" style="--note:${kind === "doc" ? "var(--accent)" : stickyColorValue(mark.color)}"><header><span class="note-chip">${chip}</span><span class="note-date">${date}</span><span class="note-actions">${actions}</span></header><textarea class="note-text" data-note-text="${escapeHtml(id)}" rows="${Math.min(14, Math.max(2, text.split("\n").length + 1))}" placeholder="${kind === "doc" ? "Resumen, tesis, preguntas abiertas del documento…" : "Escribe tu nota…"}" aria-label="Texto de la nota">${escapeHtml(text)}</textarea><div class="note-ink${ink?.strokes?.length ? "" : " is-empty"}" data-ink-host="${kind === "doc" ? "doc" : "note"}:${escapeHtml(id)}" data-ratio="${ink?.h || NOTE_INK_DEFAULT_RATIO}"><canvas aria-label="Escritura a mano"></canvas><span class="note-ink-hint">Escribe o dibuja aquí</span><button class="note-ink-more" data-ink-more title="Más espacio para escribir">＋</button></div></article>`;
+  return `<article class="nw-card${activeStickyId === id ? " is-active" : ""}" data-note="${escapeHtml(id)}" style="--note:${kind === "doc" ? "var(--accent)" : stickyColorValue(mark.color)}"><header><span class="note-chip">${chip}</span><span class="note-date">${mark?.author ? `${escapeHtml(mark.author)} · ` : ""}${date}</span><span class="note-actions">${actions}</span></header><textarea class="note-text" data-note-text="${escapeHtml(id)}" rows="${Math.min(14, Math.max(2, text.split("\n").length + 1))}" placeholder="${kind === "doc" ? "Resumen, tesis, preguntas abiertas del documento…" : "Escribe tu nota…"}" aria-label="Texto de la nota">${escapeHtml(text)}</textarea><div class="note-ink${ink?.strokes?.length ? "" : " is-empty"}" data-ink-host="${kind === "doc" ? "doc" : "note"}:${escapeHtml(id)}" data-ratio="${ink?.h || NOTE_INK_DEFAULT_RATIO}"><canvas aria-label="Escritura a mano"></canvas><span class="note-ink-hint">Escribe o dibuja aquí</span><button class="note-ink-more" data-ink-more title="Más espacio para escribir">＋</button></div></article>`;
 }
 function renderNotesTools() {
   const tools = $("notesTools");
@@ -10811,6 +10817,7 @@ function toggleBoard() {
   boardOpen() ? closeBoard() : openBoard();
 }
 function boardLoadDocument() {
+  roomLoadDocument();
   flushBoardSave();
   board.data = null;
   board.images.clear();
@@ -11329,6 +11336,8 @@ function urlFileName(url, type) {
 async function importFromUrl(input) {
   const raw = String(input || "").trim();
   if (!raw) return null;
+  const invite = parseRoomLink(raw);
+  if (invite) return (await joinRoom(invite)) || null;
   const arxiv = arxivIdFrom(raw);
   let url = arxiv ? `https://arxiv.org/pdf/${arxiv}` : raw;
   if (!arxiv && !/^https?:\/\//i.test(url)) {
@@ -12415,7 +12424,7 @@ function pdfAnnotationFor(lib, context, mark, toPdf, extra) {
         Resources: { ExtGState: { GS0: { Type: "ExtGState", CA: opacity, ca: opacity, ...(multiply ? { BM: "Multiply" } : {}) } } },
       }),
     );
-  const base = { Type: "Annot", F: 4, C: color, CA: opacity, T: PDFHexString.fromText("Paper Reader"), M: PDFHexString.fromText(extra.date), NM: PDFHexString.fromText(`paper-reader-${mark.id}`) };
+  const base = { Type: "Annot", F: 4, C: color, CA: opacity, T: PDFHexString.fromText(mark.author || "Paper Reader"), M: PDFHexString.fromText(extra.date), NM: PDFHexString.fromText(`paper-reader-${mark.id}`) };
   const note = String(mark.note || "").trim();
   if (note) base.Contents = PDFHexString.fromText(note);
   if (["highlight", "underline", "strike", "wavy", "note"].includes(mark.type)) {
@@ -12476,9 +12485,9 @@ function pdfAnnotationFor(lib, context, mark, toPdf, extra) {
   return null;
 }
 // Nota de texto (icono de comentario) en un punto de la página.
-function pdfTextNote(lib, point, text, color, id, date) {
+function pdfTextNote(lib, point, text, color, id, date, author = "Paper Reader") {
   const { PDFHexString } = lib;
-  return { Type: "Annot", Subtype: "Text", F: 4, Name: "Comment", Open: false, Rect: [point[0], point[1] - 20, point[0] + 20, point[1]], C: pdfRgb(color), Contents: PDFHexString.fromText(text), T: PDFHexString.fromText("Paper Reader"), M: PDFHexString.fromText(date), NM: PDFHexString.fromText(`paper-reader-${id}`) };
+  return { Type: "Annot", Subtype: "Text", F: 4, Name: "Comment", Open: false, Rect: [point[0], point[1] - 20, point[0] + 20, point[1]], C: pdfRgb(color), Contents: PDFHexString.fromText(text), T: PDFHexString.fromText(author), M: PDFHexString.fromText(date), NM: PDFHexString.fromText(`paper-reader-${id}`) };
 }
 // ---- Dibujar en el PDF: texto, firma y formularios XFA «aplanados» ----
 const pdfFontCache = new WeakMap();
@@ -12912,6 +12921,435 @@ async function printDocument() {
   }
 }
 
+// ---- Leer juntos: varias personas en el mismo PDF ----
+// La conexión y la combinación de cambios están en salas.js. Aquí, lo que se
+// ve: crear, invitar, entrar, quién está y repintar lo que llega de los demás.
+const ROOM_HOME = "https://pdf-reader-beta-orcin.vercel.app/";
+// En GitHub Pages no hay servidor: se usa el de Vercel (mismo código).
+const roomBase = /\.github\.io$/.test(location.hostname) ? ROOM_HOME : `${location.origin}/`;
+const ROOMS_API = `${roomBase}api/sala`;
+const ROOM_COLORS = ["#2f70e0", "#c2410c", "#15803d", "#9333ea", "#be185d", "#0e7490", "#a16207", "#475569"];
+let room = null; // { bookId, state, connection }
+// Solo se ofrece si el servidor está activado y responde.
+let roomsActive = false;
+async function roomsAvailable() {
+  if (!roomsActive) roomsActive = await fetch(`${ROOMS_API}?a=estado`, { cache: "no-store", signal: AbortSignal.timeout(2500) }).then((response) => response.ok && response.json()).then((state) => state?.activo === true).catch(() => false);
+  return roomsActive;
+}
+let roomRepaint = null;
+let roomPointer = false;
+let roomLastActivity = Date.now();
+let roomHiddenAt = 0;
+function roomKey(bookId) {
+  return `paper.room.${bookId}`;
+}
+function roomUserName() {
+  return (kv.getItem("paper.room-name") || "").trim();
+}
+function roomColor(name) {
+  let hash = 0;
+  for (const char of name) hash = (hash * 31 + char.codePointAt(0)) >>> 0;
+  return ROOM_COLORS[hash % ROOM_COLORS.length];
+}
+function roomAvatar(name) {
+  const initials = name.split(/\s+/).filter(Boolean).slice(0, 2).map((word) => [...word][0]).join("").toUpperCase() || "?";
+  return `<i class="room-avatar" style="--who:${roomColor(name)}" title="${escapeHtml(name)}">${escapeHtml(initials)}</i>`;
+}
+// Al abrir otro documento se deja la sesión anterior y se entra en la suya.
+function roomLoadDocument() {
+  const state = currentBook && pdfDoc && !isTextBook(currentBook) ? getJSON(roomKey(currentBook.id), null) : null;
+  if (room && room.bookId === currentBook?.id && state?.id === room.state.id && !room.connection.ended) return;
+  room?.connection.stop();
+  room = null;
+  $("roomPanel")?.remove();
+  if (state?.id && state.v) {
+    const bookId = currentBook.id;
+    const joined = { bookId, state: { ...state, items: state.items || {}, private: state.private || [] } };
+    joined.connection = new RoomConnection(ROOMS_API, joined.state, {
+      getMarks: () => getJSON(key(bookId, "annotations"), []),
+      setMarks: (marks, changes) => {
+        setJSON(key(bookId, "annotations"), marks);
+        if (room === joined) roomApplied(changes);
+      },
+      save: () => room === joined && setJSON(roomKey(bookId), joined.state),
+      name: () => roomUserName() || "Alguien",
+      page: () => currentPage,
+      pages: () => pdfDoc?.numPages || 1,
+      onStatus: (status) => {
+        if (room !== joined) return;
+        if (status === "closed") return roomForget("La sesión ha terminado. Las marcas se quedan en tu copia.");
+        renderRoom();
+      },
+      onPeople: ({ joined: person, asked, left } = {}) => {
+        if (room !== joined) return;
+        if (person && asked) toast(`${person.name} ha entrado`, 2200);
+        if (left) toast(`${left.name} ha salido`, 1800);
+        renderRoom();
+      },
+      onNotice: (text) => room === joined && toast(text, 4500),
+    });
+    room = joined;
+    roomLastActivity = Date.now();
+    joined.connection.start().catch((error) => console.error("Leer juntos:", error));
+  }
+  renderRoom();
+}
+function roomForget(message = "") {
+  if (!room) return;
+  const { bookId, connection } = room;
+  connection.stop();
+  room = null;
+  kv.removeItem(roomKey(bookId));
+  $("roomPanel")?.remove();
+  renderRoom();
+  if (message) toast(message, 4000);
+}
+// Antes de guardar cambios propios: las marcas nuevas llevan el nombre de quien
+// las hace, para que los demás sepan de quién son.
+function roomSignMarks(items) {
+  if (!room || room.bookId !== currentBook?.id || !room.connection.canEdit) return items;
+  const name = roomUserName();
+  const kept = new Set(room.state.private);
+  return items.map((mark) => (mark.author || !name || kept.has(mark.id) || room.state.items[mark.id] ? mark : { ...mark, author: name }));
+}
+// ---- Lo que llega de los demás ----
+function roomApplied(changes) {
+  // Deshacer solo deshace lo propio: lo ajeno se añade también al historial.
+  for (const stack of [annotationUndo, annotationRedo]) {
+    for (const snapshot of stack) {
+      for (const { id, before, after } of changes) {
+        const index = snapshot.findIndex((mark) => mark.id === id);
+        if (after && index >= 0) snapshot[index] = structuredClone(after);
+        else if (after && !before) snapshot.push(structuredClone(after));
+        else if (index >= 0) snapshot.splice(index, 1);
+      }
+    }
+  }
+  // Los campos de texto abiertos se combinan con lo que se esté escribiendo.
+  for (const { id, before, after } of changes) {
+    if (!after) continue;
+    const fields = [[document.querySelector(`[data-note-text="${CSS.escape(id)}"]`), "note"]];
+    if (id === selectedAnnotationId) fields.push([$("annotationEditor").querySelector("[data-editor-note]"), "note"], [$("annotationEditor").querySelector("[data-editor-text]"), "text"]);
+    for (const [field, name] of fields) if (field) mergeIntoField(field, String(before?.[name] || ""), String(after[name] || ""));
+  }
+  roomRepaint = [...(roomRepaint || []), ...changes];
+  repaintRoomChanges();
+}
+function mergeIntoField(field, before, after) {
+  const typed = field.value;
+  const next = mergeText(before, typed, after);
+  if (next === typed) return;
+  const caret = (position) => {
+    let same = 0;
+    while (same < typed.length && typed[same] === next[same]) same++;
+    return position <= same ? position : Math.max(same, position + next.length - typed.length);
+  };
+  const [start, end] = [caret(field.selectionStart), caret(field.selectionEnd)];
+  field.value = next;
+  if (document.activeElement === field) field.setSelectionRange(start, end);
+}
+// Repintar a mitad de un trazo o de un arrastre lo cortaría: se espera.
+function repaintRoomChanges() {
+  if (!roomRepaint || roomPointer || !currentBook) return;
+  const changes = roomRepaint;
+  roomRepaint = null;
+  if (changes.some(({ id, after }) => !after && id === selectedAnnotationId)) closeAnnotationEditor();
+  renderAnnotations();
+  renderAnnotationList();
+  updateThumbNoteBadges();
+  const notes = $("notebookPanel");
+  if (notes.hidden) return;
+  if (notes.contains(document.activeElement) && document.activeElement.matches("textarea")) notes.dataset.stale = "1";
+  else renderNotebook();
+}
+document.addEventListener("pointerdown", () => (roomPointer = true), true);
+for (const type of ["pointerup", "pointercancel"]) {
+  document.addEventListener(type, () => {
+    roomPointer = false;
+    if (roomRepaint) setTimeout(repaintRoomChanges, 60);
+  }, true);
+}
+$("notebookPanel").addEventListener("focusout", () => {
+  setTimeout(() => {
+    const notes = $("notebookPanel");
+    if (!notes.dataset.stale || notes.hidden || notes.contains(document.activeElement)) return;
+    delete notes.dataset.stale;
+    renderNotebook();
+  }, 250);
+});
+// ---- Ahorrar conexión ----
+// En segundo plano o tras diez minutos sin tocar nada se suelta; vuelve al
+// momento con el primer toque. Lo pendiente está siempre guardado.
+for (const type of ["pointerdown", "keydown", "wheel", "touchmove"]) {
+  document.addEventListener(type, () => {
+    roomLastActivity = Date.now();
+    if (room?.connection.paused) room.connection.wake();
+  }, { passive: true, capture: true });
+}
+setInterval(() => {
+  if (!room) return;
+  const hidden = document.visibilityState === "hidden" && Date.now() - roomHiddenAt > 45_000;
+  if (hidden || Date.now() - roomLastActivity > 10 * 60_000) room.connection.pause();
+}, 15_000);
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") return void (roomHiddenAt = Date.now());
+  roomLastActivity = Date.now();
+  if (!room) return;
+  // Tras un rato dormido, el móvil da por viva una conexión que ya no lo está.
+  if (Date.now() - roomHiddenAt > 20_000) room.connection.pause();
+  room.connection.wake();
+});
+window.addEventListener("online", () => room?.connection.wake());
+// ---- Interfaz ----
+const ROOM_STATUS = {
+  connecting: "Conectando…",
+  offline: "Sin conexión: lo que hagas se enviará al volver",
+  paused: "En pausa: toca la página para seguir",
+  full: "La sesión está llena; se reintentará",
+  quota: "Se ha llegado al máximo gratuito de este mes. Lo que hagas se guarda aquí y se enviará cuando vuelva",
+};
+function renderRoom() {
+  const chip = $("roomChip");
+  chip.hidden = !room;
+  if (!room) return;
+  const { connection } = room;
+  const people = [...connection.people.values()];
+  const online = connection.status === "online";
+  chip.classList.toggle("is-offline", !online);
+  chip.innerHTML = online && people.length ? people.slice(0, 3).map((person) => roomAvatar(person.name)).join("") + (people.length > 3 ? `<b>+${people.length - 3}</b>` : "") : iconSvg("people");
+  const label = online ? (people.length ? `Leyendo con ${people.map((person) => person.name).join(", ")}` : "Leer juntos: ahora solo estás tú") : ROOM_STATUS[connection.status] || "";
+  chip.title = label;
+  chip.setAttribute("aria-label", label);
+  const panel = $("roomPanel");
+  if (panel) renderRoomPanel(panel);
+}
+function openRoomPanel() {
+  if (!room) return createRoomFlow();
+  $("roomPanel")?.remove();
+  const panel = document.createElement("div");
+  panel.id = "roomPanel";
+  panel.className = "lib-dialog room-dialog";
+  panel.addEventListener("click", (event) => {
+    if (event.target === panel) return panel.remove();
+    const button = event.target.closest("button");
+    if (!button) return;
+    if (button.dataset.roomPage) {
+      panel.remove();
+      return jumpToPage(Math.min(pdfDoc?.numPages || 1, Number(button.dataset.roomPage)));
+    }
+    ({
+      close: () => panel.remove(),
+      edit: () => sendRoomLink(true),
+      view: () => sendRoomLink(false),
+      name: renameRoomUser,
+      mine: shareMyMarks,
+      leave: leaveRoom,
+      end: endRoom,
+    })[button.dataset.room]?.();
+  });
+  panel.addEventListener("keydown", (event) => event.key === "Escape" && panel.remove());
+  document.body.append(panel);
+  renderRoomPanel(panel);
+  panel.querySelector("button")?.focus();
+}
+function roomPrivateCount() {
+  const kept = new Set(room.state.private);
+  return annotations().filter((mark) => kept.has(mark.id) && !noteIsEmpty(mark)).length;
+}
+function renderRoomPanel(panel) {
+  const { connection, state } = room;
+  const focused = document.activeElement?.closest?.("#roomPanel [data-room]")?.dataset.room;
+  const people = [...connection.people.values()].sort((a, b) => a.name.localeCompare(b.name));
+  const mine = connection.canEdit ? roomPrivateCount() : 0;
+  const send = navigator.share && document.body.classList.contains("is-mobile") ? "Enviar" : "Copiar";
+  const linkRow = (id, title, hint) => `<div class="room-link"><span><strong>${title}</strong><small>${hint}</small></span><button type="button" class="${id === "edit" ? "is-primary" : ""}" data-room="${id}" aria-label="${send} el enlace: ${title}">${iconSvg(send === "Enviar" ? "share" : "copy")}${send}</button></div>`;
+  const me = roomUserName() || "Tú";
+  panel.innerHTML = `<div class="lib-dialog-card" role="dialog" aria-modal="true" aria-label="Leer juntos"><header class="room-head"><strong>Leer juntos</strong><button type="button" class="btn icon" data-room="close" aria-label="Cerrar">${iconSvg("close")}</button></header>${connection.status === "online" ? "" : `<p class="room-status" role="status">${ROOM_STATUS[connection.status] || ""}</p>`}<div class="room-people"><div class="room-person">${roomAvatar(me)}<span><strong>${escapeHtml(me)}</strong><small>Tú${connection.canEdit ? "" : " · solo ver"}</small></span><button type="button" data-room="name">Cambiar nombre</button></div>${people.map((person) => `<div class="room-person">${roomAvatar(person.name)}<span><strong>${escapeHtml(person.name)}</strong><small>Página ${person.page}</small></span><button type="button" data-room-page="${person.page}">Ir a su página</button></div>`).join("")}${connection.status === "online" && !people.length ? '<p class="room-hint">Ahora no hay nadie más. Quien entre después verá todo lo compartido.</p>' : ""}</div><div class="room-links"><div class="label">Invitar</div>${state.e ? linkRow("edit", "Pueden anotar", "Marcas y notas de todos, al momento") : ""}${linkRow("view", "Solo ver", "Ven lo compartido, sin cambiarlo")}<p class="room-hint">Cualquiera que tenga el enlace puede entrar.</p></div>${mine ? `<button type="button" class="room-row" data-room="mine">${iconSvg("share")}<span>Compartir también ${mine === 1 ? "tu marca privada" : `tus ${mine} marcas privadas`}</span></button>` : ""}<div class="room-foot"><button type="button" data-room="leave">Salir de la sesión</button>${state.o ? '<button type="button" class="is-danger" data-room="end">Cerrarla para todos</button>' : ""}</div></div>`;
+  if (focused) panel.querySelector(`[data-room="${focused}"]`)?.focus();
+}
+async function sendRoomLink(canEdit) {
+  const url = roomLink(roomBase, room.state, canEdit);
+  const title = bookDisplayTitle(currentBook);
+  if (navigator.share && document.body.classList.contains("is-mobile")) {
+    try {
+      return await navigator.share({ title, text: `Leamos juntos «${title}»`, url });
+    } catch (error) {
+      if (error?.name === "AbortError") return;
+    }
+  }
+  try {
+    await navigator.clipboard.writeText(url);
+    toast(canEdit ? "Enlace para anotar copiado" : "Enlace de solo ver copiado", 2200);
+  } catch {
+    askName({ title: "Copia el enlace", value: url, action: "Hecho", max: 300 });
+  }
+}
+async function renameRoomUser() {
+  const name = await askName({ title: "Tu nombre", text: "Es el que ven los demás.", value: roomUserName(), action: "Guardar" });
+  if (!name || !room) return;
+  kv.setItem("paper.room-name", name.slice(0, 40));
+  room.connection.sendPresence();
+  openRoomPanel();
+}
+function shareMyMarks() {
+  const mine = new Set(room.state.private);
+  room.state.private.length = 0;
+  setAnnotations(annotations().map((mark) => (mine.has(mark.id) && !mark.author ? { ...mark, author: roomUserName() } : mark)));
+  renderAnnotationList();
+  renderRoom();
+  toast("Tus marcas ya las ven los demás", 2400);
+}
+async function leaveRoom() {
+  const pending = room.connection.hasPending();
+  $("roomPanel")?.remove();
+  const text = `Las marcas se quedan en tu copia, pero dejarás de recibir y enviar cambios.${pending ? " Hay cambios tuyos sin enviar: los demás no los verán." : ""}${room.state.o ? " La creaste tú: si sales, ya no podrás cerrarla para todos (caduca sola a los 60 días sin uso)." : ""}`;
+  if (await confirmDialog({ title: "¿Salir de la sesión?", text, confirmLabel: "Salir" })) roomForget("Has salido de la sesión");
+}
+async function endRoom() {
+  $("roomPanel")?.remove();
+  const text = "Todos dejarán de compartir y el PDF se borrará del servidor. Cada persona conserva su copia con las marcas que tenga.";
+  if (!(await confirmDialog({ title: "¿Cerrar la sesión para todos?", text, confirmLabel: "Cerrar sesión", danger: true })) || !room) return;
+  const { state } = room;
+  showLoader(true, "Cerrando la sesión…", "Borrando el PDF del servidor");
+  try {
+    await closeRoom(ROOMS_API, state).catch((error) => {
+      if (error.status !== 404) throw error;
+    });
+    roomForget();
+    toast("Sesión cerrada y PDF borrado del servidor", 4000);
+  } catch (error) {
+    toast(error.message || "No se pudo cerrar la sesión", 4000);
+  } finally {
+    showLoader(false);
+  }
+}
+// Nombre y, al crear, si entran las marcas que ya había.
+function askRoom({ title, text, action, marks = 0 }) {
+  return new Promise((resolve) => {
+    const dialog = document.createElement("form");
+    dialog.className = "lib-dialog room-dialog";
+    dialog.innerHTML = `<div class="lib-dialog-card" role="dialog" aria-modal="true" aria-label="${escapeHtml(title)}"><strong>${escapeHtml(title)}</strong><p class="lib-dialog-text">${escapeHtml(text)}</p><label class="room-field">Tu nombre<input name="who" type="text" maxlength="40" required autocomplete="name" enterkeyhint="done" placeholder="Cómo te verán los demás" /></label>${marks ? `<label class="room-check"><input name="marks" type="checkbox" /><span>Compartir también ${marks === 1 ? "la marca que ya tengo" : `las ${marks} marcas que ya tengo`}</span></label>` : ""}<div class="lib-dialog-actions"><button type="button" data-dialog-cancel>Cancelar</button><button type="submit" class="is-primary">${escapeHtml(action)}</button></div></div>`;
+    const input = dialog.elements.who;
+    input.value = roomUserName();
+    const finish = (value) => {
+      dialog.remove();
+      resolve(value);
+    };
+    dialog.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const name = input.value.replace(/\s+/g, " ").trim();
+      if (!name) return input.focus();
+      kv.setItem("paper.room-name", name);
+      finish({ marks: Boolean(dialog.elements.marks?.checked) });
+    });
+    dialog.addEventListener("click", (event) => {
+      if (event.target.closest("[data-dialog-cancel]")) finish(null);
+    });
+    dialog.addEventListener("keydown", (event) => event.key === "Escape" && (event.stopPropagation(), finish(null)));
+    document.body.append(dialog);
+    input.focus();
+  });
+}
+async function createRoomFlow() {
+  if (!pdfDoc || !currentBook || isTextBook(currentBook)) return toast("Abre un PDF primero");
+  if (room) return openRoomPanel();
+  const book = currentBook;
+  if ((book.size || 0) > MAX_ROOM_FILE) return toast("Este PDF es demasiado grande para leerlo juntos (máximo 59 MB)", 4500);
+  flushNotebook();
+  const marks = annotations().filter((mark) => !noteIsEmpty(mark)).length;
+  const answer = await askRoom({
+    title: "Leer juntos",
+    text: "Se crea un enlace para que otras personas entren en este PDF y veáis las marcas y notas de todos al momento. El PDF se sube cifrado: solo puede abrirlo quien tenga el enlace. Se borra al cerrar la sesión o tras 60 días sin uso.",
+    action: "Crear enlace",
+    marks,
+  });
+  if (!answer || currentBook !== book) return;
+  showLoader(true, "Preparando la sesión…", "Cifrando y subiendo el PDF");
+  try {
+    const blob = book.blob || (book.handle ? await linkedFile(book, { interactive: true }) : (await dbGet(book.id))?.blob);
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    const keys = newRoomKeys();
+    await createRoom(ROOMS_API, keys, { bytes, meta: { name: book.name, doc: await contentId(bytes) } }, (part) => ($("loaderText").textContent = `Subiendo el PDF cifrado… ${Math.round(part * 100)} %`));
+    setJSON(roomKey(book.id), { ...keys, since: 0, items: {}, private: answer.marks ? [] : getJSON(key(book.id, "annotations"), []).map((mark) => mark.id) });
+    if (currentBook?.id !== book.id) return toast("Sesión creada: vuelve a abrir el PDF para invitar", 4000);
+    roomLoadDocument();
+    if (answer.marks) setAnnotations(annotations());
+    showLoader(false);
+    openRoomPanel();
+  } catch (error) {
+    console.error("No se pudo crear la sesión", error);
+    toast(error instanceof RoomError || error instanceof LinkedAccessError ? error.message : "No se pudo crear la sesión", 5000);
+  } finally {
+    showLoader(false);
+  }
+}
+// Entrar con un enlace. Devuelve false si no se llegó a entrar.
+async function joinRoom(keys) {
+  const known = kv.keys("paper.room.").find((name) => getJSON(name, null)?.id === keys.id);
+  if (known) {
+    const bookId = known.slice("paper.room.".length);
+    if ((await dbGet(bookId))?.id) {
+      const state = getJSON(known, null);
+      if (keys.e && !state.e) {
+        if (room?.bookId === bookId) room.connection.stop();
+        setJSON(known, { ...state, e: keys.e });
+      }
+      closeLibrary();
+      if (currentBook?.id === bookId) roomLoadDocument();
+      else await openStored(bookId);
+      return true;
+    }
+    kv.removeItem(known);
+  }
+  showLoader(true, "Abriendo la invitación…", "Leer juntos");
+  try {
+    const info = await roomInfo(ROOMS_API, keys);
+    showLoader(false);
+    const name = `${String(info.meta.name || "documento").replace(/[\\/:*?"<>|\u0000-\u001f]/g, " ").replace(/\.pdf$/i, "").trim().slice(0, 150) || "documento"}.pdf`;
+    const canEdit = info.permiso !== "ver";
+    const answer = await askRoom({
+      title: "Te invitan a leer juntos",
+      text: `«${libraryDisplayName(name)}». ${canEdit ? "Veréis las marcas y notas de todos al momento." : "Verás las marcas y notas de los demás; las tuyas se quedan en tu dispositivo."} Los demás verán tu nombre y por qué página vas.`,
+      action: "Entrar",
+    });
+    if (!answer) return false;
+    showLoader(true, "Descargando el PDF…", "Cifrado de extremo a extremo");
+    let id = isContentId(info.meta.doc) && (await dbGet(info.meta.doc))?.blob ? info.meta.doc : "";
+    if (id) await openStored(id);
+    else {
+      const blob = await downloadRoomFile(ROOMS_API, keys, info.partes, (part) => ($("loaderText").textContent = `${Math.round(part * 100)} %`));
+      id = await addFile(new File([blob], name, { type: "application/pdf" }), true, { folderId: "" });
+    }
+    if (!id || currentBook?.id !== id || !pdfDoc) return false;
+    // Lo que ya hubiera anotado en este mismo PDF no se comparte sin querer.
+    const mine = annotations().map((mark) => mark.id);
+    setJSON(roomKey(id), { id: keys.id, v: keys.v, e: keys.e, since: 0, items: {}, private: mine });
+    closeLibrary();
+    roomLoadDocument();
+    toast(mine.length && canEdit ? "Has entrado. Las marcas que ya tenías siguen siendo privadas." : "Has entrado en la sesión", 3200);
+    return true;
+  } catch (error) {
+    console.error("No se pudo entrar en la sesión", error);
+    toast(error instanceof RoomError ? error.message : "El enlace no es válido o está incompleto", 5000);
+    return false;
+  } finally {
+    showLoader(false);
+  }
+}
+// El enlace trae las claves tras «#»: se quitan de la barra de direcciones.
+function takeRoomInvite() {
+  const keys = parseRoomLink(location.hash);
+  if (/^#sala=/.test(location.hash)) {
+    history.replaceState(null, "", location.pathname + location.search);
+    if (!keys) toast("El enlace está incompleto: pide que te lo vuelvan a enviar", 5000);
+  }
+  return keys;
+}
+window.addEventListener("hashchange", () => {
+  const keys = takeRoomInvite();
+  if (keys) joinRoom(keys);
+});
+
 // ---- Extraer y unir páginas ----
 // «1-3, 7, 10-» → [1, 2, 3, 7, 10, …, total] (en ese orden, sin repetir).
 function parsePageRange(text, total) {
@@ -13093,20 +13531,22 @@ async function shareDocument(id = currentBook?.id) {
   try {
     const record = isCurrent ? currentBook : await dbGet(id);
     if (!record) return toast("Documento no encontrado");
-    const added = isTextBook(record) ? "" : addedToPdf(id);
-    if (added) {
+    if (!isTextBook(record)) {
+      const added = addedToPdf(id);
+      const together = Boolean(kv.getItem(roomKey(id))) || (await roomsAvailable());
       const choice = await chooseOption({ title: "Compartir PDF", text: bookDisplayTitle(record), options: [
-        { id: "annotated", label: "Con lo que has añadido", hint: `Incluye ${added}.${isCurrent ? "" : " Se abrirá para prepararlo."}`, primary: true },
-        { id: "original", label: "PDF original", hint: "Tal como lo añadiste, sin nada tuyo." },
+        ...(added ? [{ id: "annotated", label: "Enviar con lo que has añadido", hint: `Incluye ${added}.${isCurrent ? "" : " Se abrirá para prepararlo."}`, primary: true }] : []),
+        { id: "original", label: added ? "Enviar el PDF original" : "Enviar una copia", hint: added ? "Tal como lo añadiste, sin nada tuyo." : "Por WhatsApp, correo, AirDrop…", primary: !added },
+        ...(together ? [{ id: "room", label: "Leer juntos", hint: kv.getItem(roomKey(id)) ? "Ver quién está e invitar a más gente." : "Varias personas en el mismo PDF, con las marcas de todos al momento." }] : []),
       ] });
       if (!choice) return;
-      if (choice === "annotated") {
+      if (choice !== "original") {
         if (!isCurrent) {
           closeLibrary();
           await openStored(id);
           if (currentBook?.id !== id || !pdfDoc) return;
         }
-        return await shareAnnotatedPdf();
+        return choice === "room" ? openRoomPanel() : await shareAnnotatedPdf();
       }
     }
     const blob = record.blob || (record.handle ? await linkedFile(record, { interactive: true }) : (await dbGet(id))?.blob);
@@ -13183,7 +13623,7 @@ async function buildAnnotatedPdf({ includeBoard = true } = {}) {
       }
       if (mark.type === "sticky") {
         const text = String(mark.note || "").trim();
-        if (text) dict = pdfTextNote(lib, isPinned(mark) ? toPdf(mark.x, mark.y) : marginPoint(), text, mark.color || "yellow", mark.id, date);
+        if (text) dict = pdfTextNote(lib, isPinned(mark) ? toPdf(mark.x, mark.y) : marginPoint(), text, mark.color || "yellow", mark.id, date, mark.author);
       } else dict = pdfAnnotationFor(lib, context, mark, toPdf, { date });
       if (dict) {
         add(page, dict);
@@ -13514,7 +13954,9 @@ function annotations() {
   return currentBook ? getJSON(key(currentBook.id, "annotations"), []) : [];
 }
 function setAnnotations(items) {
-  if (currentBook) setJSON(key(currentBook.id, "annotations"), items);
+  if (!currentBook) return;
+  setJSON(key(currentBook.id, "annotations"), roomSignMarks(items));
+  if (room?.bookId === currentBook.id) room.connection.changed();
 }
 function resetAnnotationHistory() {
   annotationUndo = [];
@@ -13671,6 +14113,7 @@ function openAnnotationEditor(id, anchorRect = null, { focusNote = false } = {})
     if (!copy) return;
     copy.id = crypto.randomUUID?.() || `${Date.now()}-${Math.random()}`;
     copy.createdAt = Date.now();
+    delete copy.author;
     delete copy.sourceId;
     items.push(copy);
     commitAnnotations(items);
@@ -14130,7 +14573,7 @@ function renderAnnotationList() {
         .map(
           (mark) =>
             // Color, tipo y página; el texto marcado y, debajo, el comentario.
-            `<div class="annotation-entry${mark.id === selectedAnnotationId ? " selected" : ""}"><button class="bookmark" data-annotation-page="${mark.page}" data-annotation-id="${mark.id}"><span class="ae-entry-head"><i class="ae-dot" style="--swatch:${annotationStyle(mark.color || "yellow", 0.9)}"></i><strong>${annotationLabel(mark.type)}</strong><span class="ae-entry-page">p. ${mark.page}</span></span>${mark.text ? `<q class="ae-entry-text">${escapeHtml(mark.text.slice(0, 220))}</q>` : ""}${mark.note ? `<small class="ae-entry-note">${iconSvg("sticky")}${escapeHtml(mark.note.slice(0, 280))}</small>` : ""}${!mark.text && !mark.note ? `<small>${["pen", "box", "arrow"].includes(mark.type) ? "Dibujo en la página" : "Sin texto"}</small>` : ""}</button><button class="btn icon annotation-remove" data-remove-annotation="${mark.id}" aria-label="Eliminar anotación">${iconSvg("trash")}</button></div>`,
+            `<div class="annotation-entry${mark.id === selectedAnnotationId ? " selected" : ""}"><button class="bookmark" data-annotation-page="${mark.page}" data-annotation-id="${mark.id}"><span class="ae-entry-head"><i class="ae-dot" style="--swatch:${annotationStyle(mark.color || "yellow", 0.9)}"></i><strong>${annotationLabel(mark.type)}</strong><span class="ae-entry-page">${mark.author ? `${escapeHtml(mark.author)} · ` : ""}p. ${mark.page}</span></span>${mark.text ? `<q class="ae-entry-text">${escapeHtml(mark.text.slice(0, 220))}</q>` : ""}${mark.note ? `<small class="ae-entry-note">${iconSvg("sticky")}${escapeHtml(mark.note.slice(0, 280))}</small>` : ""}${!mark.text && !mark.note ? `<small>${["pen", "box", "arrow"].includes(mark.type) ? "Dibujo en la página" : "Sin texto"}</small>` : ""}</button><button class="btn icon annotation-remove" data-remove-annotation="${mark.id}" aria-label="Eliminar anotación">${iconSvg("trash")}</button></div>`,
         )
         .join("")
     : `<span style="color:var(--muted);font-size:13px">${all.length ? "No hay anotaciones de este tipo." : "Aún no hay anotaciones."}</span>`;
@@ -18428,6 +18871,7 @@ $("viewer").addEventListener("wheel", (event) => {
 $("exportNotes").onclick = exportAnnotations;
 $("exportMarkdown").onclick = exportMarkdown;
 $("exportAnnotatedPdf").onclick = exportAnnotatedPdf;
+$("roomChip").onclick = openRoomPanel;
 $("shareBtn").onclick = () => (closeViewMenu(), shareDocument());
 $("printBtn").onclick = () => (closeViewMenu(), printDocument());
 $("extractPagesBtn").onclick = () => (closeViewMenu(), extractPages());
@@ -19682,7 +20126,10 @@ window.addEventListener("beforeunload", (event) => {
   const books = (await dbAll()).sort((a, b) => bookOpenedAt(b) - bookOpenedAt(a));
   if (books.length) requestPersistentStorage();
   const first = books[0] && isLinkedId(books[0].id) && !(await linkedRootGranted(books[0].linked?.root)) ? null : books[0];
-  if (first) Promise.resolve(openStored(first.id, { record: first })).then(restoreDock);
+  const openFirst = () => first && Promise.resolve(openStored(first.id, { record: first })).then(restoreDock);
+  const invite = takeRoomInvite();
+  if (invite) joinRoom(invite).then((joined) => (joined ? restoreDock() : openFirst()));
+  else openFirst();
   refreshLinkedRoots({ quiet: true });
   startBackgroundSync();
   consumeSharedFiles();

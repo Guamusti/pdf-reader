@@ -9,15 +9,28 @@ jobs:
   tests:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    # «Leer juntos» se prueba también contra un Redis de verdad.
+    services:
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: tests/e2e/package-lock.json
+          cache-dependency-path: |
+            package-lock.json
+            tests/e2e/package-lock.json
+      - name: Dependencias del servidor de «Leer juntos»
+        run: npm ci
       - name: Pruebas unitarias
         run: node --test tests/*.test.mjs
+      - name: Pruebas de «Leer juntos» con Redis
+        run: node --test tests/salas.test.mjs
+        env:
+          REDIS_URL: redis://localhost:6379
       - name: Dependencias de las pruebas de navegador
         working-directory: tests/e2e
         run: npm ci && npx playwright install --with-deps chromium webkit

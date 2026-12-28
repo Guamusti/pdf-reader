@@ -1,9 +1,9 @@
-const CACHE = 'paper-reader-v168';
+const CACHE = 'paper-reader-v169';
 const SHARE_CACHE = 'paper-share';
 const SNAPSHOT_CACHE = 'paper-snapshots';
 // Rutas relativas al propio service worker: la app funciona igual en la raíz
 // de un dominio (Vercel) que en una subcarpeta (GitHub Pages: /pdf-reader/).
-const CORE = ['./', 'index.html', 'reader-ui.css?v=32', 'reader-v3.css?v=9', 'reader-v6.css?v=37', 'reader-v7.css?v=19', 'app.js?v=152', 'code-editor.js?v=2', 'storage.js?v=2', 'sync.js?v=3', 'references.js?v=5', 'epub.js?v=2', 'html-doc.js?v=6', 'pdf-engine.js?v=16', 'lince.js?v=10', 'lince-worker.js?v=2', 'xfa-layer.css?v=1', 'form-layer.css?v=1', 'ai-worker.js?v=1', 'manifest.json', 'icon.svg', 'icon-192.png', 'icon-512.png'];
+const CORE = ['./', 'index.html', 'reader-ui.css?v=32', 'reader-v3.css?v=9', 'reader-v6.css?v=37', 'reader-v7.css?v=20', 'app.js?v=153', 'code-editor.js?v=2', 'storage.js?v=2', 'sync.js?v=3', 'salas.js?v=1', 'references.js?v=5', 'epub.js?v=2', 'html-doc.js?v=6', 'pdf-engine.js?v=16', 'lince.js?v=10', 'lince-worker.js?v=2', 'xfa-layer.css?v=1', 'form-layer.css?v=1', 'ai-worker.js?v=1', 'manifest.json', 'icon.svg', 'icon-192.png', 'icon-512.png'];
 // Solo se descarga si se usa Lince. La clave incluye la versión del binario.
 const LINCE = new URL('lince.wasm?v=8', self.location).href;
 const INDEX = new URL('index.html', self.location).href;
@@ -66,6 +66,8 @@ self.addEventListener('fetch', event => {
     return;
   }
   if (request.method !== 'GET') return;
+  // «Leer juntos» habla siempre con el servidor: nunca desde la caché.
+  if (url.pathname.startsWith('/api/')) return;
 
   // Navegación: la app se abre al instante desde la copia guardada y la versión
   // nueva se descarga en segundo plano (se aplica en la siguiente apertura).

@@ -1,5 +1,8 @@
 {
   "cleanUrls": true,
+  "regions": ["fra1"],
+  "functions": { "api/sala.js": { "maxDuration": 300 } },
+  "crons": [{ "path": "/api/sala?a=limpiar", "schedule": "17 4 * * *" }],
   "headers": [
     {"source":"/manifest.json","headers":[{"key":"Cache-Control","value":"public, max-age=3600"}]},
     {"source":"/sw.js","headers":[{"key":"Cache-Control","value":"no-cache"}]}

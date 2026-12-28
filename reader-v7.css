@@ -993,3 +993,36 @@ html.ui4 .assistant.is-minimized[hidden] { display: none !important; }
 /* El aviso no puede quedar detrás de la barra de lectura en voz alta. */
 html.ui4 .toast { z-index: 170; }
 html.ui4 body.tts-active .toast { bottom: max(230px, calc(env(safe-area-inset-bottom) + 230px)); }
+/* Leer juntos: quién está (en la barra) y el panel para invitar. */
+.room-chip { display: inline-flex; align-items: center; flex: none; min-width: 34px; height: 34px; margin-left: 6px; padding: 0 5px; border: 0; border-radius: 99px; background: var(--accent-soft); color: var(--accent); font: inherit; font-size: 12px; cursor: pointer; }
+.room-chip[hidden] { display: none; }
+.room-chip .ui-icon { width: 18px; height: 18px; margin: 0 3px; }
+.room-chip b { margin: 0 4px; }
+.room-chip.is-offline { background: var(--soft); color: var(--muted); }
+.room-avatar { display: inline-grid; place-items: center; flex: none; width: 26px; height: 26px; border: 2px solid var(--surface-solid); border-radius: 50%; background: var(--who); color: #fff; font-size: 10px; font-style: normal; font-weight: 700; letter-spacing: .02em; }
+.room-avatar + .room-avatar { margin-left: -9px; }
+.room-dialog { z-index: 210; }
+.room-dialog .lib-dialog-card { width: min(440px, 100%); max-height: calc(100dvh - 32px); overflow: auto; overscroll-behavior: contain; }
+.room-dialog .room-head { display: flex; align-items: center; justify-content: space-between; }
+.room-people, .room-links { display: grid; gap: 8px; }
+.room-person, .room-link { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.room-person .room-avatar { width: 34px; height: 34px; font-size: 12px; }
+.room-dialog :is(.room-person, .room-link) > span { display: grid; flex: 1; min-width: 0; }
+.room-dialog :is(.room-person, .room-link) strong { overflow: hidden; font-size: 14px; text-overflow: ellipsis; white-space: nowrap; }
+.room-dialog small { color: var(--muted); font-size: 12px; line-height: 1.35; }
+.room-dialog :is(.room-person, .room-link, .room-foot) > button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; flex: none; min-height: 36px; padding: 0 12px; border: 1px solid var(--line); border-radius: 10px; background: transparent; color: var(--text); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
+.room-dialog :is(.room-person, .room-link, .room-foot) > button:hover { background: var(--soft); }
+.room-dialog .room-link > button { min-width: 104px; }
+.room-dialog .room-link > button.is-primary { border-color: var(--accent); background: var(--accent); color: var(--accent-ink); }
+.room-dialog .room-foot > button.is-danger { color: #c62f2f; }
+.room-dialog button .ui-icon { width: 16px; height: 16px; }
+.room-foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; padding-top: 12px; border-top: 1px solid var(--line); }
+.room-hint, .room-status { margin: 0; color: var(--muted); font-size: 12.5px; line-height: 1.4; }
+.room-status { padding: 8px 12px; border-radius: 10px; background: var(--soft); color: var(--text); }
+.room-row { display: flex; align-items: center; gap: 10px; min-height: 42px; padding: 8px 12px; border: 0; border-radius: 10px; background: var(--soft); color: var(--text); font: inherit; font-size: 13.5px; text-align: left; cursor: pointer; }
+.room-field { display: grid; gap: 6px; font-size: 13px; font-weight: 600; }
+.room-check { display: flex; align-items: center; gap: 10px; min-height: 40px; font-size: 14px; cursor: pointer; }
+.room-dialog .room-check input { flex: none; width: 20px; height: 20px; min-height: 0; margin: 0; accent-color: var(--accent); }
+@media (hover: none) { .room-dialog :is(.room-person, .room-link, .room-foot) > button { min-height: 44px; } }
+@media (max-width: 700px) { .room-chip { margin-left: 2px; } .room-chip .room-avatar:nth-of-type(n + 3) { display: none; } }
+.room-links .label { padding: 0 !important; margin: 4px 0 0 !important; }

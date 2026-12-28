@@ -1,0 +1,17 @@
+{
+  "name": "paper-reader",
+  "private": true,
+  "type": "module",
+  "description": "Servidor de «Leer juntos» de Paper Reader (Vercel Functions). La app no necesita compilación ni dependencias.",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.mjs"
+  },
+  "dependencies": {
+    "@vercel/blob": "^3.0.1",
+    "ioredis": "^6.2.0",
+    "ws": "^8.23.4"
+  }
+}

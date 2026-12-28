@@ -193,10 +193,25 @@ En el motor de IA (el indicador bajo «Asistente») hay una opción nueva, **«T
 - **Con lo tuyo o sin ello**: si el PDF tiene anotaciones, notas, pizarra o datos de formulario, se pregunta si van dentro o se envía el original, y se dice qué se incluye.
 - Cancelar el menú de compartir ya no descarga el archivo al imprimir o guardar un formulario en el móvil.
 
+### Novedades v23: leer juntos
+
+Varias personas en el mismo PDF a la vez, como en un documento compartido: «Compartir PDF» → **«Leer juntos»** crea un enlace.
+
+- **En vivo**: quién está (en la barra), por qué página va cada uno («Ir a su página») y las marcas y notas de todos con su nombre. Si dos personas escriben en la misma nota, se conserva lo de las dos. Deshacer solo deshace lo tuyo.
+- **Sin coincidir**: quien entra después lo encuentra todo, y lo hecho sin conexión se envía al volver.
+- **Dos enlaces**: «Pueden anotar» y «Solo ver». Quien creó la sesión puede cerrarla para todos, y el PDF se borra del servidor; si nadie entra en 60 días, caduca sola.
+- **Lo tuyo sigue siendo tuyo**: las marcas que ya tenías solo se comparten si lo pides. No se comparten la pizarra, la nota general del documento, las tarjetas, los marcadores ni los formularios.
+- **Cifrado de extremo a extremo**: el PDF, las marcas y los nombres se cifran en el dispositivo (AES-GCM) con una clave que va en el enlace tras `#`, que el navegador no envía al servidor. Cualquiera que tenga el enlace puede entrar. El servidor sí ve tamaños, horas y direcciones IP.
+- **En el iPhone**, un enlace abre Safari y no la app instalada: para usar la app, pégalo en la biblioteca → «Añadir ▾» → «Desde un enlace».
+
+El servidor es una función de Vercel (`api/sala.js`; lógica en `api/_salas/`, cliente en `salas.js`). Necesita, conectados al proyecto, un **Redis** (`REDIS_URL` o `KV_URL`) y un **Vercel Blob privado** (`BLOB_READ_WRITE_TOKEN`). La copia de GitHub Pages usa el servidor de Vercel. Límites: 59 MB por PDF, 700 MB en total, 20 sesiones nuevas al día por conexión y 30 personas a la vez.
+
+**Coste cero.** Todo cabe en los planes gratuitos (Vercel Hobby y Upstash Free), que no cobran al pasarse: cortan el servicio. Como ese corte afectaría a los demás proyectos de la cuenta, el servidor lleva sus propios topes al mes (`MONTHLY` en `api/_salas/nucleo.js`): 100 horas con alguien conectado, 1.500 partes subidas, 2.000 bajadas y 300.000 órdenes de Redis. Al llegar, «Leer juntos» se para hasta el mes siguiente y el resto de la app sigue igual. Si faltan Redis o Blob, la app no ofrece la opción (`/api/sala?a=estado`).
+
 ### Pruebas
 
 ```bash
-node --test tests/*.test.mjs
+npm ci && node --test tests/*.test.mjs
 ```
 
 Pruebas de navegador (incluyen arranque sin el CDN de PDF.js y una biblioteca de 81 documentos):
