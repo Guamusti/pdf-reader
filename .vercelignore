@@ -2,3 +2,8 @@ tests/
 puente-ia/
 README.md
 .github/
+src-tauri/
+desktop/
+dist-escritorio/
+scripts/
+docs/

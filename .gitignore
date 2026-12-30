@@ -3,5 +3,8 @@ tests/e2e/.fixtures/
 tests/e2e/test-results/
 tests/e2e/playwright-report/
 node_modules/
+desktop/node_modules/
+dist-escritorio/
+src-tauri/target/
 .vercel/
 .env*

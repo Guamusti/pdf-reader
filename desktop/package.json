@@ -1,0 +1,14 @@
+{
+  "name": "paper-reader-escritorio",
+  "private": true,
+  "description": "Dependencias de compilación y librerías sin conexión para Paper Reader de escritorio (no se instalan en Vercel).",
+  "dependencies": {
+    "katex": "0.16.22",
+    "paper-reader": "file:..",
+    "pdf-lib": "1.17.1",
+    "pdfjs-dist": "4.10.38"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.5.0"
+  }
+}

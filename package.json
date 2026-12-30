@@ -7,7 +7,11 @@
     "node": ">=22"
   },
   "scripts": {
-    "test": "node --test tests/*.test.mjs"
+    "test": "node --test tests/*.test.mjs",
+    "escritorio:preparar": "node scripts/preparar-web.mjs",
+    "escritorio:dev": "desktop\\node_modules\\.bin\\tauri.cmd dev",
+    "escritorio:build": "desktop\\node_modules\\.bin\\tauri.cmd build --no-bundle",
+    "actualizar": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/actualizar.ps1"
   },
   "dependencies": {
     "@vercel/blob": "^3.0.1",
