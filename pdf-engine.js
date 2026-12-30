@@ -8,18 +8,23 @@ let loading = null;
 let sharedWorker = null;
 
 const PDFJS_VERSION = "4.10.38";
+const ES_ESCRITORIO = Boolean(globalThis.__TAURI__?.core?.invoke);
 // Recursos que pdf.js pide solo cuando el documento los necesita: tablas de
 // caracteres (CJK: chino, japonés, coreano) y las 14 fuentes estándar para
 // los PDF que no las incrustan. Sin ellos ese texto sale vacío o con otra
-// letra. El service worker los guarda al primer uso.
-const PDFJS_ASSETS = `https://cdn.jsdelivr.net/npm/pdfjs-dist@${PDFJS_VERSION}/`;
+// letra. En la app de escritorio van empaquetados en vendor/pdfjs/ para
+// trabajar sin conexión; en la PWA se cargan del CDN y el service worker los
+// guarda al primer uso.
+const PDFJS_LOCAL = ES_ESCRITORIO ? new URL("./vendor/pdfjs/", import.meta.url).href : "";
+const PDFJS_ASSETS = ES_ESCRITORIO ? PDFJS_LOCAL : `https://cdn.jsdelivr.net/npm/pdfjs-dist@${PDFJS_VERSION}/`;
+const PDFJS_MAIN = ES_ESCRITORIO ? `${PDFJS_LOCAL}pdf.min.mjs` : `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${PDFJS_VERSION}/pdf.min.mjs`;
+const PDFJS_WORKER = ES_ESCRITORIO ? `${PDFJS_LOCAL}pdf.worker.min.mjs` : `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${PDFJS_VERSION}/pdf.worker.min.mjs`;
 
 export function loadPdfEngine() {
   if (!loading) {
-    loading = import(`https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${PDFJS_VERSION}/pdf.min.mjs`)
+    loading = import(PDFJS_MAIN)
       .then((engine) => {
-        engine.GlobalWorkerOptions.workerSrc =
-          `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${PDFJS_VERSION}/pdf.worker.min.mjs`;
+        engine.GlobalWorkerOptions.workerSrc = PDFJS_WORKER;
         pdfjsLib = engine;
         return engine;
       })

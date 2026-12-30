@@ -1,5 +1,16 @@
-import { pdfjsLib, loadPdfEngine, openPdfBlob, PdfPasswordCancelled } from "./pdf-engine.js?v=17";
+import { pdfjsLib, loadPdfEngine, openPdfBlob, PdfPasswordCancelled } from "./pdf-engine.js?v=18";
 import { motorElegido, elegirMotor } from "./linze.js?v=11";
+import { esEscritorio, conectarEscritorio } from "./desktop.js?v=1";
+
+let desktopBridge = null;
+let desktopUpdateReady = false;
+async function triggerDesktopUpdate() {
+  try {
+    await desktopBridge?.reiniciarParaActualizar();
+  } catch {
+    toast("No se pudo aplicar la actualización ahora; se aplicará al volver a abrir Paper Reader", 5000);
+  }
+}
 
 import {
   openDatabase,
@@ -6488,6 +6499,7 @@ function paletteActions() {
     { icon: "⌗", title: "Reconocer texto (OCR) de esta página", keys: "ocr escaneado escaneo reconocer texto imagen", when: hasPdf, run: () => runOcr([currentPage]) },
     { icon: "⌗", title: "Reconocer texto (OCR) de todo el documento", keys: "ocr escaneado libro reconocer texto todas paginas", when: hasPdf, run: () => runOcr("all") },
     { icon: "◫", title: "Capas del documento (mostrar u ocultar)", keys: "capas layers plano cad ocg contenido opcional", when: hasPdf && Boolean(layerConfig), run: openLayers },
+    ...(desktopUpdateReady ? [{ icon: "↻", title: "Reiniciar para actualizar Paper Reader", keys: "actualizar reiniciar version nueva escritorio", run: () => triggerDesktopUpdate() }] : []),
     ...DRAW_ENGINES.filter(([id]) => id !== motorElegido()).map(([id, name]) => ({ icon: "⚙", title: `Dibujar los PDF con ${name}`, keys: "motor linze lince pdfjs pdf.js renderizado cambiar", run: () => setDrawEngine(id) })),
     { icon: "⏱", title: "Diagnóstico: por qué tarda esta página", keys: "motor comparar lento rendimiento velocidad tarda diagnostico renderizado pesado", when: hasPdf, run: diagnosePage },
     { icon: "↗", title: shareLabel(), keys: "compartir enviar whatsapp correo email airdrop archivo mandar share", when: hasDoc, run: () => shareDocument() },
@@ -12391,7 +12403,9 @@ function exportAnnotations() {
 // Squiggly, Ink, Square, Line y Text), con su apariencia dibujada, para que
 // Acrobat, Preview, Zotero, GoodNotes o el visor de Chrome las muestren y
 // permitan editarlas. La pizarra se añade como páginas al final.
-const PDF_LIB_URL = "https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js";
+const PDF_LIB_URL = esEscritorio()
+  ? new URL("./vendor/pdf-lib/pdf-lib.min.js", import.meta.url).href
+  : "https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js";
 let pdfLibLoading = null;
 function loadPdfLib() {
   if (globalThis.PDFLib) return Promise.resolve(globalThis.PDFLib);
@@ -12937,8 +12951,8 @@ async function printDocument() {
 // La conexión y la combinación de cambios están en salas.js. Aquí, lo que se
 // ve: crear, invitar, entrar, quién está y repintar lo que llega de los demás.
 const ROOM_HOME = "https://pdf-reader-beta-orcin.vercel.app/";
-// En GitHub Pages no hay servidor: se usa el de Vercel (mismo código).
-const roomBase = /\.github\.io$/.test(location.hostname) ? ROOM_HOME : `${location.origin}/`;
+// En GitHub Pages y en la app de escritorio no hay servidor local: se usa el de Vercel (mismo código).
+const roomBase = esEscritorio() || /\.github\.io$/.test(location.hostname) ? ROOM_HOME : `${location.origin}/`;
 const ROOMS_API = `${roomBase}api/sala`;
 const ROOM_COLORS = ["#2f70e0", "#c2410c", "#15803d", "#9333ea", "#be185d", "#0e7490", "#a16207", "#475569"];
 let room = null; // { bookId, state, connection }
@@ -16099,7 +16113,9 @@ function syncAssistantPage() {
 }
 // -- Render -------------------------------------------------------------------
 // ---- Fórmulas en las respuestas (KaTeX, cargado solo cuando hace falta) ----
-const KATEX_BASE = "https://cdn.jsdelivr.net/npm/katex@0.16.22/dist/";
+const KATEX_BASE = esEscritorio()
+  ? new URL("./vendor/katex/", import.meta.url).href
+  : "https://cdn.jsdelivr.net/npm/katex@0.16.22/dist/";
 let katexLoading = null;
 function loadKatex() {
   if (globalThis.katex) return Promise.resolve(globalThis.katex);
@@ -20329,17 +20345,54 @@ window.addEventListener("beforeunload", (event) => {
   await migrateLegacyDocumentIds();
   bindLaunchQueue();
   await renderLibrary();
+  let openedFromDesktop = false;
+  const showDesktopUpdateBanner = () => {
+    desktopUpdateReady = true;
+    if ($("desktopUpdateBanner")) return;
+    const banner = document.createElement("div");
+    banner.id = "desktopUpdateBanner";
+    banner.className = "desktop-update-banner";
+    banner.setAttribute("role", "status");
+    const text = document.createElement("span");
+    text.textContent = "Hay una versión nueva preparada";
+    const restart = document.createElement("button");
+    restart.type = "button";
+    restart.className = "desktop-update-btn";
+    restart.textContent = "Reiniciar para actualizar";
+    restart.onclick = () => triggerDesktopUpdate();
+    const dismiss = document.createElement("button");
+    dismiss.type = "button";
+    dismiss.className = "desktop-update-close";
+    dismiss.setAttribute("aria-label", "Cerrar aviso de actualización");
+    dismiss.textContent = "✕";
+    dismiss.onclick = () => banner.remove();
+    banner.append(text, restart, dismiss);
+    document.body.append(banner);
+  };
+  desktopBridge = await conectarEscritorio({
+    alAbrirArchivos: async (files) => {
+      openedFromDesktop = true;
+      if (!$("libraryPanel").hidden) closeLibrary();
+      await addFiles(files);
+    },
+    alHaberActualizacion: showDesktopUpdateBanner,
+    alCambiarArrastre: (encima) => {
+      $("libraryDrop").hidden = !encima;
+    },
+  });
   const books = (await dbAll()).sort((a, b) => bookOpenedAt(b) - bookOpenedAt(a));
   if (books.length) requestPersistentStorage();
   const first = books[0] && isLinkedId(books[0].id) && !(await linkedRootGranted(books[0].linked?.root)) ? null : books[0];
   const openFirst = () => first && Promise.resolve(openStored(first.id, { record: first })).then(restoreDock);
   const invite = takeRoomInvite();
-  if (invite) joinRoom(invite).then((joined) => (joined ? restoreDock() : openFirst()));
-  else openFirst();
+  if (!openedFromDesktop) {
+    if (invite) joinRoom(invite).then((joined) => (joined ? restoreDock() : openFirst()));
+    else openFirst();
+  }
   refreshLinkedRoots({ quiet: true });
   startBackgroundSync();
   consumeSharedFiles();
-  if ("serviceWorker" in navigator) {
+  if ("serviceWorker" in navigator && !esEscritorio()) {
     navigator.serviceWorker.register("sw.js").catch(() => {});
     // La app arranca desde la copia guardada; si en segundo plano se instala
     // una versión nueva, se avisa de que se verá al volver a abrirla.

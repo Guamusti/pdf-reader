@@ -37,7 +37,13 @@ export const MONTHLY = {
   ordenes: 300_000, // Redis incluye 500.000
 };
 const MONTH_OVER = "«Leer juntos» ha llegado al máximo gratuito de este mes";
-const ORIGINS = new Set(["https://guamusti.github.io", "https://pdf-reader-beta-orcin.vercel.app"]);
+const ORIGINS = new Set([
+  "https://guamusti.github.io",
+  "https://pdf-reader-beta-orcin.vercel.app",
+  "http://tauri.localhost",
+  "https://tauri.localhost",
+  "tauri://localhost",
+]);
 const ROOM_ID = /^[\w-]{22}$/;
 const HASH = /^[0-9a-f]{64}$/;
 const ITEM_ID = /^[\w.:-]{1,80}$/;

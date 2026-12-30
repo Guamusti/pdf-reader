@@ -1,9 +1,9 @@
-const CACHE = 'paper-reader-v175';
+const CACHE = 'paper-reader-v176';
 const SHARE_CACHE = 'paper-share';
 const SNAPSHOT_CACHE = 'paper-snapshots';
 // Rutas relativas al propio service worker: la app funciona igual en la raíz
 // de un dominio (Vercel) que en una subcarpeta (GitHub Pages: /pdf-reader/).
-const CORE = ['./', 'index.html', 'reader-ui.css?v=32', 'reader-v3.css?v=10', 'reader-v6.css?v=37', 'reader-v7.css?v=21', 'app.js?v=158', 'code-editor.js?v=2', 'storage.js?v=2', 'sync.js?v=3', 'salas.js?v=2', 'references.js?v=5', 'epub.js?v=2', 'html-doc.js?v=6', 'pdf-engine.js?v=17', 'linze.js?v=11', 'linze-worker.js?v=3', 'xfa-layer.css?v=1', 'form-layer.css?v=1', 'ai-worker.js?v=1', 'manifest.json', 'favicon.svg', 'icon.svg', 'icon-192.png', 'icon-512.png'];
+const CORE = ['./', 'index.html', 'reader-ui.css?v=32', 'reader-v3.css?v=11', 'reader-v6.css?v=37', 'reader-v7.css?v=21', 'app.js?v=159', 'desktop.js?v=1', 'code-editor.js?v=2', 'storage.js?v=2', 'sync.js?v=3', 'salas.js?v=2', 'references.js?v=5', 'epub.js?v=2', 'html-doc.js?v=6', 'pdf-engine.js?v=18', 'linze.js?v=11', 'linze-worker.js?v=3', 'xfa-layer.css?v=1', 'form-layer.css?v=1', 'ai-worker.js?v=1', 'manifest.json', 'favicon.svg', 'icon.svg', 'icon-192.png', 'icon-512.png'];
 // Solo se descarga si se usa Linze. La clave incluye la versión del binario.
 const LINZE = new URL('linze.wasm?v=9', self.location).href;
 const INDEX = new URL('index.html', self.location).href;

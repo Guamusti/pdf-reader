@@ -885,3 +885,44 @@ body:not(.has-doc) .lib-close { display: none; }
   .lib-grid[data-view="list"] .lib-when { display: none; }
 }
 .lib-panel.is-empty .lib-toolbar { display: none; }
+
+/* ---- Aviso de actualización preparada en la app de escritorio ------------ */
+.desktop-update-banner {
+  position: fixed;
+  right: 18px;
+  bottom: 76px;
+  z-index: 260;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px 10px 15px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--surface-solid);
+  color: var(--text);
+  box-shadow: var(--shadow);
+  font-size: 13px;
+}
+.desktop-update-btn {
+  border: 0;
+  border-radius: 9px;
+  padding: 7px 12px;
+  background: var(--accent);
+  color: #fff;
+  font-weight: 620;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.desktop-update-btn:hover { filter: brightness(1.06); }
+.desktop-update-close {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+}
+.desktop-update-close:hover { background: var(--soft); color: var(--text); }
