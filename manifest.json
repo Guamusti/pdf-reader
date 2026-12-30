@@ -5,7 +5,7 @@
   "description":"Lector local de PDFs: lee, anota, estudia y consulta con IA privada",
   "start_url":"./",
   "display":"standalone",
-  "background_color":"#2440b3",
+  "background_color":"#0B0B0C",
   "theme_color":"#ffffff",
   "icons":[
     {"src":"icon.svg","sizes":"any","type":"image/svg+xml","purpose":"any"},

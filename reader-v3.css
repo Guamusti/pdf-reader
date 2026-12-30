@@ -603,7 +603,8 @@ html.ui4 .outline-tree .outline-item.active .outline-name, html.ui4 .outline-tre
 .outline-tree mark { background: rgba(255, 205, 63, .5); color: inherit; border-radius: 3px; }
 
 /* ---- Marca ----------------------------------------------------------------- */
-html.ui4 .paper-mark { width: 34px !important; height: 34px; flex: 0 0 34px; padding: 0; background: transparent !important; border-radius: 9px !important; box-shadow: 0 4px 12px rgba(36, 64, 179, .28); }
+html.ui4 .paper-mark { width: 34px !important; height: 34px; flex: 0 0 34px; padding: 0; background: transparent !important; border-radius: 8px !important; box-shadow: 0 4px 12px rgba(0, 0, 0, .2); }
+html.ui4[data-theme="dark"] .paper-mark { box-shadow: 0 4px 12px rgba(0, 0, 0, .45), 0 0 0 1px rgba(255, 255, 255, .14); }
 html.ui4 .brand-logo { display: block; width: 100%; height: 100%; }
 html.ui4 .brand h1 { font-size: 16px !important; letter-spacing: -.03em !important; }
 html.ui4 .brand small { color: var(--muted); letter-spacing: .16em !important; }
@@ -761,7 +762,8 @@ html.ui4 .reflow-page .reflow-page-marker strong { color: var(--text); font-size
 .lib-shell { width: min(1180px, 100%); margin: 0 auto; padding: clamp(18px, 4vw, 44px) clamp(16px, 4vw, 40px) 40px; }
 .lib-top { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 24px; }
 .lib-brand { display: flex; align-items: center; gap: 14px; min-width: 0; }
-.lib-brand img { flex: 0 0 40px; border-radius: 11px; box-shadow: 0 4px 14px rgba(53, 99, 233, .25); }
+.lib-brand img { flex: 0 0 40px; border-radius: 9px; box-shadow: 0 4px 14px rgba(0, 0, 0, .2); }
+html[data-theme="dark"] .lib-brand img { box-shadow: 0 4px 14px rgba(0, 0, 0, .45), 0 0 0 1px rgba(255, 255, 255, .14); }
 .lib-brand h2 { margin: 0; font-size: clamp(24px, 3vw, 30px); line-height: 1.1; letter-spacing: -.03em; }
 .lib-summary { margin: 3px 0 0; color: var(--muted); font-size: 13.5px; }
 .lib-top-actions { display: flex; align-items: center; gap: 10px; }
