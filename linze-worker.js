@@ -1,4 +1,4 @@
-// Lince (motor de PDF propio, en Rust) dentro de un hilo de trabajo. Lee el
+// Linze (motor de PDF propio, en Rust) dentro de un hilo de trabajo. Lee el
 // Blob por trozos, solo lo que le hace falta, y devuelve píxeles.
 let motor = null; // la instancia de WebAssembly, en cuanto se pide algo
 const documentos = new Map(); // número → { blob, entero, trozos }
@@ -84,7 +84,7 @@ self.onmessage = ({ data }) => {
         return;
       }
       if (data.tipo === "preparar") {
-        const instancia = await WebAssembly.instantiate(data.modulo, { lince: { leer } });
+        const instancia = await WebAssembly.instantiate(data.modulo, { linze: { leer } });
         motor = instancia.exports;
         self.postMessage({ tipo: "listo" });
         return;

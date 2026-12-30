@@ -1,5 +1,5 @@
-import { pdfjsLib, loadPdfEngine, openPdfBlob, PdfPasswordCancelled } from "./pdf-engine.js?v=16";
-import { motorElegido, elegirMotor } from "./lince.js?v=10";
+import { pdfjsLib, loadPdfEngine, openPdfBlob, PdfPasswordCancelled } from "./pdf-engine.js?v=17";
+import { motorElegido, elegirMotor } from "./linze.js?v=11";
 
 import {
   openDatabase,
@@ -5032,9 +5032,9 @@ function redrawDocument() {
   else renderPage(currentPage, { resetScroll: false });
 }
 // ---- Elegir el motor que dibuja las páginas ----
-// Lince es el propio; pdf.js, el de Firefox. Cambia al momento, también en lo
+// Linze es el propio; pdf.js, el de Firefox. Cambia al momento, también en lo
 // que ya está abierto, y se recuerda en este dispositivo.
-const DRAW_ENGINES = [["lince", "Lince"], ["pdfjs", "pdf.js"]];
+const DRAW_ENGINES = [["linze", "Linze"], ["pdfjs", "pdf.js"]];
 const drawEngineName = (id = motorElegido()) => DRAW_ENGINES.find(([engine]) => engine === id)?.[1] || id;
 function setDrawEngine(id) {
   if (id === motorElegido()) return;
@@ -5144,10 +5144,10 @@ function mirrorSlowRaster(raster, target, viewport, onFirst) {
   let franjasMostradas = 0;
   const copy = () => {
     if (raster.done || !raster.canvas?.width) return;
-    // Mientras Lince calcula la primera franja el auxiliar está en blanco.
+    // Mientras Linze calcula la primera franja el auxiliar está en blanco.
     // Una vez recibida, copiar solo si hay contenido nuevo. pdf.js, también
     // en caso de respaldo, sigue dibujando progresivamente por operaciones.
-    if (raster.task.motor === "lince") {
+    if (raster.task.motor === "linze") {
       if (raster.task.franjasListas === franjasMostradas) return;
       franjasMostradas = raster.task.franjasListas;
     }
@@ -5206,8 +5206,8 @@ const paginasGuardadas = new Map();
 const dibujosVisibles = new WeakMap();
 function datosDibujo(tarea, elegido, inicio) {
   const motor = tarea.motor || "pdfjs";
-  const motivo = elegido === "lince" && motor === "pdfjs"
-    ? tarea.motivoRespaldo || (isXfaDocument() ? "Formulario XFA gestionado por pdf.js" : "Lince no está disponible en este navegador")
+  const motivo = elegido === "linze" && motor === "pdfjs"
+    ? tarea.motivoRespaldo || (isXfaDocument() ? "Formulario XFA gestionado por pdf.js" : "Linze no está disponible en este navegador")
     : null;
   return { motor, elegido, motivo, ms: performance.now() - inicio };
 }
@@ -6488,7 +6488,7 @@ function paletteActions() {
     { icon: "⌗", title: "Reconocer texto (OCR) de esta página", keys: "ocr escaneado escaneo reconocer texto imagen", when: hasPdf, run: () => runOcr([currentPage]) },
     { icon: "⌗", title: "Reconocer texto (OCR) de todo el documento", keys: "ocr escaneado libro reconocer texto todas paginas", when: hasPdf, run: () => runOcr("all") },
     { icon: "◫", title: "Capas del documento (mostrar u ocultar)", keys: "capas layers plano cad ocg contenido opcional", when: hasPdf && Boolean(layerConfig), run: openLayers },
-    ...DRAW_ENGINES.filter(([id]) => id !== motorElegido()).map(([id, name]) => ({ icon: "⚙", title: `Dibujar los PDF con ${name}`, keys: "motor lince pdfjs pdf.js renderizado cambiar", run: () => setDrawEngine(id) })),
+    ...DRAW_ENGINES.filter(([id]) => id !== motorElegido()).map(([id, name]) => ({ icon: "⚙", title: `Dibujar los PDF con ${name}`, keys: "motor linze lince pdfjs pdf.js renderizado cambiar", run: () => setDrawEngine(id) })),
     { icon: "⏱", title: "Diagnóstico: por qué tarda esta página", keys: "motor comparar lento rendimiento velocidad tarda diagnostico renderizado pesado", when: hasPdf, run: diagnosePage },
     { icon: "↗", title: shareLabel(), keys: "compartir enviar whatsapp correo email airdrop archivo mandar share", when: hasDoc, run: () => shareDocument() },
     { icon: "↗", title: room ? "Leer juntos: quién está e invitar" : "Leer juntos: compartir en vivo", keys: "colaborar tiempo real simultaneo sesion invitar grupo clase amigos", when: hasPdf, run: openRoomPanel },
@@ -12828,9 +12828,9 @@ async function diagnosePage() {
     const lienzo = contenedor?.querySelector("canvas");
     const dibujo = dibujosVisibles.get(lienzo);
     const mostrado = !reflowMode && lienzo?.width && !contenedor.dataset.stale && dibujo?.libro === currentBook.id && dibujo.pagina === numero;
-    const comparacion = times.lince.motivo
-      ? `Lince → pdf.js (${Math.round(times.lince.ms)} ms en total)`
-      : `Lince ${Math.round(times.lince.ms)} ms`;
+    const comparacion = times.linze.motivo
+      ? `Linze → pdf.js (${Math.round(times.linze.ms)} ms en total)`
+      : `Linze ${Math.round(times.linze.ms)} ms`;
     const mb = (bytes) => `${(bytes / 1048576).toFixed(1)} MB`;
     const mp = (pixels) => `${(pixels / 1e6).toFixed(1)} Mpx`;
     const causes = [];
@@ -12844,11 +12844,11 @@ async function diagnosePage() {
       `Página ${currentPage}: ${Math.round(view.width)} × ${Math.round(view.height)} pt`,
       ...(mostrado ? [
         `En pantalla: ${drawEngineName(dibujo.motor)} · ${Math.round(dibujo.ms)} ms de dibujo${dibujo.cache ? " original (desde caché)" : dibujo.precarga ? " (precarga)" : ""}.`,
-        ...(dibujo.motivo ? [`Respaldo de Lince a pdf.js: ${dibujo.motivo}`] : []),
+        ...(dibujo.motivo ? [`Respaldo de Linze a pdf.js: ${dibujo.motivo}`] : []),
       ] : ["Sin medición del dibujo en pantalla."]),
       `Comparación a ${Math.round(scale * 100)} % y ${dpr.toFixed(2)}× · ${mp(viewport.width * viewport.height * dpr * dpr)}`,
       `Motores: ${comparacion} · pdf.js ${Math.round(times.pdfjs.ms)} ms${mostrado ? ` (en uso: ${drawEngineName(dibujo.motor)})` : ""}`,
-      ...(times.lince.motivo && (!mostrado || dibujo.motivo !== times.lince.motivo) ? [`Respaldo durante la prueba: ${times.lince.motivo}`] : []),
+      ...(times.linze.motivo && (!mostrado || dibujo.motivo !== times.linze.motivo) ? [`Respaldo durante la prueba: ${times.linze.motivo}`] : []),
       `Lectura de la página: ${Math.round(parseMs)} ms`,
       `Operaciones de dibujo: ${list.fnArray.length.toLocaleString("es-ES")} (trazos y rellenos: ${paths.toLocaleString("es-ES")})`,
       `Imágenes: ${imageOps}${biggest ? ` · la mayor ${mp(biggest)}` : ""}`,

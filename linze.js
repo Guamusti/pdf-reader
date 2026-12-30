@@ -1,12 +1,12 @@
-// Las páginas las dibuja Lince, el motor de PDF propio (github.com/Guamusti/lince),
+// Las páginas las dibuja Linze, el motor de PDF propio (github.com/Guamusti/lince, pendiente de renombrar),
 // en hilos de trabajo. pdf.js sigue poniendo el texto seleccionable, los
-// enlaces, el índice y los formularios, y dibuja él la página si Lince no
+// enlaces, el índice y los formularios, y dibuja él la página si Linze no
 // puede con ella: el lector nunca se queda sin página.
 //
-// `conLince` cambia solo `page.render()`, con la misma interfaz, así que el
+// `conLinze` cambia solo `page.render()`, con la misma interfaz, así que el
 // resto de la aplicación no distingue un motor de otro.
-const URL_MOTOR = new URL("./lince.wasm?v=8", import.meta.url).href;
-const URL_HILO = new URL("./lince-worker.js?v=2", import.meta.url).href;
+const URL_MOTOR = new URL("./linze.wasm?v=9", import.meta.url).href;
+const URL_HILO = new URL("./linze-worker.js?v=3", import.meta.url).href;
 const CLAVE_AJUSTE = "paper-motor"; // «pdfjs» en localStorage: dibuja pdf.js. Se elige en «Vista».
 
 const MOVIL = /iPad|iPhone|iPod|Android/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
@@ -18,7 +18,7 @@ const MEMORIA_MAX = (MOVIL ? 192 : 768) * 1024 * 1024;
 // Sin demanda visible damos un margen corto para poder reutilizar el hilo.
 const CORTAR_MS = 80;
 const PRIORIDAD = { visible: 0, precarga: 1, miniatura: 2 };
-// Avisos de Lince que significan que falta algo a la vista.
+// Avisos de Linze que significan que falta algo a la vista.
 const INCOMPLETO = /no se puede leer|aún no se lee|no está en el fichero/;
 
 let fallosSeguidos = 0;
@@ -27,28 +27,32 @@ let siguienteTrabajo = 1;
 const hilos = [];
 const pendientes = [];
 
-const hayLince = () => typeof WebAssembly === "object" && typeof Worker === "function";
+const hayLinze = () => typeof WebAssembly === "object" && typeof Worker === "function";
 
-// El motor elegido en este dispositivo: "lince" (de serie) o "pdfjs".
+// El motor elegido en este dispositivo: "linze" (de serie) o "pdfjs".
+// Un valor antiguo "lince" guardado en localStorage equivale a "linze".
 let elegido = null;
 export function motorElegido() {
   if (elegido) return elegido;
   try {
-    return localStorage.getItem(CLAVE_AJUSTE) === "pdfjs" ? "pdfjs" : "lince";
+    const guardado = localStorage.getItem(CLAVE_AJUSTE);
+    if (guardado === "pdfjs") return "pdfjs";
+    if (guardado === "lince") return "linze";
+    return "linze";
   } catch {
-    return "lince";
+    return "linze";
   }
 }
 // Vale también para los documentos ya abiertos, desde el siguiente dibujo.
 export function elegirMotor(id) {
-  elegido = id === "pdfjs" ? "pdfjs" : "lince";
+  elegido = id === "pdfjs" ? "pdfjs" : "linze";
   fallosSeguidos = 0;
   try {
     localStorage.setItem(CLAVE_AJUSTE, elegido);
   } catch {}
 }
-export function linceActivo() {
-  return hayLince() && fallosSeguidos < 5 && motorElegido() === "lince";
+export function linzeActivo() {
+  return hayLinze() && fallosSeguidos < 5 && motorElegido() === "linze";
 }
 
 // El módulo compilado se comparte por clonación estructurada. Cada hilo
@@ -70,7 +74,7 @@ async function compilar() {
 }
 
 function precalentar() {
-  if (!linceActivo() || hilos.length) return;
+  if (!linzeActivo() || hilos.length) return;
   try { nuevoHilo(); } catch {} // El dibujo podrá reintentarlo y recurrir a pdf.js.
 }
 if (typeof requestIdleCallback === "function") requestIdleCallback(precalentar, { timeout: 1500 });
@@ -209,7 +213,7 @@ function capasApagadas(config) {
   return pares;
 }
 
-function dibujarConLince(engine, page, original, doc, params) {
+function dibujarConLinze(engine, page, original, doc, params) {
   const lienzo = params.canvasContext.canvas;
   const trabajos = new Set();
   let prioridad = PRIORIDAD[params.prioridad] ?? PRIORIDAD.visible;
@@ -228,7 +232,7 @@ function dibujarConLince(engine, page, original, doc, params) {
     const config = await params.optionalContentConfigPromise;
     if (cancelado) return;
     const apagadas = config ? capasApagadas(config) : undefined;
-    if (apagadas === null) throw new Error("capas que Lince no entiende");
+    if (apagadas === null) throw new Error("capas que Linze no entiende");
     let m = [inicio.a, inicio.b, inicio.c, inicio.d, inicio.e, inicio.f];
     if (params.transform) m = por(m, params.transform);
     m = por(m, params.viewport.transform);
@@ -260,7 +264,7 @@ function dibujarConLince(engine, page, original, doc, params) {
     }
     await Promise.all(franjas);
   };
-  const tarea = { onContinue: null, separateAnnots: false, motor: "lince", franjasListas: 0 };
+  const tarea = { onContinue: null, separateAnnots: false, motor: "linze", franjasListas: 0 };
   tarea.priorizar = () => {
     prioridad = PRIORIDAD.visible;
     for (const trabajo of trabajos) trabajo.prioridad = prioridad;
@@ -297,11 +301,11 @@ function dibujarConLince(engine, page, original, doc, params) {
   return tarea;
 }
 
-// Hace que las páginas de un documento de pdf.js las dibuje Lince, si es el
+// Hace que las páginas de un documento de pdf.js las dibuje Linze, si es el
 // motor elegido en ese momento. `params.motor` pide uno concreto para un solo
 // dibujo (el diagnóstico los compara).
-export function conLince(engine, pdf, blob, clave = () => null) {
-  if (!hayLince() || pdf.isPureXfa) return pdf;
+export function conLinze(engine, pdf, blob, clave = () => null) {
+  if (!hayLinze() || pdf.isPureXfa) return pdf;
   const doc = { numero: siguienteDoc++, blob, clave, dibujadas: 0, respaldos: [], tareas: new Set() };
   const pedir = pdf.getPage.bind(pdf);
   const vistas = new WeakSet();
@@ -311,12 +315,13 @@ export function conLince(engine, pdf, blob, clave = () => null) {
     vistas.add(page);
     const original = page.render;
     page.render = function (params) {
-      const lince = params.motor ? params.motor === "lince" : linceActivo();
-      const raro = !lince || !params.canvasContext || params.background || params.pageColors || params.annotationCanvasMap || (params.intent && params.intent !== "display");
-      if (!raro) return dibujarConLince(engine, page, original, doc, params);
+      const linze = params.motor ? (params.motor === "linze" || params.motor === "lince") : linzeActivo();
+      const raro = !linze || !params.canvasContext || params.background || params.pageColors || params.annotationCanvasMap || (params.intent && params.intent !== "display");
+      if (!raro) return dibujarConLinze(engine, page, original, doc, params);
       const tarea = original.call(page, params);
-      if ((params.motor || motorElegido()) === "lince") {
-        tarea.motivoRespaldo = lince ? "Opciones de dibujo exclusivas de pdf.js" : "Lince se desactivó tras varios fallos seguidos";
+      const pedido = params.motor || motorElegido();
+      if (pedido === "linze" || pedido === "lince") {
+        tarea.motivoRespaldo = linze ? "Opciones de dibujo exclusivas de pdf.js" : "Linze se desactivó tras varios fallos seguidos";
       }
       return tarea;
     };
@@ -328,6 +333,6 @@ export function conLince(engine, pdf, blob, clave = () => null) {
     for (const hilo of hilos) if (hilo.docs.delete(doc.numero)) hilo.worker.postMessage({ tipo: "cerrar", doc: doc.numero });
     return destruir();
   };
-  pdf.lince = doc; // para las pruebas y el diagnóstico
+  pdf.linze = doc; // para las pruebas y el diagnóstico
   return pdf;
 }

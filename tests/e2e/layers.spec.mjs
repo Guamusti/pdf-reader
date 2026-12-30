@@ -79,16 +79,16 @@ test("un PDF grande se abre por trozos y el resto se lee después en bloques gra
   expect(await page.evaluate(() => window.__slices.length)).toBeLessThan(size / (256 * 1024) / 2);
 });
 
-// Cuenta las veces que se dibuja cada página a tamaño completo, con Lince o con
+// Cuenta las veces que se dibuja cada página a tamaño completo, con Linze o con
 // pdf.js (lienzos de más de 400 px: no cuentan portadas ni miniaturas).
 async function countFullRenders(context) {
-  await context.route(/\/lince\.js\?v=/, (route, request) =>
+  await context.route(/\/linze\.js\?v=/, (route, request) =>
     route.fulfill({
       contentType: "text/javascript",
-      body: `import { conLince as real } from "${request.url().replace("?v=", "?real=")}";
+      body: `import { conLinze as real } from "${request.url().replace("?v=", "?real=")}";
 export { motorElegido, elegirMotor } from "${request.url().replace("?v=", "?real=")}";
 window.__fullRenders = {};
-export function conLince(...args) {
+export function conLinze(...args) {
   const doc = real(...args);
   const getPage = doc.getPage.bind(doc);
   doc.getPage = (n) => getPage(n).then((page) => {
@@ -227,7 +227,7 @@ test("diagnóstico de la página: explica qué la hace lenta y se puede copiar",
   await expect(text).toContainText("Muchísimos trazos", { timeout: 60000 });
   await expect(text).toContainText("Tiene capas");
   // Con los dos motores, para saber cuál le va mejor a este documento.
-  await expect(text).toContainText(/Motores: Lince \d+ ms · pdf\.js \d+ ms \(en uso: Lince\)/);
+  await expect(text).toContainText(/Motores: Linze \d+ ms · pdf\.js \d+ ms \(en uso: Linze\)/);
   await expect(text).toContainText("Operaciones de dibujo: 120.019");
   await page.click('[data-choose="copy"]');
   expect(await page.evaluate(() => navigator.clipboard.readText())).toContain("Página 1: 1191 × 842 pt");

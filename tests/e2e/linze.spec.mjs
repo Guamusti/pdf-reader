@@ -1,4 +1,4 @@
-// Lince, el motor propio, dibuja las páginas; pdf.js queda de respaldo.
+// Linze, el motor propio, dibuja las páginas; pdf.js queda de respaldo.
 import { test, expect, devices } from "@playwright/test";
 import { offlineCdn, openDoc, openSingleDoc } from "./helpers.mjs";
 
@@ -12,24 +12,24 @@ const tinta = (page) =>
     for (let i = 0; i < d.length; i += 4) if (d[i] + d[i + 1] + d[i + 2] < 300) n++;
     return n / (c.width * c.height);
   });
-// Apunta en window.__lince el diagnóstico de cada documento abierto.
+// Apunta en window.__linze el diagnóstico de cada documento abierto.
 async function espiar(context) {
-  await context.route(/\/lince\.js\?v=/, (route, request) =>
+  await context.route(/\/linze\.js\?v=/, (route, request) =>
     route.fulfill({
       contentType: "text/javascript",
-      body: `import { conLince as real } from "${request.url().replace("?v=", "?real=")}";
+      body: `import { conLinze as real } from "${request.url().replace("?v=", "?real=")}";
 export { motorElegido, elegirMotor } from "${request.url().replace("?v=", "?real=")}";
-window.__lince = [];
-export function conLince(...args) {
+window.__linze = [];
+export function conLinze(...args) {
   const doc = real(...args);
-  if (doc.lince) window.__lince.push(doc.lince);
+  if (doc.linze) window.__linze.push(doc.linze);
   return doc;
 }`,
     }),
   );
 }
 const cuenta = (page) =>
-  page.evaluate(() => ({ dibujadas: window.__lince.reduce((s, d) => s + d.dibujadas, 0), respaldos: window.__lince.flatMap((d) => d.respaldos) }));
+  page.evaluate(() => ({ dibujadas: window.__linze.reduce((s, d) => s + d.dibujadas, 0), respaldos: window.__linze.flatMap((d) => d.respaldos) }));
 
 for (const [nombre, opciones] of [["escritorio", {}], ["móvil", devices["iPhone 13"]]]) {
   test.describe(nombre, () => {
@@ -37,7 +37,7 @@ for (const [nombre, opciones] of [["escritorio", {}], ["móvil", devices["iPhone
     test.use(uso);
     test.beforeEach(({ context }) => offlineCdn(context));
 
-    test("las páginas las dibuja Lince, sin recurrir a pdf.js", async ({ page, context }) => {
+    test("las páginas las dibuja Linze, sin recurrir a pdf.js", async ({ page, context }) => {
       await espiar(context);
       await openDoc(page, "paper.pdf");
       await expect.poll(async () => (await cuenta(page)).dibujadas).toBeGreaterThan(0);
@@ -47,7 +47,7 @@ for (const [nombre, opciones] of [["escritorio", {}], ["móvil", devices["iPhone
 
     test("si el motor no se puede descargar, dibuja pdf.js", async ({ page, context }) => {
       await espiar(context);
-      await context.route(/lince\.wasm/, (route) => route.fulfill({ status: 404 }));
+      await context.route(/linze\.wasm/, (route) => route.fulfill({ status: 404 }));
       await openDoc(page, "paper.pdf");
       await expect.poll(() => tinta(page)).toBeGreaterThan(0.005);
       const c = await cuenta(page);
@@ -58,12 +58,22 @@ for (const [nombre, opciones] of [["escritorio", {}], ["móvil", devices["iPhone
     test("el ajuste «pdfjs» vuelve al motor anterior", async ({ page, context }) => {
       await espiar(context);
       const peticiones = [];
-      page.on("request", (r) => { if (/lince\.wasm|lince-worker/.test(r.url())) peticiones.push(r.url()); });
+      page.on("request", (r) => { if (/linze\.wasm|linze-worker/.test(r.url())) peticiones.push(r.url()); });
       await context.addInitScript(() => localStorage.setItem("paper-motor", "pdfjs"));
       await openDoc(page, "paper.pdf");
       await expect.poll(() => tinta(page)).toBeGreaterThan(0.005);
       expect(await cuenta(page)).toEqual({ dibujadas: 0, respaldos: [] });
       expect(peticiones).toEqual([]);
+    });
+
+    test("el valor antiguo «lince» en localStorage vale como «linze»", async ({ page, context }) => {
+      await espiar(context);
+      await context.addInitScript(() => localStorage.setItem("paper-motor", "lince"));
+      await openDoc(page, "paper.pdf");
+      await expect.poll(async () => (await cuenta(page)).dibujadas).toBeGreaterThan(0);
+      expect((await cuenta(page)).respaldos).toEqual([]);
+      await page.click("#appearanceBtn");
+      await expect(page.locator('[data-draw-engine="linze"]')).toHaveAttribute("aria-checked", "true");
     });
 
     test("el motor se elige en «Vista», cambia al momento y se recuerda", async ({ page, context }) => {
@@ -73,8 +83,8 @@ for (const [nombre, opciones] of [["escritorio", {}], ["móvil", devices["iPhone
       await expect.poll(dibujadas).toBeGreaterThan(0);
       const opcion = (id) => page.locator(`[data-draw-engine="${id}"]`);
       await page.click("#appearanceBtn");
-      await expect(opcion("lince")).toHaveAttribute("aria-checked", "true");
-      // Con pdf.js: la página se repinta y Lince no dibuja nada más.
+      await expect(opcion("linze")).toHaveAttribute("aria-checked", "true");
+      // Con pdf.js: la página se repinta y Linze no dibuja nada más.
       await page.waitForTimeout(600);
       const antes = await dibujadas();
       await page.evaluate(() => {
@@ -88,20 +98,29 @@ for (const [nombre, opciones] of [["escritorio", {}], ["móvil", devices["iPhone
       await page.reload();
       await expect.poll(() => tinta(page)).toBeGreaterThan(0.005);
       expect(await dibujadas()).toBe(0);
-      // Y de vuelta a Lince, con el documento abierto cuando estaba pdf.js.
+      // Y de vuelta a Linze, con el documento abierto cuando estaba pdf.js.
       await page.click("#appearanceBtn");
       await expect(opcion("pdfjs")).toHaveAttribute("aria-checked", "true");
-      await opcion("lince").click();
+      await opcion("linze").click();
       await expect.poll(dibujadas).toBeGreaterThan(0);
       expect((await cuenta(page)).respaldos).toEqual([]);
     });
   });
 }
 
+test("la paleta de comandos encuentra Linze al buscar «lince»", async ({ context, page }) => {
+  await offlineCdn(context);
+  await context.addInitScript(() => localStorage.setItem("paper-motor", "pdfjs"));
+  await openDoc(page, "paper.pdf");
+  await page.keyboard.press("Control+k");
+  await page.fill("#paletteInput", "lince");
+  await expect(page.locator("#paletteList")).toContainText("Dibujar los PDF con Linze");
+});
+
 test("sin abrir un PDF prepara un hilo y comparte una compilación entre tres", async ({ context, page }) => {
   await offlineCdn(context);
   const descargas = [];
-  page.on("request", (r) => { if (r.url().includes("lince.wasm")) descargas.push(r.url()); });
+  page.on("request", (r) => { if (r.url().includes("linze.wasm")) descargas.push(r.url()); });
   await page.addInitScript(() => {
     Object.defineProperty(navigator, "hardwareConcurrency", { value: 4 });
     window.__modulos = new Set();
@@ -139,20 +158,27 @@ test("sin abrir un PDF prepara un hilo y comparte una compilación entre tres", 
     await doc.destroy();
     return resultado;
   });
-  expect(motores).toEqual(["lince", "lince", "lince"]);
+  expect(motores).toEqual(["linze", "linze", "linze"]);
   expect(descargas).toHaveLength(1);
   expect(await page.evaluate(() => [window.__listos, window.__modulos.size, window.__compilaciones])).toEqual([3, 1, 1]);
 });
 
 test.describe("instalación de la PWA", () => {
   test.use({ serviceWorkers: "allow" });
-  test("la primera preparación deja Lince disponible al volver sin conexión", async ({ context, page }) => {
+  test("la primera preparación deja Linze disponible al volver sin conexión y limpia la caché antigua de lince.wasm", async ({ context, page }) => {
     await offlineCdn(context);
+    await page.goto("/pdf-reader/manifest.json");
+    await page.evaluate(async () => {
+      const vieja = new URL("lince.wasm?v=8", location.href).href;
+      const c = await caches.open(vieja);
+      await c.put(vieja, new Response("old"));
+    });
     await page.goto("/pdf-reader/");
     await page.waitForFunction(() => Boolean(navigator.serviceWorker.controller));
     await page.waitForFunction(async () => {
-      const motor = performance.getEntriesByType("resource").find((r) => r.name.includes("/lince.wasm?"))?.name;
-      return Boolean(motor && await caches.match(motor));
+      const motor = performance.getEntriesByType("resource").find((r) => r.name.includes("/linze.wasm?"))?.name;
+      const claves = await caches.keys();
+      return Boolean(motor && await caches.match(motor) && !claves.some((k) => k.includes("lince.wasm")));
     });
     await page.addInitScript(() => {
       const enviar = Worker.prototype.postMessage;
@@ -172,7 +198,7 @@ test.describe("instalación de la PWA", () => {
     await offlineCdn(context);
     await context.addInitScript(() => localStorage.setItem("paper-motor", "pdfjs"));
     const descargas = [];
-    context.on("request", (r) => { if (r.url().includes("lince.wasm")) descargas.push(r.url()); });
+    context.on("request", (r) => { if (r.url().includes("linze.wasm")) descargas.push(r.url()); });
     await page.goto("/");
     await page.waitForFunction(() => Boolean(navigator.serviceWorker.controller));
     expect(descargas).toEqual([]);
@@ -237,7 +263,7 @@ test("la cola adelanta las visibles, elimina las canceladas y reanuda el fondo",
     await dibujar(107, "visible").promise;
     await fondo.promise;
     await doc.destroy();
-    return { envios: window.__envios, motivo: await motivo, respaldos: doc.lince.respaldos };
+    return { envios: window.__envios, motivo: await motivo, respaldos: doc.linze.respaldos };
   });
   expect(resultado).toEqual({ envios: [101, 105, 104, 102, 106, 107, 106], motivo: "RenderingCancelledException", respaldos: [] });
 });
@@ -273,7 +299,7 @@ test("en continuo un salto y varios zooms descartan el dibujo anterior", async (
 
 test("el diagnóstico distingue el respaldo en pantalla de una comparación posterior", async ({ context, page }) => {
   await offlineCdn(context);
-  const motor = /lince\.wasm/;
+  const motor = /linze\.wasm/;
   await context.route(motor, (ruta) => ruta.fulfill({ status: 404 }));
   await openDoc(page, "paper.pdf");
   await expect.poll(() => tinta(page)).toBeGreaterThan(0.005);
@@ -288,8 +314,8 @@ test("el diagnóstico distingue el respaldo en pantalla de una comparación post
   await page.click('[data-mm="diagnose"]');
   const texto = page.locator(".choose-dialog p");
   await expect(texto).toContainText(/En pantalla: pdf\.js · \d+ ms de dibujo/);
-  await expect(texto).toContainText("Respaldo de Lince a pdf.js: No se pudo descargar el motor (404)");
-  await expect(texto).toContainText(/Motores: Lince \d+ ms · pdf\.js \d+ ms \(en uso: pdf\.js\)/);
+  await expect(texto).toContainText("Respaldo de Linze a pdf.js: No se pudo descargar el motor (404)");
+  await expect(texto).toContainText(/Motores: Linze \d+ ms · pdf\.js \d+ ms \(en uso: pdf\.js\)/);
 });
 
 test("una página lenta conserva la anterior hasta que llegan píxeles", async ({ context, page }) => {

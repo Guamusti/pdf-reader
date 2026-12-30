@@ -129,14 +129,14 @@ test("varios zooms seguidos conservan la página y solo construyen la última vi
 test("cerrar el panel cancela un dibujo pendiente sin cerrar el PDF principal", async ({ page, context }) => {
   // Retener la configuración de capas de los lienzos de la derecha. La
   // cancelación debe funcionar antes incluso de que el worker reciba datos.
-  await context.route(/\/lince\.js\?v=/, (ruta, peticion) => {
+  await context.route(/\/linze\.js\?v=/, (ruta, peticion) => {
     const url = peticion.url().replace("?v=", "?real=");
     return ruta.fulfill({ contentType: "text/javascript", body: `
-      import { conLince as original } from "${url}";
+      import { conLinze as original } from "${url}";
       export * from "${url}";
       window.__pendientes = 0;
       window.__canceladas = 0;
-      export function conLince(...args) {
+      export function conLinze(...args) {
         const doc = original(...args);
         const pedir = doc.getPage.bind(doc);
         const vistas = new WeakSet();

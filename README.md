@@ -1,6 +1,6 @@
 # Paper Reader
 
-PWA local para leer, estudiar y anotar PDFs con una experiencia limpia en escritorio y móvil.
+PWA local con motor Linze para leer, estudiar y anotar PDFs con una experiencia limpia en escritorio y móvil.
 
 Los PDF se guardan en IndexedDB del navegador. La aplicación no los sube a ningún servidor.
 
@@ -226,15 +226,15 @@ npx playwright test
 
 ## Motor de dibujo
 
-Las páginas las dibuja **Lince**, un motor de PDF propio escrito en Rust y compilado a WebAssembly (`lince.wasm`), en hilos de trabajo (`lince.js` y `lince-worker.js`). pdf.js sigue poniendo el texto seleccionable, los enlaces, el índice y los formularios, y dibuja él la página si Lince no puede con ella.
+Las páginas las dibuja **Linze**, un motor de PDF propio escrito en Rust y compilado a WebAssembly (`linze.wasm`), en hilos de trabajo (`linze.js` y `linze-worker.js`). pdf.js sigue poniendo el texto seleccionable, los enlaces, el índice y los formularios, y dibuja él la página si Linze no puede con ella.
 
 - **Elegir el motor**: «Vista → Motor de dibujo» (o los ajustes de la biblioteca, o Ctrl+K). Cambia al momento y se recuerda en ese dispositivo (`paper-motor` en `localStorage`).
-- **Arranque y navegación**. Si has elegido Lince, la app aprovecha un momento libre para preparar un hilo. Los demás comparten el módulo compilado. Al hacer zoom o desplazarte, tienen prioridad las páginas visibles y se cancelan los dibujos que ya no sirven.
-- **Volver atrás**. En página única y doble, el lector reutiliza hasta cuatro páginas recientes al mismo zoom y giro. Los planos lentos comparten el límite total de 40 megapíxeles en escritorio y 12 en móvil. Cambiar de documento, de capas o de motor vacía la caché. Los dibujos cancelados y los respaldos de Lince quedan fuera.
+- **Arranque y navegación**. Si has elegido Linze, la app aprovecha un momento libre para preparar un hilo. Los demás comparten el módulo compilado. Al hacer zoom o desplazarte, tienen prioridad las páginas visibles y se cancelan los dibujos que ya no sirven.
+- **Volver atrás**. En página única y doble, el lector reutiliza hasta cuatro páginas recientes al mismo zoom y giro. Los planos lentos comparten el límite total de 40 megapíxeles en escritorio y 12 en móvil. Cambiar de documento, de capas o de motor vacía la caché. Los dibujos cancelados y los respaldos de Linze quedan fuera.
 - **Zoom y vista dividida**. Al ampliar, el lector reutiliza la zona nítida mientras cubra la pantalla. Al cerrar o redimensionar el panel derecho, cancela sus dibujos pendientes. Si la página siguiente tarda en llegar, conserva la anterior hasta que haya píxeles nuevos.
-- **Diagnóstico de la página**. Muestra qué motor dibujó la página que ves, cuánto tardó desde la solicitud hasta completar el lienzo y, si intervino pdf.js de respaldo, el motivo. Si la imagen estaba en caché, se indica el tiempo del dibujo original. Para comparar, se vuelve a dibujar con ambos motores al mismo zoom. Esta prueba explícita puede descargar Lince aunque uses pdf.js.
+- **Diagnóstico de la página**. Muestra qué motor dibujó la página que ves, cuánto tardó desde la solicitud hasta completar el lienzo y, si intervino pdf.js de respaldo, el motivo. Si la imagen estaba en caché, se indica el tiempo del dibujo original. Para comparar, se vuelve a dibujar con ambos motores al mismo zoom. Esta prueba explícita puede descargar Linze aunque uses pdf.js.
 
 Las pruebas de navegación de `tests/e2e/layers.spec.mjs` alternan diez veces entre dos páginas ya visitadas. Adjuntan en milisegundos el tiempo desde la orden de teclado hasta actualizar el lienzo, sin incluir la composición de pantalla. Comprueban la imagen y el número de dibujos, sin imponer un tiempo fijo al equipo.
 
-- Para actualizarlo: `cargo build --profile web -p lince-wasm --target wasm32-unknown-unknown` en el proyecto de Lince con `RUSTFLAGS="-C target-feature=+simd128"`, copiar aquí `lince_wasm.wasm` como `lince.wasm` y subir su `?v=` en `lince.js` y `sw.js`, y `CACHE` en `sw.js`.
-- `lince.wasm` lleva dentro fuentes de Foxit y Liberation para los PDF que no incrustan las suyas; sus licencias están en `licencias/`.
+- Para actualizarlo: `cargo build --profile web -p linze-wasm --target wasm32-unknown-unknown` en el proyecto de Linze con `RUSTFLAGS="-C target-feature=+simd128"`, copiar aquí `linze_wasm.wasm` como `linze.wasm` y subir su `?v=` en `linze.js` y `sw.js`, y `CACHE` en `sw.js`.
+- `linze.wasm` lleva dentro fuentes de Foxit y Liberation para los PDF que no incrustan las suyas; sus licencias están en `licencias/`.
