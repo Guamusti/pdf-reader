@@ -209,6 +209,14 @@ El servidor es una función de Vercel (`api/sala.js`; lógica en `api/_salas/`, 
 
 **Coste cero.** Todo cabe en los planes gratuitos (Vercel Hobby y Upstash Free), que no cobran al pasarse: cortan el servicio. Como ese corte afectaría a los demás proyectos de la cuenta, el servidor lleva sus propios topes al mes (`MONTHLY` en `api/_salas/nucleo.js`): 100 horas con alguien conectado, 1.500 partes subidas, 2.000 bajadas y 300.000 órdenes de Redis. Al llegar, «Leer juntos» se para hasta el mes siguiente y el resto de la app sigue igual. Si faltan Redis o Blob, la app no ofrece la opción (`/api/sala?a=estado`).
 
+### Novedades v24: escribir documentos y guardarlos como PDF
+
+- **«Nuevo documento»** (pantalla de inicio, biblioteca → «Añadir ▾», menú «⋯» o Ctrl+K) abre una hoja A4 en blanco para escribir directamente, como en Word. Los archivos `.md`, `.html`, `.py`… se crean con «Nuevo archivo de texto o código…».
+- **Formato**: títulos, negrita, cursiva, subrayado, tachado, color, resaltado, listas, tareas, alineación, enlaces, tablas, imágenes (botón, pegar o arrastrar), citas, líneas, fórmulas en LaTeX y saltos de página, con los atajos de Word. Lo que se pega de Word, Google Docs o una web llega limpio.
+- **Se guarda solo** mientras escribes y se recupera si la app se cierra de golpe. Entra en la biblioteca (distintivo DOC y filtro «Mis documentos»), en la copia de seguridad (también en la de «solo notas») y en la sincronización.
+- **«Guardar como PDF»** (`Ctrl/⌘ + P`): A4 con texto que se puede buscar, enlaces que funcionan y números de página opcionales. En la app de escritorio es un clic; en el navegador se explican los pasos. El PDF queda unido a su original y, al repetirlo, se actualiza el mismo; si tiene anotaciones tuyas, avisa y ofrece crear otro.
+- El editor va incluido en la app (TipTap y KaTeX, licencia MIT), funciona sin conexión y solo se carga al abrir un documento. Detalles en `docs/editor-documentos.md`.
+
 ### Pruebas
 
 ```bash
