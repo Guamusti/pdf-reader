@@ -414,6 +414,8 @@ function formatReadingDuration(ms, compact = false) {
   const hours = Math.floor(minutes / 60), rest = minutes % 60;
   return compact ? `${hours} h${rest ? ` ${rest} min` : ""}` : `${hours} h${rest ? ` ${rest} min` : ""}`;
 }
+// Un PDF o un EPUB que aún no se ha abierto: no se sabe cuánto se tarda en leer.
+const pagesUnknown = (book) => !book.pages && (!book.kind || book.kind === "pdf" || book.kind === "epub");
 function readingEstimate(book) {
   const rawStats = kv.getItem(key(book.id, "reading-stats")) || "";
   const pageRaw = kv.getItem(key(book.id, "page")) || "";
@@ -2028,8 +2030,11 @@ async function ensureBookCover(rec, doc = null) {
       if (!cover) return;
       const fresh = (await dbGet(rec.id)) || rec;
       fresh.cover = cover;
-      if (!fresh.pages) fresh.pages = source.numPages;
+      const counted = !fresh.pages;
+      if (counted) fresh.pages = source.numPages;
       await dbPut(fresh);
+      // Ya se sabe cuántas páginas tiene: la ficha puede decir lo que falta por leer.
+      if (counted) scheduleLibraryRefresh();
       if (currentBook?.id === rec.id) currentBook.cover = cover;
       const url = libraryCoverUrl({ id: rec.id, cover });
       document.querySelectorAll(`[data-cover-for="${CSS.escape(encodeURIComponent(rec.id))}"]`).forEach((holder) => {
@@ -2045,6 +2050,13 @@ async function ensureBookCover(rec, doc = null) {
     }
   });
   return libraryCoverQueue;
+}
+let libraryRefreshTimer = 0;
+function scheduleLibraryRefresh() {
+  clearTimeout(libraryRefreshTimer);
+  libraryRefreshTimer = setTimeout(() => {
+    if (!$("libraryPanel").hidden) renderLibrary();
+  }, 400);
 }
 const documentCoverStale = (book) => book.kind === "document" && (!book.cover || book.coverRev !== book.rev);
 async function ensureDocumentCover(rec) {
@@ -2517,6 +2529,7 @@ async function getLibrarySnapshot() {
   const pinnedSet = new Set();
   let totalMs = 0;
   let remainingMs = 0;
+  let uncounted = 0;
   for (const book of books) {
     const est = readingEstimate(book);
     const st = libraryStatus(book, est);
@@ -2524,7 +2537,8 @@ async function getLibrarySnapshot() {
     status.set(book.id, st);
     if (isBookPinned(book.id)) pinnedSet.add(book.id);
     totalMs += Number(est.totalMs || 0);
-    if (st !== "done") remainingMs += Number(est.remainingMs || 0);
+    if (pagesUnknown(book)) uncounted++;
+    else if (st !== "done") remainingMs += Number(est.remainingMs || 0);
   }
   const fIdx = folderIndex();
   const agg = computeFolderAggregates(books, fIdx, libraryCoverUrl);
@@ -2538,6 +2552,7 @@ async function getLibrarySnapshot() {
     pinnedSet,
     totalMs,
     remainingMs,
+    uncounted,
     fIdx,
     agg,
   };
@@ -2615,7 +2630,7 @@ async function renderLibrary({ checkPermissions = false } = {}) {
   }
   if (token !== libraryRenderToken || $("libraryPanel").hidden) return;
   renderLinkedNotice();
-  const { books, estimates, status, pinnedSet, totalMs, remainingMs, fIdx, agg } = snap;
+  const { books, estimates, status, pinnedSet, totalMs, remainingMs, uncounted, fIdx, agg } = snap;
   const coverUrl = libraryCoverUrl;
   const query = ($("librarySearch")?.value || "").trim().toLocaleLowerCase();
   const sort = $("librarySort")?.value || kv.getItem("paper.library-sort") || "recent";
@@ -2671,12 +2686,13 @@ async function renderLibrary({ checkPermissions = false } = {}) {
     if (pinDiff) return pinDiff;
     if (sort === "name") return titleCache.get(a.id).localeCompare(titleCache.get(b.id), "es", { sensitivity: "base", numeric: true });
     if (sort === "progress") return estimates.get(b.id).progress - estimates.get(a.id).progress;
+    if (sort === "remaining" && pagesUnknown(a) !== pagesUnknown(b)) return pagesUnknown(a) ? 1 : -1;
     if (sort === "remaining") return estimates.get(a.id).remainingMs - estimates.get(b.id).remainingMs;
     if (sort === "added") return (b.addedAt || openedCache.get(b.id)) - (a.addedAt || openedCache.get(a.id));
     return openedCache.get(b.id) - openedCache.get(a.id);
   });
   $("librarySummary").textContent = books.length
-    ? [`${books.length} documento${books.length === 1 ? "" : "s"}`, totalMs >= 60000 ? `${formatReadingDuration(totalMs, true)} leídos` : "", remainingMs >= 60000 ? `≈ ${formatReadingDuration(remainingMs, true)} por leer` : ""].filter(Boolean).join(" · ")
+    ? [`${books.length} documento${books.length === 1 ? "" : "s"}`, totalMs >= 60000 ? `${formatReadingDuration(totalMs, true)} leídos` : "", remainingMs >= 60000 ? `${uncounted ? "al menos" : "≈"} ${formatReadingDuration(remainingMs, true)} por leer` : ""].filter(Boolean).join(" · ")
     : "Tus PDFs, privados y siempre a mano";
   // Continuar leyendo: el documento en curso más reciente.
   let resume = null;
@@ -2756,7 +2772,7 @@ async function renderLibrary({ checkPermissions = false } = {}) {
                 ? `p. ${stats.page} de ${book.pages}`
                 : "PDF";
     const isDocument = book.kind === "document";
-    const detail = isDocument ? `Editado ${relativeTime(book.updatedAt || book.addedAt)}` : state === "done" ? "Terminado" : state === "new" ? `Sin empezar · ≈ ${formatReadingDuration(stats.remainingMs, true)}` : `≈ ${formatReadingDuration(stats.remainingMs, true)} restantes`;
+    const detail = isDocument ? `Editado ${relativeTime(book.updatedAt || book.addedAt)}` : state === "done" ? "Terminado" : pagesUnknown(book) ? (state === "new" ? "Sin empezar" : "Empezado") : state === "new" ? `Sin empezar · ≈ ${formatReadingDuration(stats.remainingMs, true)}` : `≈ ${formatReadingDuration(stats.remainingMs, true)} restantes`;
     const bf = agg.bookFolderMap.get(book.id);
     let where = "";
     if (!browsing && bf && bf !== folder) {
