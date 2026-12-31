@@ -6303,6 +6303,7 @@ async function buildContinuousView(targetPage = currentPage) {
     threshold: 0.01,
   });
   container.querySelectorAll(".cont-page").forEach((slot) => continuousObserver.observe(slot));
+  renderStickyNotes();
   holdContinuousSync();
   markContinuousCurrent();
 }
@@ -7471,8 +7472,21 @@ function renderStickyNotes() {
   const layer = $("stickyLayer");
   if (!layer) return;
   layer.replaceChildren();
+  document.querySelectorAll("#continuousView .sticky-layer").forEach((node) => node.remove());
   if (!currentBook || !pdfDoc || reflowMode) return;
-  pageNoteMarks()
+  if ($("continuousView").hidden) return renderPagePins(layer, currentPage);
+  // En scroll continuo cada página lleva las suyas.
+  for (const page of new Set(annotations().filter((mark) => mark.type === "sticky" && isPinned(mark)).map((mark) => mark.page))) {
+    const slot = $("continuousView").children[page - 1];
+    if (!slot) continue;
+    const own = document.createElement("div");
+    own.className = "sticky-layer";
+    slot.append(own);
+    renderPagePins(own, page);
+  }
+}
+function renderPagePins(layer, page) {
+  pageNoteMarks(page)
     .filter(isPinned)
     .forEach((mark, i) => {
       const pin = document.createElement("button");
@@ -7595,35 +7609,46 @@ function bindStickyInteractions() {
   );
   // Pulsar un marcador abre su nota; arrastrarlo lo recoloca.
   let drag = null;
-  $("stickyLayer").addEventListener("pointerdown", (event) => {
+  const pinDown = (event) => {
     const pin = event.target.closest("[data-sticky-id]");
     if (!pin || event.button > 0) return;
+    // Con el dedo y en scroll continuo, deslizar sobre una nota desplaza la
+    // página: solo el toque limpio la abre.
+    if (event.pointerType === "touch" && pin.closest("#continuousView")) {
+      drag = { pin, id: pin.dataset.stickyId, x: event.clientX, y: event.clientY, moved: false, tapOnly: true, pointerId: event.pointerId };
+      return;
+    }
     event.preventDefault();
     event.stopPropagation();
     drag = { pin, id: pin.dataset.stickyId, x: event.clientX, y: event.clientY, moved: false, pointerId: event.pointerId };
     pin.setPointerCapture(event.pointerId);
-  });
-  $("stickyLayer").addEventListener("pointermove", (event) => {
+  };
+  const pinMove = (event) => {
     if (!drag || drag.pointerId !== event.pointerId) return;
-    if (!drag.moved && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 5) return;
+    if (!drag.moved && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < (drag.tapOnly ? 12 : 5)) return;
     drag.moved = true;
+    if (drag.tapOnly) return;
     drag.pin.classList.add("dragging");
-    const box = $("canvasWrap").getBoundingClientRect();
+    const box = drag.pin.parentElement.getBoundingClientRect();
     drag.nx = Math.max(0.02, Math.min(0.98, (event.clientX - box.left) / box.width));
     drag.ny = Math.max(0.02, Math.min(0.98, (event.clientY - box.top) / box.height));
     drag.pin.style.left = `${drag.nx * 100}%`;
     drag.pin.style.top = `${drag.ny * 100}%`;
-  });
+  };
   const finish = (event) => {
     if (!drag || drag.pointerId !== event.pointerId) return;
     const current = drag;
     drag = null;
     current.pin.classList.remove("dragging");
     if (current.moved && current.nx !== undefined) updateAnnotation(current.id, { x: current.nx, y: current.ny });
-    else if (event.type === "pointerup") openStickyEditor(current.id);
+    else if (event.type === "pointerup" && !current.moved) openStickyEditor(current.id);
   };
-  $("stickyLayer").addEventListener("pointerup", finish);
-  $("stickyLayer").addEventListener("pointercancel", finish);
+  for (const host of [$("stickyLayer"), $("continuousView")]) {
+    host.addEventListener("pointerdown", pinDown);
+    host.addEventListener("pointermove", pinMove);
+    host.addEventListener("pointerup", finish);
+    host.addEventListener("pointercancel", finish);
+  }
 }
 
 // ---- Escritura a mano en las notas ----

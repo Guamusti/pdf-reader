@@ -19,7 +19,7 @@ async function addNote(page, text, x = 200, y = 200) {
   await page.mouse.click(box.x + x, box.y + y);
   await page.keyboard.type(text);
 }
-const notes = (page) => page.locator("#stickyLayer .sticky-pin");
+const notes = (page) => page.locator(".sticky-pin");
 const noteField = (page) => page.locator("#notesBody [data-note-text]").first();
 async function createRoom(page, name, { marks = false } = {}) {
   await page.click("#appearanceBtn");
@@ -110,7 +110,7 @@ test("solo ver, seguir a otra persona de página y cerrar para todos", async ({ 
   const { view } = await createRoom(ana, "Ana", { marks: true });
   const eva = await person(browser, iphone);
   await join(eva, view, "Eva");
-  await expect(eva.locator("#stickyLayer .sticky-pin")).toHaveCount(1);
+  await expect(eva.locator(".sticky-pin")).toHaveCount(1);
   await ana.evaluate(() => document.activeElement?.blur());
   await ana.keyboard.press("End");
   await eva.click("#roomChip");
