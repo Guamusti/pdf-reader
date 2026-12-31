@@ -12,7 +12,7 @@ const view = (page, name) => page.click(`#htmlModeSwitch [data-html-view="${name
 async function create(page, name) {
   if (!(await page.locator("#libraryPanel").isVisible())) await page.click("#homeBtn");
   await page.click("#libraryAddMore");
-  await page.locator("#libraryMenu button", { hasText: "Nuevo documento" }).click();
+  await page.locator("#libraryMenu button", { hasText: "Nuevo archivo de texto o código" }).click();
   await page.fill(".lib-dialog input", name);
   await page.click('.lib-dialog button[type="submit"]');
   await expect(page.locator("#libraryPanel")).toBeHidden();

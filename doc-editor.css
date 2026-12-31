@@ -1,0 +1,202 @@
+/* ---- Editor de documentos: hoja, barra de formato e impresión ----
+   Se carga solo al abrir un documento (ver doc-editor.js). */
+
+/* hoja:inicio */
+/* Contenido: igual al escribir, en la vista dividida, en el PDF y en la página
+   web exportada. La hoja es siempre clara, como el papel. */
+.pd-content { color: #1f2328; font: 400 11pt/1.55 "Segoe UI", system-ui, -apple-system, Roboto, "Helvetica Neue", Arial, sans-serif; overflow-wrap: anywhere; tab-size: 36pt; text-align: left; color-scheme: light; font-variant-ligatures: common-ligatures; }
+.pd-content > :first-child { margin-top: 0; }
+.pd-content p { margin: 0 0 8pt; white-space: pre-wrap; min-height: 1.55em; color: inherit; font-size: inherit; line-height: inherit; }
+.pd-content :is(h1, h2, h3) { margin: 16pt 0 6pt; color: #14171c; font-family: inherit; font-weight: 700; line-height: 1.25; letter-spacing: 0; white-space: pre-wrap; }
+.pd-content h1 { font-size: 22pt; }
+.pd-content h2 { font-size: 16pt; }
+.pd-content h3 { font-size: 13pt; }
+.pd-content :is(ul, ol) { margin: 0 0 8pt; padding: 0 0 0 22pt; }
+.pd-content ul { list-style: disc; }
+.pd-content ul ul { list-style: circle; }
+.pd-content ol { list-style: decimal; }
+.pd-content ol ol { list-style: lower-alpha; }
+.pd-content li { margin: 0 0 2pt; }
+.pd-content li > p { margin: 0 0 2pt; }
+.pd-content li > :is(ul, ol) { margin-bottom: 0; }
+.pd-content ul[data-type="taskList"] { padding-left: 2pt; list-style: none; }
+.pd-content ul[data-type="taskList"] li { display: flex; align-items: flex-start; gap: 7pt; }
+.pd-content ul[data-type="taskList"] li > label { flex: 0 0 auto; display: flex; align-items: center; height: 1.55em; user-select: none; }
+.pd-content ul[data-type="taskList"] li > label input { width: 13px; height: 13px; margin: 0; accent-color: #2f70e0; cursor: pointer; }
+.pd-content ul[data-type="taskList"] li > div { flex: 1 1 auto; min-width: 0; }
+.pd-content li[data-checked="true"] > div > p { color: #6b7280; text-decoration: line-through; }
+.pd-check { flex: 0 0 auto; position: relative; width: 9pt; height: 9pt; margin-top: .36em; box-sizing: border-box; border: 1pt solid #6b7280; border-radius: 2pt; }
+.pd-check.is-checked { border-color: #2f70e0; background: #2f70e0; }
+.pd-check.is-checked::after { content: ""; position: absolute; left: 2.2pt; top: .2pt; width: 2pt; height: 4.6pt; border: solid #fff; border-width: 0 1.3pt 1.3pt 0; transform: rotate(42deg); }
+.pd-content blockquote { margin: 0 0 8pt; padding: 1pt 0 1pt 12pt; border: 0; border-left: 3px solid #c3c8d2; background: none; color: #4b5563; font-style: normal; }
+.pd-content blockquote > :last-child { margin-bottom: 0; }
+.pd-content a { color: #1f5fcc; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.pd-content mark { padding: 0; border-radius: 2px; color: inherit; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+.pd-content code { padding: 1px 4px; border: 0; border-radius: 4px; background: #eff1f4; color: inherit; font: .9em/1.4 ui-monospace, "Cascadia Code", Consolas, Menlo, monospace; }
+.pd-content pre { margin: 0 0 8pt; padding: 9pt 11pt; border: 0; border-radius: 6px; background: #f3f4f7; color: inherit; font: 9.5pt/1.5 ui-monospace, "Cascadia Code", Consolas, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+.pd-content pre code { padding: 0; background: none; font: inherit; }
+.pd-content hr { height: 0; margin: 14pt 0; border: 0; border-top: 1px solid #b9bfca; }
+.pd-content table { width: 100%; margin: 0 0 10pt; border-collapse: collapse; table-layout: fixed; font-size: inherit; background: none; }
+.pd-content :is(td, th) { position: relative; min-width: 24px; padding: 4pt 6pt; border: 1px solid #aeb5c1; background: none; color: inherit; font-weight: 400; text-align: left; vertical-align: top; }
+.pd-content th { background: #eef0f4; font-weight: 650; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+.pd-content :is(td, th) > * { margin-bottom: 2pt; }
+.pd-content :is(td, th) > :last-child { margin-bottom: 0; }
+.pd-image-box { display: flex; margin: 4pt 0 10pt; }
+.pd-image-box[data-align="center"] { justify-content: center; }
+.pd-image-box[data-align="right"] { justify-content: flex-end; }
+.pd-image { display: block; max-width: 100%; height: auto; border-radius: 0; }
+.pd-math-block { margin: 8pt 0 10pt; text-align: center; overflow-x: auto; overflow-y: hidden; }
+.pd-math-block .katex-display { margin: 0; }
+/* hoja:fin */
+
+/* ---- Espacio de trabajo ---- */
+html.ui4 .doc-workspace { width: 100%; min-width: 0; max-width: 100%; height: 100%; min-height: 0; overflow: hidden; display: flex; flex-direction: column; background: var(--bg); color: var(--text); }
+html.ui4 .doc-workspace[hidden] { display: none !important; }
+html.ui4 .pd-bar { flex: 0 0 auto; min-width: 0; display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 5px 12px; border-bottom: 1px solid var(--line); background: var(--surface-solid); }
+html.ui4 .pd-tools { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 2px; overflow-x: auto; scrollbar-width: none; }
+html.ui4 .pd-tools::-webkit-scrollbar { display: none; }
+html.ui4 :is(.pd-tools, .pd-context) button { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-width: 34px; height: 34px; padding: 0 7px; border: 0; border-radius: var(--r-sm); background: transparent; color: var(--text); font: 550 13px/1 var(--font-ui); cursor: pointer; }
+html.ui4 :is(.pd-tools, .pd-context) button:hover:not(:disabled) { background: var(--soft-2); }
+html.ui4 :is(.pd-tools, .pd-context) button[aria-pressed="true"], html.ui4 .pd-tools button[aria-expanded="true"] { background: color-mix(in srgb, var(--accent) 15%, transparent); color: var(--accent); }
+html.ui4 .pd-tools button:disabled { opacity: .35; cursor: default; }
+html.ui4 .pd-bar .ui-icon { width: 18px; height: 18px; flex: 0 0 auto; }
+html.ui4 .pd-drop { gap: 1px !important; padding: 0 4px 0 7px !important; }
+html.ui4 .pd-drop > .ui-icon:last-child { width: 12px; height: 12px; opacity: .6; }
+html.ui4 .pd-drop > span { padding: 0 3px; }
+html.ui4 .pd-style { min-width: 96px !important; justify-content: space-between !important; }
+html.ui4 .pd-tools .pd-ink { stroke: var(--ink, currentColor); }
+html.ui4 .pd-sep { flex: 0 0 auto; width: 1px; height: 20px; margin: 0 5px; background: var(--line-strong); }
+html.ui4 .pd-side { flex: 0 0 auto; display: flex; }
+html.ui4 .pd-side button { display: inline-flex; align-items: center; gap: 7px; height: 36px; padding: 0 12px; border: 0; background: var(--accent); color: var(--accent-ink); font: 650 13px/1 var(--font-ui); cursor: pointer; }
+html.ui4 .pd-side button:hover { filter: brightness(1.07); }
+html.ui4 .pd-save { border-radius: var(--r-pill) 0 0 var(--r-pill); padding-left: 14px !important; }
+html.ui4 .pd-save-more { border-radius: 0 var(--r-pill) var(--r-pill) 0; padding: 0 10px 0 7px !important; border-left: 1px solid color-mix(in srgb, var(--accent-ink) 28%, transparent) !important; }
+html.ui4 .pd-save-more .ui-icon { width: 14px; height: 14px; }
+html.ui4 .pd-context { flex: 0 0 auto; display: flex; align-items: center; gap: 2px; padding: 4px 12px; overflow-x: auto; scrollbar-width: none; border-bottom: 1px solid var(--line); background: var(--soft); }
+html.ui4 .pd-context[hidden], html.ui4 .pd-note[hidden] { display: none; }
+html.ui4 .pd-context button { height: 30px; padding: 0 9px; font-size: 12.5px; white-space: nowrap; }
+html.ui4 .pd-context .is-danger { color: var(--danger); }
+html.ui4 .pd-link-url { max-width: 340px; padding: 0 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font: 500 12.5px/1.3 var(--font-ui); }
+html.ui4 .pd-note { flex: 0 0 auto; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 9px 16px; border-bottom: 1px solid var(--line); background: color-mix(in srgb, #f59e0b 14%, var(--surface-solid)); font: 500 13px/1.4 var(--font-ui); }
+html.ui4 .pd-note button { height: 30px; padding: 0 12px; border: 1px solid var(--line-strong); border-radius: var(--r-pill); background: var(--surface-solid); color: var(--text); font: 600 12.5px/1 var(--font-ui); cursor: pointer; }
+html.ui4 .pd-scroll { flex: 1 1 auto; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 26px 20px 120px; cursor: text; scroll-padding: 24px 0 110px; }
+/* A4 a 96 ppp: 794 × 1123 px, con 25 mm de margen (94,5 px). */
+html.ui4 .pd-sheet { zoom: var(--pd-zoom, 1); width: 794px; min-height: 1123px; margin: 0 auto; padding: 94.5px; box-sizing: border-box; border-radius: 2px; background: #fff; box-shadow: 0 0 0 1px rgba(15, 20, 30, .08), 0 6px 28px rgba(15, 20, 30, .13); }
+html.ui4 .pd-sheet .pd-content { min-height: 933px; outline: none; caret-color: #111; -webkit-user-select: text; user-select: text; }
+html.ui4 .is-read-only .pd-scroll { cursor: auto; }
+
+/* Ayudas que solo existen al escribir */
+.pd-sheet .ProseMirror { position: relative; white-space: pre-wrap; font-variant-ligatures: none; }
+.pd-sheet .is-editor-empty:first-child::before { content: attr(data-placeholder); float: left; height: 0; color: #7b828e; pointer-events: none; }
+.pd-sheet .ProseMirror-selectednode { outline: 2px solid #3b74e0; outline-offset: 2px; border-radius: 2px; }
+.pd-sheet .pd-image-box.ProseMirror-selectednode { outline: none; }
+.pd-sheet .ProseMirror-selectednode .pd-image-frame { outline: 2px solid #3b74e0; }
+.pd-sheet .ProseMirror-hideselection *::selection { background: transparent; }
+.pd-sheet ::selection { background: rgba(59, 116, 224, .27); }
+.pd-image-frame { position: relative; display: block; line-height: 0; }
+.pd-image-frame .pd-image { width: 100%; }
+.pd-image-handle { position: absolute; right: -8px; bottom: -8px; display: none; width: 16px; height: 16px; border: 2px solid #fff; border-radius: 50%; background: #3b74e0; box-shadow: 0 1px 4px rgba(0, 0, 0, .35); cursor: nwse-resize; touch-action: none; }
+.pd-image-handle::after { content: ""; position: absolute; inset: -12px; }
+.ProseMirror-selectednode .pd-image-handle { display: block; }
+.is-read-only .pd-image-handle { display: none; }
+.pd-image-box.is-missing .pd-image-frame { min-height: 70px; padding: 24px; border: 1px dashed #aeb5c1; color: #6b7280; line-height: 1.4; text-align: center; }
+.pd-sheet .pd-page-break { position: relative; height: 26px; margin: 10px -94.5px; background: var(--bg); box-shadow: inset 0 5px 6px -5px rgba(15, 20, 30, .22), inset 0 -5px 6px -5px rgba(15, 20, 30, .22); cursor: pointer; user-select: none; }
+.pd-sheet .pd-page-break::after { content: "Salto de página"; position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); font: 600 11px/1 "Segoe UI", system-ui, sans-serif; letter-spacing: .02em; }
+.pd-sheet .pd-page-break.ProseMirror-selectednode { outline-offset: -2px; }
+.pd-sheet :is(.pd-math, .pd-math-block) { border-radius: 4px; cursor: pointer; }
+.pd-sheet :is(.pd-math, .pd-math-block):hover { background: rgba(59, 116, 224, .08); }
+.pd-sheet .tableWrapper { margin: 0 0 10pt; overflow-x: auto; }
+.pd-sheet .tableWrapper table { margin: 0; }
+.pd-sheet .selectedCell::after { content: ""; position: absolute; inset: 0; z-index: 2; background: rgba(59, 116, 224, .16); pointer-events: none; }
+.pd-sheet .column-resize-handle { position: absolute; right: -2px; top: 0; bottom: -1px; width: 4px; background: #3b74e0; pointer-events: none; }
+.pd-sheet .resize-cursor { cursor: col-resize; }
+.pd-sheet .pd-hit { border-radius: 2px; background: rgba(255, 213, 55, .55); }
+.pd-sheet .pd-hit.is-active { background: rgba(255, 138, 36, .72); box-shadow: 0 0 0 2px rgba(235, 98, 0, .75); }
+.pd-sheet .ProseMirror-gapcursor { position: absolute; display: none; pointer-events: none; }
+.pd-sheet .ProseMirror-gapcursor::after { content: ""; position: absolute; top: -2px; width: 22px; border-top: 1px solid #111; animation: pd-blink 1.1s steps(2, start) infinite; }
+.pd-sheet .ProseMirror-focused .ProseMirror-gapcursor { display: block; }
+.pd-sheet .ProseMirror-separator { display: inline !important; width: 0 !important; height: 0 !important; margin: 0 !important; border: 0 !important; }
+@keyframes pd-blink { to { visibility: hidden; } }
+
+/* Desplegables y diálogos */
+.pd-pop { position: fixed; z-index: 70; max-height: calc(100dvh - 16px); overflow: auto; min-width: 190px; padding: 6px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--surface-solid); color: var(--text); box-shadow: var(--shadow-2); font: 500 13.5px/1.2 var(--font-ui); }
+.pd-pop > button { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 36px; padding: 5px 10px; border: 0; border-radius: var(--r-sm); background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.pd-pop > button:is(:hover, :focus-visible) { background: var(--soft-2); outline: none; }
+.pd-pop > button > span { flex: 1 1 auto; }
+.pd-pop .ui-icon { flex: 0 0 auto; width: 17px; height: 17px; }
+.pd-pop kbd { color: var(--muted); font: 500 11.5px/1 var(--font-ui); }
+.pd-pop .pd-as-h1 { font-size: 19px; font-weight: 700; }
+.pd-pop .pd-as-h2 { font-size: 16.5px; font-weight: 700; }
+.pd-pop .pd-as-h3 { font-size: 14.5px; font-weight: 700; }
+.pd-pop.pd-colors { min-width: 0; }
+.pd-swatches { display: grid; grid-template-columns: repeat(5, 34px); gap: 4px; padding: 4px; }
+.pd-swatches button { width: 34px; height: 34px; padding: 0; border: 1px solid rgba(120, 125, 135, .45); border-radius: 50%; background: var(--c); cursor: pointer; }
+.pd-swatches button:is([aria-checked="true"], :focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+.pd-pop.pd-grid-pop { min-width: 0; }
+.pd-grid { display: grid; grid-template-columns: repeat(6, 26px); gap: 4px; padding: 4px; }
+.pd-grid button { width: 26px; height: 26px; padding: 0; border: 1px solid var(--line-strong); border-radius: 4px; background: var(--surface-solid); cursor: pointer; }
+.pd-grid button.is-on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 24%, transparent); }
+.pd-grid button:focus-visible { outline: 2px solid var(--accent); }
+.pd-grid-pop p { margin: 4px 0 2px; color: var(--muted); font-size: 12.5px; text-align: center; }
+.pd-dialog { z-index: 80 !important; }
+.pd-dialog .lib-dialog-card { width: min(440px, 100%); max-height: calc(100dvh - 32px); overflow: auto; }
+.pd-field { display: grid; gap: 5px; color: var(--muted); font-size: 13px; }
+.pd-field textarea { min-height: 80px; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--bg); color: var(--text); font: 15px/1.5 ui-monospace, Consolas, monospace; resize: vertical; }
+.pd-field textarea:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+.pd-math-preview { display: grid; place-items: center; min-height: 64px; padding: 8px; overflow: auto; border-radius: 10px; background: #fff; color: #1f2328; }
+.pd-math-preview .katex-display { margin: 0; }
+.pd-hint { color: #6b7280; font-size: 13px; }
+.pd-check-row { display: flex; align-items: center; gap: 9px; min-height: 28px; font-size: 14px; cursor: pointer; }
+.pd-dialog .pd-check-row input { width: 17px; height: 17px; min-height: 0; margin: 0; accent-color: var(--accent); }
+.pd-dialog-error { margin: 0; color: var(--danger); font-size: 13px; overflow-wrap: anywhere; }
+.pd-steps ol { display: grid; gap: 8px; margin: 0; padding-left: 22px; font-size: 14px; line-height: 1.45; }
+.pd-steps-actions { display: grid; gap: 8px; }
+.pd-steps-actions :is(button, .pd-file-btn) { display: grid; place-items: center; min-height: 42px; padding: 0 16px; border: 1px solid var(--line-strong); border-radius: var(--r-pill); background: var(--surface-solid); color: var(--text); font: 600 14px/1.2 var(--font-ui); cursor: pointer; }
+.pd-steps-actions .is-primary { border-color: var(--accent); background: var(--accent); color: var(--accent-ink); }
+.pd-file-btn input { position: absolute; width: 1px; height: 1px; min-height: 0 !important; padding: 0 !important; opacity: 0; }
+.pd-file-btn:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* Vista dividida */
+.split-text-doc.is-paper-doc { max-width: 794px; margin: 0 auto; padding: 32px clamp(18px, 7%, 72px); border-radius: 2px; background: #fff; }
+.split-text-doc.is-paper-doc .pd-content { font-size: 1em; }
+.split-text-doc.is-paper-doc .pd-page-break { margin: 18px 0; border-top: 1px dashed #aeb5c1; }
+
+/* Pantallas estrechas: la hoja ocupa todo el ancho y el texto se adapta. */
+@media (max-width: 860px) {
+  html.ui4 .pd-scroll { padding: 0 0 96px; background: #fff; }
+  html.ui4 .pd-sheet { width: 100%; min-height: 100%; padding: 26px max(20px, env(safe-area-inset-left)); border-radius: 0; box-shadow: none; }
+  html.ui4 .pd-sheet .pd-content { min-height: 60vh; }
+  .pd-sheet .pd-page-break { margin-inline: -20px; }
+}
+@media (max-width: 700px) {
+  html.ui4 .pd-bar { gap: 6px; padding: 4px 6px; }
+  html.ui4 .pd-tools button { min-width: 40px; height: 42px; }
+  html.ui4 .pd-context button { height: 38px; }
+  html.ui4 .pd-save span { display: none; }
+  html.ui4 .pd-side button { height: 40px; }
+  /* 12 pt en pantalla: por debajo de 16 px iOS amplía la página al escribir. */
+  html.ui4 .pd-sheet .pd-content { font-size: 12pt; }
+}
+/* Con el teclado del móvil abierto, la hoja termina donde empieza el teclado. */
+html.ui4 .doc-workspace { padding-bottom: var(--pd-keyboard, 0px); box-sizing: border-box; }
+html.ui4 body.is-doc-typing .footer { display: none !important; }
+@media (prefers-reduced-motion: reduce) { .pd-sheet .ProseMirror-gapcursor::after { animation: none; } }
+
+/* ---- PDF e impresión ---- */
+/* Se prepara fuera de la vista, con el ancho real de la hoja, para que las
+   fuentes y las imágenes estén listas antes de imprimir. */
+#docPrint { position: absolute; left: -20000px; top: 0; width: 160mm; }
+@media print {
+  html:has(body.is-printing-doc), body.is-printing-doc { display: block !important; position: static !important; width: auto !important; height: auto !important; min-height: 0 !important; margin: 0 !important; padding: 0 !important; overflow: visible !important; background: #fff !important; }
+  body.is-printing-doc > :not(#docPrint) { display: none !important; }
+  #docPrint { position: static; width: auto; }
+  #docPrint .pd-content { overflow-wrap: break-word; orphans: 3; widows: 3; }
+  #docPrint :is(h1, h2, h3) { break-after: avoid; break-inside: avoid; }
+  #docPrint :is(tr, .pd-image-box, .pd-math-block, .pd-math) { break-inside: avoid; }
+  #docPrint thead { display: table-header-group; }
+  #docPrint .pd-image { max-height: 235mm; object-fit: contain; }
+  #docPrint .pd-math-block { overflow: visible; }
+  #docPrint .pd-page-break { height: 0; margin: 0; break-after: page; }
+  #docPrint .pd-page-break:last-child { break-after: auto; }
+  #docPrint a { color: #1f5fcc; }
+}

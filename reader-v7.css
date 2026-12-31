@@ -1073,3 +1073,12 @@ html.ui4 .room-chat.is-docked { z-index: 18; top: calc(var(--paper-topbar, 56px)
   .room-chat .as-send { flex-basis: 40px; width: 40px; height: 40px; }
   body.room-chat-open .footer { display: none !important; }
 }
+
+/* ---- 30. Documentos propios (la hoja y su barra están en doc-editor.css) -- */
+.lib-cover.is-document { background: linear-gradient(150deg, #3f6fd1, #23408a); }
+.lib-cover.is-document.has-image { background: #fff; }
+.lib-empty-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px; }
+html.ui4 .lib-empty-actions .lib-new-folder { width: auto; min-height: 40px; padding: 0 16px; }
+html.ui4 .lib-empty-actions .lib-new-folder span { display: inline; }
+html.ui4 body.is-paper-doc #docMeta.is-error { color: var(--danger); font-weight: 650; }
+html.ui4 .split-paper-doc { width: 100%; max-width: 794px; margin: 0 auto; padding: 32px 36px 64px; box-sizing: border-box; background: #fff; }

@@ -38,6 +38,9 @@ if (fs.existsSync(licenciasOrigen)) {
   fs.cpSync(licenciasOrigen, path.join(destino, "licencias"), { recursive: true });
 }
 
+// Editor de documentos (paquete generado en editor-src/, con sus fuentes y licencias).
+fs.cpSync(path.join(raiz, "editor"), path.join(destino, "editor"), { recursive: true });
+
 // Librerías empaquetadas sin conexión en vendor/.
 const copiarObligatorio = (origen, fin) => {
   if (!fs.existsSync(origen)) {

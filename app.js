@@ -1,11 +1,14 @@
 import { pdfjsLib, loadPdfEngine, openPdfBlob, PdfPasswordCancelled } from "./pdf-engine.js?v=18";
 import { motorElegido, elegirMotor } from "./linze.js?v=11";
-import { esEscritorio, conectarEscritorio } from "./desktop.js?v=1";
+import { esEscritorio, conectarEscritorio } from "./desktop.js?v=2";
 
 let desktopBridge = null;
 let desktopUpdateReady = false;
+// Editor de documentos propios (se crea al abrir el primero; ver openPaperDocument).
+let docWorkspace = null;
 async function triggerDesktopUpdate() {
   try {
+    await docWorkspace?.flush();
     await desktopBridge?.reiniciarParaActualizar();
   } catch {
     toast("No se pudo aplicar la actualización ahora; se aplicará al volver a abrir Paper Reader", 5000);
@@ -27,7 +30,8 @@ import {
   decryptBackupBlob,
 } from "./storage.js?v=2";
 import { RoomConnection, RoomError, MAX_ROOM_FILE, newRoomKeys, roomLink, parseRoomLink, createRoom, roomInfo, downloadRoomFile, closeRoom, mergeText, noteIsEmpty, MAX_CHAT_TEXT } from "./salas.js?v=2";
-import { folderSyncSupported, openSyncFolder, syncFolder } from "./sync.js?v=3";
+import { folderSyncSupported, openSyncFolder, syncFolder } from "./sync.js?v=4";
+import { DOC_EXT, DOC_FILE_RE, DOC_MIME, DocumentError, UNTITLED, docText as paperDocText, docTitle as paperDocTitle, documentRev, drawCover, randomId, readDocument, writeDocument } from "./doc-format.js?v=1";
 import { openEpub, cleanChapter, chapterAnchor, resolvePath, mediaTypeFor } from "./epub.js?v=2";
 import { isHtmlFile, decodeHtml, encodeHtml, htmlEncoding, htmlTitle, originalHtmlDocument, looksScriptRendered, FRAME_SANDBOX, validHtmlStorage } from "./html-doc.js?v=6";
 import {
@@ -613,6 +617,52 @@ async function dbGet(id) {
   if (record?.handle && !record.blob) record.blob = await linkedFile(record).catch(() => null);
   return record;
 }
+// Lo que hay de verdad en IndexedDB (la caché puede ir por detrás de otra ventana).
+function dbGetFresh(id) {
+  libraryCache?.delete(id);
+  return dbGet(id);
+}
+// Cambia solo los campos de `patch` de un registro, en una única transacción:
+// así la portada o la sincronización nunca pisan lo que se está escribiendo.
+// `when(actual)` puede rechazar el cambio. Devuelve false si no se aplicó.
+async function dbPatch(id, patch, when = null) {
+  const attempt = async () => {
+    const fields = blobStorageWorks ? patch : await asBytesRecord(patch);
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(STORE, "readwrite");
+      const objects = tx.objectStore(STORE);
+      let merged = null;
+      const read = objects.get(id);
+      read.onsuccess = () => {
+        const current = read.result;
+        if (!current || (when && !when(current))) return;
+        merged = { ...current };
+        for (const field of BLOB_FIELDS)
+          if (field in patch) for (const name of [field, `${field}Bytes`, `${field}Type`]) delete merged[name];
+        Object.assign(merged, fields);
+        try {
+          objects.put(merged);
+        } catch (error) {
+          reject(error);
+          tx.abort();
+        }
+      };
+      tx.oncomplete = () => {
+        if (merged && libraryCache) libraryCache.set(id, withBlob(merged));
+        if (merged) libraryCacheVersion++;
+        resolve(Boolean(merged));
+      };
+      tx.onerror = tx.onabort = () => reject(tx.error || new Error("No se pudo escribir en la base de datos"));
+    });
+  };
+  try {
+    return await attempt();
+  } catch (error) {
+    if (!blobStorageWorks || error?.name === "QuotaExceededError" || !BLOB_FIELDS.some((field) => patch[field] instanceof Blob)) throw error;
+    blobStorageWorks = false;
+    return attempt();
+  }
+}
 async function ensureLibraryCache(fresh = false) {
   if (pendingDbPuts.size) await Promise.allSettled(pendingDbPuts.values());
   if (!fresh && libraryCache) return libraryCache;
@@ -847,7 +897,7 @@ async function renameBook(id) {
   if (!trimmed || trimmed === fallback) kv.removeItem(key(id, "custom-title"));
   else kv.setItem(key(id, "custom-title"), trimmed);
   if (currentBook?.id === id) {
-    $("docTitle").textContent = bookCustomTitle(id) || (book.kind === "html" ? htmlState.title : book.kind === "epub" ? book.title || libraryDisplayName(book.name) : book.name);
+    $("docTitle").textContent = bookCustomTitle(id) || (book.kind === "document" ? libraryDisplayName(book.name) : book.kind === "html" ? htmlState.title : book.kind === "epub" ? book.title || libraryDisplayName(book.name) : book.name);
   }
   toast(`Nombre guardado: «${trimmed || fallback}»`);
   renderLibrary();
@@ -881,6 +931,9 @@ async function deleteBook(id) {
   await removeBook(id);
 }
 async function removeBook(id, { quiet = false } = {}) {
+  // Un documento abierto en el editor se suelta sin guardarlo otra vez.
+  if (docWorkspace?.id === id) await docWorkspace.close({ discard: true });
+  metaDelete(DRAFT_PREFIX + id).catch(() => {});
   await dbDelete(id);
   // Todo lo guardado para este documento: anotaciones, notas, tarjetas,
   // progreso, conversación con la IA, colores de página…
@@ -916,6 +969,7 @@ function docFormatBadge(book) {
   if (book.kind === "epub") return "EPUB";
   if (book.kind === "html") return "HTML";
   if (book.kind === "code") return codeExtensionBadge(book.name);
+  if (book.kind === "document") return "DOC";
   return book.xfa ? "FORM" : "PDF";
 }
 let codeEditorModPromise = null;
@@ -1289,6 +1343,11 @@ async function dbReplaceRecord(oldId, record) {
   objects.put(record);
   if (oldId !== record.id) objects.delete(oldId);
   await idbDone(tx);
+  if (libraryCache) {
+    libraryCache.delete(oldId);
+    libraryCache.set(record.id, record);
+  }
+  libraryCacheVersion++;
 }
 function moveDocumentData(oldId, newId) {
   const oldPrefix = `paper.${oldId}.`,
@@ -1378,20 +1437,23 @@ function formatBytes(bytes) {
 const DEVICE_ONLY_KEYS = /^paper\.(signature|split-doc|library-folder|notes-window|assistant-window|ink-position|assistant-bubble|tts-[\w-]+|notes-minimized|footer-minimized|design-version|last-backup-at|split-width|dock-[\w-]+|sidebar-[\w-]+|ai-profile|ai-server|ai-bridge|room\..+|ai-webllm-consent|ai-vision-consent|sync-[\w-]+|__[\w-]+)$/;
 async function exportFullBackup({ includeFiles = true, passphrase = "" } = {}) {
   if (!db) return toast("El almacenamiento local no está disponible");
+  await docWorkspace?.flush();
   await kv.flush().catch(() => {});
   showLoader(true, "Preparando la copia…", includeFiles ? "Documentos, notas y ajustes" : "Notas y ajustes");
   try {
     // Los documentos de carpetas vinculadas viven en el ordenador: no entran
     // en la copia (sus notas sí, con el resto de ajustes).
-    const records = (await dbAll()).filter((record) => !record.handle);
+    const records = (await dbAll({ fresh: true })).filter((record) => !record.handle);
     const files = [];
     const docs = records.map(({ blob, cover, ...meta }) => {
       const entry = { ...meta };
-      if (includeFiles && blob) {
+      // Los documentos escritos aquí son tan tuyos como las notas: van siempre.
+      const include = includeFiles || meta.kind === "document";
+      if (include && blob) {
         entry.file = files.length;
         files.push(blob);
       }
-      if (includeFiles && cover instanceof Blob) {
+      if (include && cover instanceof Blob) {
         entry.cover = files.length;
         files.push(cover);
       }
@@ -1432,10 +1494,16 @@ async function restoreFullBackup(file, passphrase = "") {
     const { manifest, file: fileAt } = await readBackupBlob(source);
     let added = 0,
       missing = 0;
+    await docWorkspace?.flush();
     for (const doc of manifest.docs || []) {
       const { file: fileIndex, cover: coverIndex, ...meta } = doc;
-      if (!meta.id || (await dbGet(meta.id))) continue;
+      if (!meta.id) continue;
       const data = fileIndex !== undefined ? fileAt(fileIndex) : null;
+      if (meta.kind === "document" && data) {
+        if (await restoreDocument(meta, data, coverIndex !== undefined ? fileAt(coverIndex) : null)) added++;
+        continue;
+      }
+      if (await dbGet(meta.id)) continue;
       if (!data) {
         missing++;
         continue;
@@ -1495,7 +1563,7 @@ async function renderDataPanel() {
     <label class="data-check"><input type="checkbox" id="backupEncrypt"${encrypt ? " checked" : ""}> Cifrar con una contraseña</label>
     <input class="field data-pass" id="backupPassphrase" type="password" placeholder="Contraseña (mínimo 8 caracteres)" autocomplete="new-password"${encrypt ? "" : " hidden"}>
     <div class="data-actions"><button class="btn primary-action" data-data="backup-full">Copia completa</button><button class="btn" data-data="backup-notes">Solo notas y ajustes</button></div>
-    <p class="data-hint">La copia «solo notas» ocupa muy poco: al volver a añadir los mismos PDFs, sus notas aparecen solas.</p>
+    <p class="data-hint">La copia «solo notas» ocupa muy poco e incluye los documentos que has escrito aquí: al volver a añadir los mismos PDFs, sus notas aparecen solas.</p>
   </section>
   <section class="data-card">
     <div class="data-card-head"><strong>Restaurar</strong></div>
@@ -1633,6 +1701,20 @@ const syncAdapter = {
   addDoc: async (meta, blob) => {
     if (!(await dbGet(meta.id))) await dbPut({ ...meta, blob });
   },
+  // Documento editado en otro dispositivo. Solo se cambia si aquí sigue como
+  // cuando se comparó: si se está escribiendo, se deja para la próxima vez.
+  updateDoc: async (meta, blob, localRev) => {
+    const open = docWorkspace?.id === meta.id;
+    if (open) await docWorkspace.close();
+    const { name, rev, updatedAt, size } = meta;
+    const done = (await metaGet(DRAFT_PREFIX + meta.id)) ? false : await dbPatch(meta.id, { name, rev, updatedAt, size, blob }, (current) => (current.rev || "") === (localRev || ""));
+    if (done) await putTextIndex(meta.id, [paperDocText((await readDocument(blob)).doc)]).catch(() => {});
+    if (open && currentBook?.id === meta.id) await openStored(meta.id);
+    return done;
+  },
+  // Las dos versiones de un documento cambiado a la vez en dos dispositivos.
+  addConflictCopy: (meta, blob) => addDocumentCopy(meta, blob, "copia en conflicto"),
+  documentRev,
   deleteDoc: (id) => removeBook(id, { quiet: true }),
   kvSnapshot: () => kv.snapshot(),
   applyKv: async (entries) => {
@@ -1652,6 +1734,7 @@ function syncSummaryText(summary) {
     summary.downloaded && `${summary.downloaded} recibido${summary.downloaded === 1 ? "" : "s"}`,
     summary.deletedLocal + summary.deletedRemote && `${summary.deletedLocal + summary.deletedRemote} eliminado${summary.deletedLocal + summary.deletedRemote === 1 ? "" : "s"}`,
     summary.notesIn && `${summary.notesIn} cambio${summary.notesIn === 1 ? "" : "s"} de notas recibido${summary.notesIn === 1 ? "" : "s"}`,
+    summary.conflicts && `${summary.conflicts} en conflicto (se conservan las dos versiones)`,
     summary.missing && `${summary.missing} documento${summary.missing === 1 ? "" : "s"} aún llegando desde la nube`,
   ].filter(Boolean);
   return parts.length ? parts.join(" · ") : "Todo estaba al día";
@@ -1703,6 +1786,7 @@ async function runSync({ interactive = false } = {}) {
   refreshDataPanel();
   try {
     flushNotebook();
+    await docWorkspace?.flush();
     await kv.flush();
     const dir = await syncRoot.getDirectoryHandle("Paper Reader", { create: true });
     const summary = await syncFolder({
@@ -1811,10 +1895,10 @@ const libraryCoverCache = new Map();
 function libraryCoverUrl(book) {
   if (!(book.cover instanceof Blob)) return "";
   const cached = libraryCoverCache.get(book.id);
-  if (cached && cached.size === book.cover.size && cached.type === book.cover.type) return cached.url;
+  if (cached && cached.size === book.cover.size && cached.type === book.cover.type && cached.rev === book.coverRev) return cached.url;
   if (cached) URL.revokeObjectURL(cached.url);
   const url = URL.createObjectURL(book.cover);
-  libraryCoverCache.set(book.id, { url, size: book.cover.size, type: book.cover.type });
+  libraryCoverCache.set(book.id, { url, size: book.cover.size, type: book.cover.type, rev: book.coverRev });
   return url;
 }
 // Solo se toca el DOM si el contenido cambia: un redibujado entre el toque y
@@ -1831,7 +1915,8 @@ function libraryDisplayName(name) {
   const raw = String(name || "Documento");
   // Los archivos de código conservan su nombre exacto (simula_car.c): ahí el
   // guion bajo forma parte del nombre y la extensión dice qué es.
-  if (/\.[a-z0-9]+$/i.test(raw) && !/\.(pdf|md|markdown|epub|html?|xhtml)$/i.test(raw)) return raw.trim();
+  if (/\.[a-z0-9]+$/i.test(raw) && !/\.(pdf|md|markdown|epub|html?|xhtml|paperdoc)$/i.test(raw)) return raw.trim();
+  if (DOC_FILE_RE.test(raw)) return raw.replace(DOC_FILE_RE, "").trim();
   return raw.replace(/\.(pdf|md|markdown|epub|html?|xhtml)$/i, "").replace(/[_]+/g, " ").replace(/\s{2,}/g, " ").trim();
 }
 function relativeTime(timestamp) {
@@ -1847,6 +1932,8 @@ function relativeTime(timestamp) {
   return new Date(timestamp).toLocaleDateString("es", { day: "numeric", month: "short", year: new Date(timestamp).getFullYear() === new Date().getFullYear() ? undefined : "numeric" });
 }
 function libraryStatus(book, stats) {
+  // Un documento propio no se termina de leer: está en marcha.
+  if (book.kind === "document") return "reading";
   // Estar en la última página solo cuenta como terminado si hay algo más que
   // leer antes o si se ha leído un rato (un Markdown o un PDF de una página
   // salían «Terminados» nada más abrirlos).
@@ -1902,6 +1989,7 @@ async function renderPdfCover(doc) {
   );
 }
 async function ensureBookCover(rec, doc = null) {
+  if (rec?.kind === "document") return ensureDocumentCover(rec);
   if (!rec || rec.kind === "markdown" || rec.kind === "html" || rec.cover || libraryCoverPending.has(rec.id)) return;
   if (rec.kind === "epub") return ensureEpubCover(rec);
   libraryCoverPending.add(rec.id);
@@ -1956,6 +2044,31 @@ async function ensureBookCover(rec, doc = null) {
   });
   return libraryCoverQueue;
 }
+const documentCoverStale = (book) => book.kind === "document" && (!book.cover || book.coverRev !== book.rev);
+async function ensureDocumentCover(rec) {
+  if (!documentCoverStale(rec) || libraryCoverPending.has(rec.id)) return;
+  libraryCoverPending.add(rec.id);
+  libraryCoverQueue = libraryCoverQueue.then(async () => {
+    try {
+      const fresh = await dbGetFresh(rec.id);
+      if (!fresh?.blob) return;
+      const data = await readDocument(fresh.blob);
+      const cover = await drawCover(data);
+      if (!cover || !(await dbPatch(rec.id, { cover, coverRev: data.rev }))) return;
+      const url = libraryCoverUrl({ id: rec.id, cover, coverRev: data.rev });
+      document.querySelectorAll(`[data-cover-for="${CSS.escape(encodeURIComponent(rec.id))}"]`).forEach((holder) => {
+        holder.classList.add("has-image");
+        holder.querySelector("img")?.remove();
+        holder.insertAdjacentHTML("afterbegin", `<img src="${url}" alt="" loading="lazy">`);
+      });
+    } catch (error) {
+      console.warn("No se pudo dibujar la portada del documento", error);
+    } finally {
+      libraryCoverPending.delete(rec.id);
+    }
+  });
+  return libraryCoverQueue;
+}
 async function ensureEpubCover(rec) {
   libraryCoverPending.add(rec.id);
   libraryCoverQueue = libraryCoverQueue.then(async () => {
@@ -1987,7 +2100,7 @@ function libraryCoverHtml(book, url, large = false) {
   const isCode = book.kind === "code";
   const name = bookDisplayTitle(book);
   const pinBadge = !large && isBookPinned(book.id) ? `<span class="lib-pin-badge" aria-hidden="true">${iconSvg("pin")}</span>` : "";
-  return `<span class="lib-cover${isMarkdown ? " is-markdown" : ""}${isCode ? " is-code" : ""}${book.kind === "epub" ? " is-epub" : ""}${book.kind === "html" ? " is-html" : ""}${book.xfa ? " is-form" : ""}${url ? " has-image" : ""}${large ? " is-large" : ""}" data-cover-for="${encodeURIComponent(book.id)}">${
+  return `<span class="lib-cover${isMarkdown ? " is-markdown" : ""}${isCode ? " is-code" : ""}${book.kind === "epub" ? " is-epub" : ""}${book.kind === "html" ? " is-html" : ""}${book.kind === "document" ? " is-document" : ""}${book.xfa ? " is-form" : ""}${url ? " has-image" : ""}${large ? " is-large" : ""}" data-cover-for="${encodeURIComponent(book.id)}">${
     url ? `<img src="${url}" alt="" loading="lazy">` : ""
   }<span class="lib-cover-fallback"><b>${escapeHtml(name.slice(0, 80))}</b></span><span class="lib-badge">${docFormatBadge(book)}</span>${pinBadge}</span>`;
 }
@@ -2279,6 +2392,7 @@ async function openMoveBookMenu(anchor, id) {
     { label: pinned ? "Quitar fijado" : "Fijar arriba", icon: pinned ? "pinOff" : "pin", run: () => toggleBookPinned(id) },
     { label: "Compartir…", icon: "share", run: () => shareDocument(id) },
     { label: "Renombrar…", icon: "pen", run: () => renameBook(id) },
+    ...documentLinkItems(id),
     ...sideBySide,
     ...merge,
     { heading: "Mover a" },
@@ -2520,7 +2634,7 @@ async function renderLibrary({ checkPermissions = false } = {}) {
       if (list) for (const b of list) scoped.push(b);
     }
   }
-  const counts = { all: scoped.length, reading: 0, new: 0, done: 0, pinned: 0, markdown: 0, epub: 0, html: 0, code: 0 };
+  const counts = { all: scoped.length, reading: 0, new: 0, done: 0, pinned: 0, markdown: 0, epub: 0, html: 0, code: 0, document: 0 };
   for (const book of scoped) {
     counts[status.get(book.id)]++;
     if (pinnedSet.has(book.id)) counts.pinned++;
@@ -2528,13 +2642,14 @@ async function renderLibrary({ checkPermissions = false } = {}) {
     else if (book.kind === "epub") counts.epub++;
     else if (book.kind === "html") counts.html++;
     else if (book.kind === "code") counts.code++;
+    else if (book.kind === "document") counts.document++;
   }
   if (libraryFilter !== "all" && !counts[libraryFilter]) libraryFilter = "all";
   const matchesFilter = (book) =>
     libraryFilter === "all" ||
     (libraryFilter === "pinned"
       ? pinnedSet.has(book.id)
-      : libraryFilter === "markdown" || libraryFilter === "epub" || libraryFilter === "html" || libraryFilter === "code"
+      : libraryFilter === "markdown" || libraryFilter === "epub" || libraryFilter === "html" || libraryFilter === "code" || libraryFilter === "document"
         ? book.kind === libraryFilter
         : status.get(book.id) === libraryFilter);
   const directCandidates = browsing ? [...(agg.directBooks.get(folder) || [])] : scoped;
@@ -2579,7 +2694,7 @@ async function renderLibrary({ checkPermissions = false } = {}) {
     const stats = estimates.get(resume.id);
     const resumeTitle = bookCustomTitle(resume.id) || libraryDisplayName(resume.name);
     continueBox.hidden = false;
-    setHtml(continueBox, `<button class="lib-hero" data-id="${encodeURIComponent(resume.id)}">${libraryCoverHtml(resume, coverUrl(resume), true)}<span class="lib-hero-copy"><small>${currentBook?.id === resume.id ? "Abierto ahora" : `Continuar leyendo · ${relativeTime(bookOpenedAt(resume))}`}</small><strong title="${escapeHtml(resumeTitle)}">${escapeHtml(resumeTitle)}</strong><span>Página ${stats.page} de ${resume.pages || "—"} · ${stats.progress}% · ≈ ${formatReadingDuration(stats.remainingMs, true)} para terminar</span><i class="lib-progress"><b style="width:${stats.progress}%"></b></i><em class="lib-hero-cta">${currentBook?.id === resume.id ? "Volver a la lectura" : "Continuar"} ${iconSvg("chevronRight")}</em></span></button>`);
+    setHtml(continueBox, `<button class="lib-hero" data-id="${encodeURIComponent(resume.id)}">${libraryCoverHtml(resume, coverUrl(resume), true)}<span class="lib-hero-copy"><small>${currentBook?.id === resume.id ? "Abierto ahora" : `${resume.kind === "document" ? "Seguir escribiendo" : "Continuar leyendo"} · ${relativeTime(bookOpenedAt(resume))}`}</small><strong title="${escapeHtml(resumeTitle)}">${escapeHtml(resumeTitle)}</strong>${resume.kind === "document" ? `<span>Documento · editado ${relativeTime(resume.updatedAt)}</span>` : `<span>Página ${stats.page} de ${resume.pages || "—"} · ${stats.progress}% · ≈ ${formatReadingDuration(stats.remainingMs, true)} para terminar</span><i class="lib-progress"><b style="width:${stats.progress}%"></b></i>`}<em class="lib-hero-cta">${currentBook?.id === resume.id ? (resume.kind === "document" ? "Volver al documento" : "Volver a la lectura") : "Continuar"} ${iconSvg("chevronRight")}</em></span></button>`);
   } else {
     continueBox.hidden = true;
     setHtml(continueBox, "");
@@ -2590,6 +2705,7 @@ async function renderLibrary({ checkPermissions = false } = {}) {
     ["reading", "Leyendo"],
     ["new", "Sin empezar"],
     ["done", "Terminados"],
+    ...(counts.document ? [["document", "Mis documentos"]] : []),
     ...(counts.epub ? [["epub", "Libros"]] : []),
     ...(counts.markdown ? [["markdown", "Markdown"]] : []),
     ...(counts.html ? [["html", "HTML"]] : []),
@@ -2624,7 +2740,9 @@ async function renderLibrary({ checkPermissions = false } = {}) {
     const displayTitle = titleCache ? titleCache.get(book.id) : bookDisplayTitle(book);
     const pinTag = pinned ? `<span class="lib-pin-tag" title="Fijado">${iconPin}</span>` : "";
     const pageInfo =
-      book.kind === "markdown"
+      book.kind === "document"
+        ? "Documento"
+        : book.kind === "markdown"
         ? "Markdown"
         : book.kind === "html"
           ? "HTML"
@@ -2635,7 +2753,8 @@ async function renderLibrary({ checkPermissions = false } = {}) {
               : book.pages
                 ? `p. ${stats.page} de ${book.pages}`
                 : "PDF";
-    const detail = state === "done" ? "Terminado" : state === "new" ? `Sin empezar · ≈ ${formatReadingDuration(stats.remainingMs, true)}` : `≈ ${formatReadingDuration(stats.remainingMs, true)} restantes`;
+    const isDocument = book.kind === "document";
+    const detail = isDocument ? `Editado ${relativeTime(book.updatedAt || book.addedAt)}` : state === "done" ? "Terminado" : state === "new" ? `Sin empezar · ≈ ${formatReadingDuration(stats.remainingMs, true)}` : `≈ ${formatReadingDuration(stats.remainingMs, true)} restantes`;
     const bf = agg.bookFolderMap.get(book.id);
     let where = "";
     if (!browsing && bf && bf !== folder) {
@@ -2646,10 +2765,10 @@ async function renderLibrary({ checkPermissions = false } = {}) {
       }
       where = `<span class="lib-where">${iconFolder}${escapeHtml(label)}</span>`;
     }
-    const needCover = book.kind !== "markdown" && book.kind !== "html" && book.kind !== "code" && !book.cover && !book.coverChecked;
+    const needCover = documentCoverStale(book) || !isDocument && book.kind !== "markdown" && book.kind !== "html" && book.kind !== "code" && !book.cover && !book.coverChecked;
     const enc = encodeURIComponent(book.id);
     const opened = openedCache ? openedCache.get(book.id) : bookOpenedAt(book);
-    return `<article class="lib-book${isCurrent ? " is-current" : ""}${pinned ? " is-pinned" : ""} is-${state}" draggable="true" data-book-drag="${enc}"${needCover ? ' data-need-cover="1"' : ""}><button class="lib-open" data-id="${enc}" title="${escapeHtml(displayTitle)}">${libraryCoverHtml(book, coverUrl(book))}<span class="lib-info"><strong class="lib-name">${escapeHtml(displayTitle)}</strong>${where}<span class="lib-meta">${pinTag}${pageInfo}${state === "reading" ? ` · ${stats.progress}%` : ""}</span><span class="lib-detail">${isCurrent ? "Abierto ahora" : detail}</span><span class="lib-when">${relativeTime(opened)}</span><i class="lib-progress"><b style="width:${stats.progress}%"></b></i></span></button><button class="lib-move" data-move-book="${enc}" aria-label="Opciones de ${escapeHtml(displayTitle)}" title="Fijar, renombrar o mover a una carpeta">${iconMore}</button><button class="lib-remove" data-remove-book="${enc}" aria-label="Eliminar ${escapeHtml(displayTitle)}" title="Eliminar de la biblioteca">${iconTrash}</button></article>`;
+    return `<article class="lib-book${isCurrent ? " is-current" : ""}${pinned ? " is-pinned" : ""} is-${state}" draggable="true" data-book-drag="${enc}"${needCover ? ' data-need-cover="1"' : ""}><button class="lib-open" data-id="${enc}" title="${escapeHtml(displayTitle)}">${libraryCoverHtml(book, coverUrl(book))}<span class="lib-info"><strong class="lib-name">${escapeHtml(displayTitle)}</strong>${where}<span class="lib-meta">${pinTag}${pageInfo}${state === "reading" && !isDocument ? ` · ${stats.progress}%` : ""}</span><span class="lib-detail">${isCurrent ? "Abierto ahora" : detail}</span><span class="lib-when">${relativeTime(opened)}</span>${isDocument ? "" : `<i class="lib-progress"><b style="width:${stats.progress}%"></b></i>`}</span></button><button class="lib-move" data-move-book="${enc}" aria-label="Opciones de ${escapeHtml(displayTitle)}" title="Fijar, renombrar o mover a una carpeta">${iconMore}</button><button class="lib-remove" data-remove-book="${enc}" aria-label="Eliminar ${escapeHtml(displayTitle)}" title="Eliminar de la biblioteca">${iconTrash}</button></article>`;
   };
   resetLibraryCoverObserver();
   const bookById = new Map(visibleBooks.map((book) => [book.id, book]));
@@ -2660,7 +2779,7 @@ async function renderLibrary({ checkPermissions = false } = {}) {
         ? `<div class="lib-empty"><span>${iconFolder}</span><strong>Carpeta vacía</strong><p>Añade un documento estando aquí o muévelo con el botón de carpeta de cada documento${window.matchMedia("(hover: hover)").matches ? " (o arrástralo hasta esta carpeta)" : ""}.</p></div>`
         : books.length
           ? `<div class="lib-empty"><strong>Nada por aquí</strong><p>${query ? `Ningún documento coincide con «${escapeHtml(query)}»${folder ? " en esta carpeta" : ""}.` : "No hay documentos con este filtro."}</p></div>`
-          : `<div class="lib-empty is-first"><span>${iconSvg("library")}</span><strong>Tu biblioteca está vacía</strong><p>Añade un PDF, EPUB, HTML, Markdown o archivo de código para empezar. Se guardan solo en este dispositivo.</p><label class="lib-add" for="fileInput">${iconSvg("plus")}<span>Añadir documento</span></label></div>`,
+          : `<div class="lib-empty is-first"><span>${iconSvg("library")}</span><strong>Tu biblioteca está vacía</strong><p>Añade un PDF, EPUB, HTML, Markdown o archivo de código para empezar, o escribe un documento nuevo. Se guardan solo en este dispositivo.</p><div class="lib-empty-actions"><label class="lib-add" for="fileInput">${iconSvg("plus")}<span>Añadir documento</span></label><button type="button" class="lib-new-folder" data-new-document>${iconSvg("pen")}<span>Nuevo documento</span></button></div></div>`,
     );
   } else if (visibleBooks.length <= LIBRARY_INITIAL_CHUNK) {
     setHtml(grid, folderTiles + visibleBooks.map(renderBookCard).join(""));
@@ -2683,7 +2802,7 @@ async function renderLibrary({ checkPermissions = false } = {}) {
     };
     libraryChunkFrame = requestAnimationFrame(pump);
   }
-  if (resume && !resume.cover && !resume.coverChecked) ensureBookCover(resume);
+  if (resume && (documentCoverStale(resume) || (!resume.cover && !resume.coverChecked))) ensureBookCover(resume);
 }
 function openLibrary() {
   flushReadingSession(true);
@@ -2720,7 +2839,8 @@ function bindLibrary() {
       { heading: "Añadir a la biblioteca" },
       { label: "Documentos del ordenador…", icon: "file", run: () => $("fileInput").click() },
       { label: "Desde un enlace o arXiv…", icon: "link", run: openLinkImport },
-      { label: "Nuevo documento…", icon: "pen", run: () => createNewTextDocument(here) },
+      { label: "Nuevo documento", icon: "pen", run: () => createPaperDocument(here) },
+      { label: "Nuevo archivo de texto o código…", icon: "file", run: () => createNewTextDocument(here) },
       ...(linkedFoldersSupported() ? [{ label: "Vincular carpeta del ordenador…", icon: "link", run: linkComputerFolder }] : []),
       ...(inLinked
         ? []
@@ -2757,6 +2877,7 @@ function bindLibrary() {
   if (sort) $("librarySort").value = sort;
   $("homeBtn").onclick = openLibrary;
   $("emptyLibraryBtn").onclick = openLibrary;
+  $("emptyNewDocBtn").onclick = () => createPaperDocument();
   if ($("sidebarEmpty")) $("sidebarEmpty").querySelector(".sidebar-empty-icon").innerHTML = iconSvg("library");
   document.querySelectorAll(".palette-input-icon").forEach((holder) => (holder.innerHTML = iconSvg("search")));
   bindLinkImport();
@@ -2773,6 +2894,7 @@ function bindLibrary() {
   const panel = $("libraryPanel");
   panel.addEventListener("click", (event) => {
     if (!event.target.closest("#libraryMenu")) closeLibraryMenu();
+    if (event.target.closest("[data-new-document]")) return createPaperDocument(currentLibraryFolder());
     const move = event.target.closest("[data-move-book]");
     if (move) return openMoveBookMenu(move, decodeURIComponent(move.dataset.moveBook));
     const crumbsMore = event.target.closest("[data-crumbs-more]");
@@ -2863,8 +2985,10 @@ function bindLibrary() {
   // Arrastrar archivos a cualquier parte de la aplicación.
   let dragDepth = 0;
   const hasFiles = (event) => [...(event.dataTransfer?.types || [])].includes("Files");
+  // Con un documento abierto, las imágenes se sueltan en la hoja.
+  const forSheet = (event) => panel.hidden && docWorkspace?.editable && [...(event.dataTransfer?.items || [])].length > 0 && [...event.dataTransfer.items].every((item) => item.type.startsWith("image/"));
   window.addEventListener("dragenter", (event) => {
-    if (!hasFiles(event)) return;
+    if (!hasFiles(event) || forSheet(event)) return;
     dragDepth++;
     if (panel.hidden) openLibrary();
     $("libraryDrop").hidden = false;
@@ -2882,7 +3006,10 @@ function bindLibrary() {
     event.preventDefault();
     dragDepth = 0;
     $("libraryDrop").hidden = true;
-    addFiles(event.dataTransfer.files);
+    const files = [...event.dataTransfer.files];
+    const images = panel.hidden && docWorkspace?.editable ? files.filter((file) => file.type.startsWith("image/")) : [];
+    if (images.length) docWorkspace.insertImages(images);
+    addFiles(files.filter((file) => !images.includes(file)));
   });
 }
 const HTML_ESCAPE = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
@@ -2892,6 +3019,7 @@ function escapeHtml(s) {
 
 async function addFile(file, open = true, { pages = null, folderId = null, initialMode = null, fresh = false } = {}) {
   if (!file) return;
+  if (DOC_FILE_RE.test(file.name) || file.type === DOC_MIME) return importPaperDocument(file, { open, folderId });
   const isMarkdown = /\.(md|markdown)$/i.test(file.name) || file.type === "text/markdown";
   const isEpub = /\.epub$/i.test(file.name) || file.type === "application/epub+zip";
   const isHtml = !isMarkdown && !isEpub && isHtmlFile(file);
@@ -2970,9 +3098,9 @@ async function addFile(file, open = true, { pages = null, folderId = null, initi
     showLoader(false);
   }
 }
-// Documentos de texto (sin PDF debajo): Markdown, código/LaTeX/CSV, libros EPUB y HTML.
+// Documentos de texto (sin PDF debajo): los escritos aquí, Markdown, código/LaTeX/CSV, libros EPUB y HTML.
 function isTextBook(book) {
-  return book?.kind === "markdown" || book?.kind === "code" || book?.kind === "epub" || book?.kind === "html";
+  return book?.kind === "document" || book?.kind === "markdown" || book?.kind === "code" || book?.kind === "epub" || book?.kind === "html";
 }
 function markdownToHtml(source) {
   const lines = source.replace(/\r/g, "").split("\n");
@@ -3132,7 +3260,7 @@ async function directoryHasEntry(dir, name) {
 async function createNewTextDocument(folderId = "") {
   const folder = folderId ? folderById(folderId) : null;
   const rawName = await askName({
-    title: folder ? `Nuevo archivo en «${folder.name}»` : "Nuevo documento",
+    title: folder ? `Nuevo archivo en «${folder.name}»` : "Nuevo archivo de texto o código",
     placeholder: "apuntes.md, main.py, tema.tex, datos.csv…",
     action: "Crear",
   });
@@ -3428,6 +3556,369 @@ async function openMarkdownStored(rec, superseded = () => false, options = {}) {
 }
 async function openCodeStored(rec, superseded = () => false, options = {}) {
   return openEditableTextDoc(rec, superseded, options);
+}
+// ---- Documentos propios (.paperdoc) ----
+// Se escriben en una hoja, como en un procesador de textos. El editor
+// (doc-editor.js y editor/) solo se carga al abrir uno; el formato y la lectura
+// sin editor están en doc-format.js.
+const DRAFT_PREFIX = "doc-draft:";
+let docEditorModPromise = null;
+function loadDocEditorModule() {
+  docEditorModPromise ||= import("./doc-editor.js?v=1").catch((error) => {
+    docEditorModPromise = null;
+    throw error;
+  });
+  return docEditorModPromise;
+}
+async function paperDocumentRecord(content, extra = {}) {
+  const blob = await writeDocument(content);
+  const now = Date.now();
+  const name = `${paperDocTitle(content.doc)}${DOC_EXT}`;
+  return { name, kind: "document", blob, size: blob.size, rev: await documentRev(blob), updatedAt: now, addedAt: now, openedAt: now, pages: 1, cover: null, ...extra };
+}
+async function createPaperDocument(folderId = "") {
+  try {
+    // Una carpeta vinculada solo enseña archivos del disco: el documento se
+    // guarda en la biblioteca, y el PDF se puede llevar luego a donde haga falta.
+    const linked = Boolean(folderById(folderId)?.linked);
+    const doc = { type: "doc", content: [{ type: "paragraph" }] };
+    const id = await uniqueDocumentId({ name: UNTITLED, size: 0, lastModified: Date.now() });
+    const record = await paperDocumentRecord({ doc }, { id });
+    await dbPut(record);
+    if (folderId && !linked) setBookFolder(id, folderId);
+    touchBookOpened(record);
+    requestPersistentStorage();
+    closeLibrary();
+    await openStored(id, { record });
+    if (currentBook?.id !== id) return null;
+    docWorkspace?.focus();
+    if (linked) toast("El documento se guarda en tu biblioteca, no en la carpeta del ordenador", 4000);
+    return id;
+  } catch (error) {
+    console.error("No se pudo crear el documento", error);
+    toast("No se pudo crear el documento");
+    return null;
+  }
+}
+// Un documento que llega de fuera se lee, se limpia y se vuelve a escribir.
+async function addDocumentCopy(meta, blob, note = "") {
+  const id = await contentId(await blob.arrayBuffer());
+  if (await dbGet(id)) return false;
+  const data = await readDocument(blob);
+  await dbPut(await paperDocumentRecord(data, { id, addedAt: meta.addedAt || Date.now(), openedAt: meta.openedAt || 0, updatedAt: meta.updatedAt || data.savedAt || Date.now() }));
+  const title = bookCustomTitle(meta.id) || paperDocTitle(data.doc);
+  if (note) kv.setItem(key(id, "custom-title"), `${title} (${note})`);
+  const folder = meta.id ? bookFolder(meta.id) : "";
+  if (folder) setBookFolder(id, folder);
+  await putTextIndex(id, [paperDocText(data.doc)]).catch(() => {});
+  return true;
+}
+async function restoreDocument(meta, file, cover) {
+  const blob = new Blob([await file.arrayBuffer()], { type: DOC_MIME });
+  try {
+    const existing = await dbGetFresh(meta.id);
+    if (existing) {
+      // Mismo documento con otro contenido: se conservan las dos versiones.
+      if ((existing.rev || "") === (await documentRev(blob))) return false;
+      return await addDocumentCopy(meta, blob, "de la copia");
+    }
+    const data = await readDocument(blob);
+    await dbPut({ ...meta, blob, size: blob.size, rev: data.rev, cover: cover ? new Blob([await cover.arrayBuffer()], { type: "image/jpeg" }) : null });
+    await putTextIndex(meta.id, [paperDocText(data.doc)]).catch(() => {});
+    return true;
+  } catch (error) {
+    console.warn("No se pudo restaurar el documento", meta.name, error);
+    return false;
+  }
+}
+async function importPaperDocument(file, { open = true, folderId = null } = {}) {
+  try {
+    const data = await readDocument(file);
+    let id = await documentIdFor(await file.arrayBuffer(), file);
+    const existing = await dbGetFresh(id);
+    // El mismo archivo otra vez: si aquí se siguió escribiendo, se añade aparte.
+    if (existing && existing.rev !== data.rev) id = await uniqueDocumentId(file);
+    if (!existing || existing.id !== id) {
+      await dbPut(await paperDocumentRecord({ ...data, rev: data.rev || undefined }, { id }));
+      const given = file.name.replace(DOC_FILE_RE, "").trim();
+      if (given && given !== paperDocTitle(data.doc)) kv.setItem(key(id, "custom-title"), given);
+      const target = folderId ?? (!$("libraryPanel").hidden ? currentLibraryFolder() : "");
+      if (target && !folderById(target)?.linked) setBookFolder(id, target);
+      await putTextIndex(id, [paperDocText(data.doc)]).catch(() => {});
+    } else toast("Ese documento ya estaba en tu biblioteca", 3200);
+    requestPersistentStorage();
+    if (open) {
+      if (!$("libraryPanel").hidden) closeLibrary();
+      await openStored(id);
+    } else renderLibrary();
+    return id;
+  } catch (error) {
+    console.error("No se pudo importar el documento", error);
+    toast(error instanceof DocumentError ? error.message : "No se pudo añadir el documento", 4000);
+    return null;
+  }
+}
+// Al arrancar: lo escrito que no llegó a guardarse entero (cierre de golpe) se
+// incorpora a su documento, aunque no se vuelva a abrir.
+async function recoverDocumentDrafts() {
+  if (!db) return;
+  const keys = await idbRequest(db.transaction("meta").objectStore("meta").getAllKeys());
+  for (const draftKey of keys.filter((item) => String(item).startsWith(DRAFT_PREFIX))) {
+    const id = draftKey.slice(DRAFT_PREFIX.length);
+    const recover = async () => {
+      const draft = await metaGet(draftKey);
+      const record = await dbGetFresh(id);
+      if (!record?.blob || !draft?.doc) return metaDelete(draftKey);
+      const data = await readDocument(record.blob);
+      if (draft.rev === data.rev || draft.t >= (record.updatedAt || 0)) {
+        const next = await paperDocumentRecord({ doc: draft.doc, page: draft.page, images: data.images });
+        const { name, blob, size, rev } = next;
+        if (!(await dbPatch(id, { name, blob, size, rev, updatedAt: draft.t }, (current) => current.rev === record.rev))) return;
+        await putTextIndex(id, [paperDocText(draft.doc)]).catch(() => {});
+      }
+      await metaDelete(draftKey);
+    };
+    // Si otra ventana lo tiene abierto, el borrador es suyo.
+    const safely = () => recover().catch((error) => console.warn("Borrador no recuperado", id, error));
+    if (navigator.locks) await navigator.locks.request(`paper-doc:${id}`, { ifAvailable: true }, (lock) => (lock ? safely() : null));
+    else await safely();
+  }
+}
+async function ensureDocWorkspace() {
+  const mod = await loadDocEditorModule();
+  docWorkspace ||= mod.createDocWorkspace({
+    $,
+    toast,
+    escapeHtml,
+    showLoader,
+    askName,
+    confirmDialog,
+    setting(name, value) {
+      if (value === undefined) return kv.getItem(`paper.${name}`);
+      kv.setItem(`paper.${name}`, value);
+    },
+    title: (id) => (currentBook?.id === id ? bookDisplayTitle(currentBook) : bookCustomTitle(id) || UNTITLED),
+    readRecord: dbGetFresh,
+    async saveRecord(record, patch) {
+      // Si se borró en otra ventana, lo que se está escribiendo lo devuelve.
+      if (!(await dbPatch(record.id, patch))) await dbPut({ ...record, ...patch });
+    },
+    saveText: (id, pages) => putTextIndex(id, pages).catch(() => {}),
+    draftGet: (id) => metaGet(DRAFT_PREFIX + id),
+    draftSet: (id, draft) => metaSet(DRAFT_PREFIX + id, draft),
+    draftDelete: (id) => metaDelete(DRAFT_PREFIX + id),
+    onSaved(record) {
+      if (currentBook?.id !== record.id) return;
+      Object.assign(currentBook, record);
+      const title = bookDisplayTitle(currentBook);
+      if ($("docTitle").textContent !== title) {
+        $("docTitle").textContent = title;
+        renderFolderFiles();
+      }
+    },
+    onStatus(text, failed) {
+      $("docMeta").textContent = `Documento · ${text.toLowerCase()}`;
+      $("docMeta").classList.toggle("is-error", Boolean(failed));
+    },
+    onContent({ text, headings, words }) {
+      markdownContent = text;
+      documentContextIndex = null;
+      documentContextIndexId = "";
+      $("pageStatus").textContent = `${words.toLocaleString("es")} palabra${words === 1 ? "" : "s"}`;
+      $("toolbarPageCount").textContent = $("pageStatus").textContent;
+      applyDocumentOutline(headings);
+    },
+    onZoom(value) {
+      const label = $("zoomLabel");
+      label.textContent = `${Math.round(value * 100)}%`;
+      label.title = `Zoom ${label.textContent} · pulsa para volver al 100%`;
+      label.setAttribute("aria-label", label.title);
+    },
+    reopen: (id) => openStored(id),
+    openDocument,
+    share: shareDocument,
+    linkedPdf: linkedPdfId,
+    choosePdfMode,
+    storePdf: storeDocumentPdf,
+    desktopPdf: esEscritorio() ? () => desktopBridge.imprimirPdf() : null,
+  });
+  return docWorkspace;
+}
+let documentOutlineKey = "";
+function applyDocumentOutline(headings) {
+  const signature = JSON.stringify(headings.map(({ level, text }) => [level, text]));
+  if (signature === documentOutlineKey && outlineTree.length === headings.length) return;
+  documentOutlineKey = signature;
+  outlineGeneration++;
+  activeOutlineId = "";
+  outlineExpanded.clear();
+  $("outlineTools").hidden = true;
+  outlineTree = headings.map(({ level, text }, index) => ({ id: String(index + 1), title: text, depth: level - 1, page: null, headingIndex: index, children: [] }));
+  $("outlineFilterWrap").hidden = headings.length < 12;
+  if (headings.length) renderOutlineTree();
+  else $("outlineList").innerHTML = '<span class="outline-empty">Los títulos del documento aparecerán aquí.</span>';
+}
+// Coincidencias bloque a bloque, igual que las marca el editor.
+function documentMatches(regex) {
+  return String(markdownContent || "").split("\n").flatMap((block) => collectPageMatches(block, regex, 1)).map((match, hitIndex) => ({ ...match, kind: "document", hitIndex, occurrence: hitIndex }));
+}
+// Guarda y suelta el documento abierto. Devuelve false si no se pudo guardar y
+// se prefiere seguir en él.
+async function closePaperDocument() {
+  if (!(await docWorkspace.close())) return false;
+  document.body.classList.remove("is-paper-doc");
+  $("docMeta").classList.remove("is-error");
+  documentOutlineKey = "";
+  return true;
+}
+async function openPaperDocument(rec, superseded = () => false) {
+  const workspace = await ensureDocWorkspace();
+  if (superseded()) return;
+  // El formato se comprueba antes de dejar el documento anterior.
+  await readDocument((await dbGetFresh(rec.id))?.blob || rec.blob);
+  if (superseded()) return;
+  flushReadingSession(true);
+  flushNotebook();
+  setStickyPlacement(false);
+  if (activeStickyId) closeStickyEditor();
+  touchBookOpened(rec);
+  if (!preserveSearchOnOpen) clearSearch();
+  preserveSearchOnOpen = false;
+  resetRenderEngine();
+  teardownContinuous();
+  viewMode = "single";
+  $("continuousView").hidden = true;
+  $("facingWrap").hidden = true;
+  $("viewer").classList.remove("double-mode");
+  pdfDoc = null;
+  currentBook = rec;
+  markdownContent = "";
+  documentOutlineKey = "";
+  assistantLoadDocument();
+  boardLoadDocument();
+  resetAnnotationHistory();
+  currentPage = 1;
+  reflowMode = false;
+  document.body.classList.remove("reflow-mode", "is-md-doc");
+  document.body.classList.add("has-doc", "is-code-doc", "is-paper-doc");
+  $("markerModeBtn").disabled = true;
+  $("eraserModeBtn").disabled = true;
+  $("emptyState").hidden = true;
+  $("canvasWrap").hidden = true;
+  $("reflowReader").hidden = true;
+  $("docTitle").textContent = bookDisplayTitle(rec);
+  $("pageStatus").hidden = false;
+  $("pageTotal").textContent = "";
+  $("pageJump").hidden = true;
+  for (const id of ["toolbarPage", "toolbarPrev", "toolbarNext", "pageScrubber"]) $(id).disabled = true;
+  $("toolbarPage").hidden = true;
+  $("progressBar").style.width = "0";
+  $("reflowControls").hidden = true;
+  const session = await workspace.open(rec, superseded);
+  if (!session || superseded()) return;
+  Object.assign(rec, session.record);
+  $("docTitle").textContent = bookDisplayTitle(rec);
+  renderBookmarks();
+  updateBookmarkButton();
+  renderAnnotationList();
+  renderFolderFiles();
+  await renderLibrary();
+  document.body.classList.remove("sidebar-open");
+  markReadingActivity();
+}
+
+// ---- El PDF de un documento ----
+// `paper.<documento>.pdf` y `paper.<pdf>.source` los enlazan en los dos sentidos.
+function linkedPdfId(id) {
+  const pdf = id ? kv.getItem(key(id, "pdf")) || "" : "";
+  return pdf && kv.getItem(key(pdf, "source")) === id ? pdf : "";
+}
+function sourceDocumentId(id) {
+  return id ? kv.getItem(key(id, "source")) || "" : "";
+}
+function documentLinkItems(id) {
+  const pdf = linkedPdfId(id);
+  const source = sourceDocumentId(id);
+  const go = (target) => async () => {
+    if (!(await dbGet(target))) return toast("Ese documento ya no está en la biblioteca");
+    closeLibrary();
+    openDocument(target);
+  };
+  return [...(pdf ? [{ label: "Abrir su PDF", icon: "file", run: go(pdf) }] : []), ...(source ? [{ label: "Abrir el original editable", icon: "pen", run: go(source) }] : [])];
+}
+// Lo que se perdería de sitio al cambiar un PDF por su versión nueva.
+function addedToLinkedPdf(id) {
+  const added = addedToPdf(id);
+  const notes = Object.values(getJSON(key(id, "page-notes"), {}) || {}).filter((note) => String(note?.text ?? note ?? "").trim()).length;
+  const extra = [notes && "apuntes de página", getJSON(key(id, "cards"), []).length && "tarjetas de estudio", kv.getItem(roomKey(id)) && "una sesión de «Leer juntos»"].filter(Boolean).join(", ");
+  return [added, extra].filter(Boolean).join(", ");
+}
+// "new" | "update" | null (cancelado)
+async function choosePdfMode(id, { separate = false } = {}) {
+  const pdf = linkedPdfId(id);
+  if (separate || !pdf || !(await dbGet(pdf))) return "new";
+  const added = addedToLinkedPdf(pdf);
+  if (!added) return "update";
+  return chooseOption({
+    title: "Este PDF tiene cosas tuyas",
+    text: `Has añadido ${added}. Si el texto se ha movido, al actualizarlo pueden quedar fuera de sitio.`,
+    options: [
+      { id: "new", label: "Crear otro PDF", hint: "El que tiene tus anotaciones se queda como está.", primary: true },
+      { id: "update", label: "Actualizar igualmente", hint: "Tus anotaciones pasan al PDF nuevo, en las mismas posiciones." },
+    ],
+  });
+}
+async function storeDocumentPdf(docId, blob, mode) {
+  const bytes = await blob.arrayBuffer();
+  const file = new Blob([bytes], { type: "application/pdf" });
+  const now = Date.now();
+  const title = (bookCustomTitle(docId) || bookDisplayTitle(await dbGet(docId)) || UNTITLED).replace(/[\\/:*?"<>|]+/g, " ").trim();
+  const id = await documentIdFor(bytes, { name: title, size: file.size, lastModified: now });
+  const previous = mode === "update" ? linkedPdfId(docId) : "";
+  const old = previous ? await dbGet(previous) : null;
+  const existing = await dbGet(id);
+  if (old && old.id !== id) {
+    moveDocumentData(old.id, id);
+    // Lo calculado a partir de las páginas anteriores ya no vale.
+    for (const suffix of ["structure", "reading-stats"]) kv.removeItem(key(id, suffix));
+    await kv.flush();
+    await dbReplaceRecord(old.id, { id, name: `${title}.pdf`, kind: "pdf", blob: file, size: file.size, addedAt: old.addedAt || now, openedAt: old.openedAt || 0, updatedAt: now, pages: null, cover: null });
+    await deleteTextIndex(old.id);
+    if ("caches" in window) caches.open(SNAPSHOT_CACHE).then((cache) => cache.delete(snapshotUrl(old.id))).catch(() => {});
+    if (splitOpen() && split.id === old.id) loadSplitDocument(id).catch(() => {});
+  } else if (!existing) {
+    await dbPut({ id, name: `${title}.pdf`, kind: "pdf", blob: file, size: file.size, addedAt: now, openedAt: 0, updatedAt: now, pages: null, cover: null });
+    const folder = bookFolder(docId);
+    if (folder) setBookFolder(id, folder);
+  }
+  kv.setItem(key(docId, "pdf"), id);
+  kv.setItem(key(id, "source"), docId);
+  await kv.flush();
+  renderFolderFiles();
+  renderLibrary();
+  return id;
+}
+async function sharePaperDocument(id) {
+  if (docWorkspace?.id === id) await docWorkspace.flush();
+  const record = await dbGetFresh(id);
+  const pdf = linkedPdfId(id) ? await dbGet(linkedPdfId(id)) : null;
+  const title = bookDisplayTitle(record).replace(/[\\/:*?"<>|]+/g, " ").trim() || UNTITLED;
+  const choice = await chooseOption({
+    title: "Compartir documento",
+    text: title,
+    options: [
+      ...(pdf ? [{ id: "pdf", label: "PDF", hint: `El guardado ${relativeTime(pdf.updatedAt || pdf.addedAt)}${record.updatedAt > (pdf.updatedAt || pdf.addedAt) ? "; el documento ha cambiado después" : ""}.`, primary: true }] : []),
+      { id: "html", label: "Página web", hint: "Se abre en cualquier móvil u ordenador, con las imágenes dentro.", primary: !pdf },
+      { id: "source", label: "Documento editable", hint: "Para seguir escribiendo en otro Paper Reader (.paperdoc)." },
+      ...(!pdf && docWorkspace?.id === id ? [{ id: "make", label: "Guardarlo antes como PDF…", hint: "Después podrás compartir el PDF." }] : []),
+    ],
+  });
+  if (!choice) return;
+  if (choice === "make") return docWorkspace.savePdf();
+  if (choice === "pdf") return shareToast(await shareFile(`${title}.pdf`, pdf.blob));
+  if (choice === "source") return shareToast(await shareFile(`${title}${DOC_EXT}`, record.blob));
+  const { documentHtml } = await loadDocEditorModule();
+  shareToast(await shareFile(`${title}.html`, await documentHtml(record.blob, title)));
 }
 // ---- Libros EPUB ----
 // Se abren en el lector adaptable (con los temas y ajustes de lectura), con
@@ -4296,6 +4787,11 @@ async function openStored(id, { record = null, savePromise = null, initialMode =
     setStickyPlacement(false);
     if (activeStickyId) closeStickyEditor();
     if (currentBook?.id !== id) setAutoScroll(false);
+    // Lo escrito se guarda antes de cambiar de documento.
+    if (docWorkspace?.active && !(await closePaperDocument())) {
+      if (!superseded()) requestedDocId = currentBook?.id || "";
+      return;
+    }
     const rec = record || (await dbGet(id));
     if (superseded()) return;
     if (!rec) throw new Error("Documento no encontrado");
@@ -4318,6 +4814,10 @@ async function openStored(id, { record = null, savePromise = null, initialMode =
     }
     if (rec.kind !== "html") closeHtmlView();
     if (rec.kind !== "markdown" && rec.kind !== "code") closeCodeWorkspace();
+    if (rec.kind === "document") {
+      await openPaperDocument(rec, superseded);
+      return;
+    }
     if (rec.kind === "html") {
       await openHtmlStored(rec, superseded, { initialMode });
       return;
@@ -4481,7 +4981,8 @@ async function openStored(id, { record = null, savePromise = null, initialMode =
     console.error(e);
     if (!superseded()) {
       requestedDocId = currentBook?.id || "";
-      toast(e instanceof PdfPasswordCancelled ? "Este PDF está protegido: hace falta su contraseña para abrirlo" : e?.name === "InvalidPDFException" ? "El archivo está dañado o no es un PDF válido" : "No se pudo abrir el PDF");
+      // El documento que se estaba escribiendo sigue siendo el actual.
+      toast(e instanceof DocumentError ? e.message : e instanceof PdfPasswordCancelled ? "Este PDF está protegido: hace falta su contraseña para abrirlo" : e?.name === "InvalidPDFException" ? "El archivo está dañado o no es un PDF válido" : "No se pudo abrir el PDF");
     }
   } finally {
     if (!superseded()) showLoader(false);
@@ -6440,7 +6941,11 @@ function paletteActions() {
     { icon: "⛓", title: "Vincular una carpeta del ordenador (con sus subcarpetas)", keys: "carpeta ordenador disco vincular enlazar sincronizar universidad directorio", when: linkedFoldersSupported(), run: linkComputerFolder },
     { icon: "⛓", title: "Desvincular una carpeta del ordenador", keys: "quitar carpeta ordenador desvincular desenlazar", when: linkedRoots.size > 0, run: chooseUnlink },
     { icon: "＋", title: "Añadir PDF, EPUB, HTML, Markdown o código", keys: "importar subir abrir archivo nuevo libro epub html web pagina latex python codigo", run: () => $("fileInput").click() },
-    { icon: "✎", title: "Nuevo documento en blanco…", keys: "crear archivo markdown latex python codigo notas nuevo", run: () => createNewTextDocument(currentBook ? bookFolder(currentBook.id) : currentLibraryFolder()) },
+    { icon: "✎", title: "Nuevo documento", keys: "crear escribir redactar word hoja en blanco pdf carta trabajo apuntes nuevo", run: () => createPaperDocument(currentBook ? bookFolder(currentBook.id) : currentLibraryFolder()) },
+    { icon: "⎙", title: "Guardar el documento como PDF", keys: "exportar generar crear pdf imprimir word", shortcut: ["Ctrl", "P"], when: Boolean(docWorkspace?.active), run: () => docWorkspace.savePdf() },
+    { icon: "▤", title: "Abrir el PDF de este documento", keys: "ver pdf generado", when: Boolean(docWorkspace?.active && linkedPdfId(currentBook?.id)), run: () => openDocument(linkedPdfId(currentBook.id)) },
+    { icon: "✎", title: "Abrir el original editable de este PDF", keys: "editar documento fuente word modificar", when: Boolean(pdfDoc && sourceDocumentId(currentBook?.id)), run: () => openDocument(sourceDocumentId(currentBook.id)) },
+    { icon: "✎", title: "Nuevo archivo de texto o código…", keys: "crear archivo markdown latex python codigo html notas nuevo", run: () => createNewTextDocument(currentBook ? bookFolder(currentBook.id) : currentLibraryFolder()) },
     { icon: "✎", title: htmlState.view === "code" ? "Ver la página (Original)" : "Editar el código HTML", keys: "codigo fuente html editar editor modificar source original", when: currentBook?.kind === "html", run: () => setReadingMode(htmlState.view === "code" ? "pdf" : "code") },
     { icon: "💾", title: "Guardar cambios del documento", keys: "guardar salvar disco editar", shortcut: ["Ctrl", "S"], when: codeWorkspace.active || htmlDraftDirty(), run: () => saveEditableDocument() },
     { icon: "⇄", title: "Buscar y reemplazar en el editor", keys: "reemplazar sustituir buscar codigo markdown", shortcut: ["Ctrl", "H"], when: codeWorkspace.active, run: () => codeWorkspace.editor?.openReplace() },
@@ -6504,7 +7009,7 @@ function paletteActions() {
     { icon: "⏱", title: "Diagnóstico: por qué tarda esta página", keys: "motor comparar lento rendimiento velocidad tarda diagnostico renderizado pesado", when: hasPdf, run: diagnosePage },
     { icon: "↗", title: shareLabel(), keys: "compartir enviar whatsapp correo email airdrop archivo mandar share", when: hasDoc, run: () => shareDocument() },
     { icon: "↗", title: room ? "Leer juntos: quién está e invitar" : "Leer juntos: compartir en vivo", keys: "colaborar tiempo real simultaneo sesion invitar grupo clase amigos", when: hasPdf, run: openRoomPanel },
-    { icon: "⎙", title: "Imprimir", keys: "imprimir print impresora papel", when: hasPdf || currentBook?.kind === "html", run: printDocument },
+    { icon: "⎙", title: "Imprimir", keys: "imprimir print impresora papel", when: hasPdf || currentBook?.kind === "html" || currentBook?.kind === "document", run: printDocument },
     { icon: "✂", title: "Extraer páginas a un PDF nuevo", keys: "extraer dividir separar recortar paginas rango split", when: hasPdf, run: extractPages },
     { icon: "⇩", title: "Guardar PDF con las anotaciones dentro", keys: "exportar descargar pdf anotado acrobat zotero goodnotes compartir", when: hasPdf, run: exportAnnotatedPdf },
     { icon: "↓", title: "Exportar copia de las anotaciones (JSON)", keys: "descargar backup", when: hasDoc, run: exportAnnotations },
@@ -6552,7 +7057,7 @@ const PALETTE_MODES = {
 };
 const ACTION_GROUPS = [
   ["Asistente IA", /\bIA\b|Asistente|Recortar una zona/],
-  ["Documento", /biblioteca|Añadir PDF|Nuevo documento|Guardar cambios|Compartir|Leer juntos|Imprimir|Extraer páginas|Guardar PDF|Exportar|Referencias|Copia de seguridad|Sincronizar/i],
+  ["Documento", /biblioteca|Añadir PDF|Nuevo documento|Nuevo archivo|como PDF|el PDF de este|original editable|Guardar cambios|Compartir|Leer juntos|Imprimir|Extraer páginas|Guardar PDF|Exportar|Referencias|Copia de seguridad|Sincronizar/i],
   ["Anotar y estudiar", /Anotar:|Nota|apunte|notas|Deshacer|Pizarra|tarjeta|Estudiar|Marcar o desmarcar/i],
   ["Vista", /Diseño|Temas|Tema |Modo lectura|PDF original|Presentación|enfoque|Zoom|Ajustar|Página completa|Acercar|Alejar|Girar|dividida|panel lateral|Miniaturas/i],
   ["Navegar", /Ir a|Volver a la vista|Cambiar de documento/i],
@@ -6642,6 +7147,12 @@ function buildPaletteItems(query) {
       } else if (!regex && searchOptions.regex) {
         push("En este documento", [{ icon: "!", title: "Expresión regular no válida", subtitle: "Revisa el patrón o desactiva .*", run: () => {} }]);
       }
+    } else if (currentBook?.kind === "document") {
+      const regex = buildSearchRegex(raw);
+      const found = regex ? documentMatches(regex) : [];
+      const entries = found.slice(0, 7).map((hit) => ({ icon: "¶", title: `Coincidencia ${hit.hitIndex + 1}`, subtitleHtml: paletteHighlight(hit.snippet, regex), run: () => applyPaletteSearch(raw, 1, hit.hitIndex) }));
+      if (found.length > 1) entries.push({ icon: "⌕", title: `Ver las ${found.length} coincidencias en el panel lateral`, subtitle: "Navega entre ellas con ↑ ↓ o Enter en el buscador", run: () => applyPaletteSearch(raw) });
+      push("En este documento", entries);
     } else if (isTextBook(currentBook)) {
       const htmlCode = currentBook.kind === "html" && codeWorkspace.active;
       if (currentBook.kind === "html" && !htmlCode) ensureHtmlReadable();
@@ -6698,6 +7209,8 @@ function buildPaletteItems(query) {
           ? jumpToPage(entry.page)
           : entry.line && codeWorkspace.active
             ? codeWorkspace.editor?.jumpToLine(entry.line)
+            : currentBook?.kind === "document"
+              ? docWorkspace?.goToHeading(entry.headingIndex)
             : currentBook?.kind === "epub" && entry.anchor
               ? scrollEpubTo(entry.anchor, { smooth: true })
               : goToHtmlSection(entry),
@@ -6892,6 +7405,7 @@ function shortcutText(...keys) {
 }
 const SHORTCUT_GROUPS = [
   ["Navegación", [["Página siguiente / anterior", ["→", "←"]], ["Primera / última página", ["Inicio", "Fin"]], ["Vista anterior / siguiente", ["Alt", "←/→"]], ["Buscar en el documento", ["Ctrl", "F"]], ["Cambiar de archivo rápido", ["Ctrl", "O"]], ["Todas las acciones", ["Ctrl", "K"]], ["Coincidencia siguiente / anterior", ["Enter", "⇧ Enter"]]]],
+  ["Escribir documentos", [["Negrita, cursiva, subrayado", ["Ctrl", "B/I/U"]], ["Título 1, 2 o 3", ["Ctrl", "Alt", "1–3"]], ["Párrafo normal", ["Ctrl", "⇧", "N"]], ["Lista con viñetas", ["Ctrl", "⇧", "L"]], ["Alinear: izquierda, centro, derecha, justificar", ["Ctrl", "L/E/R/J"]], ["Enlace (con texto seleccionado)", ["Ctrl", "K"]], ["Salto de página", ["Ctrl", "Enter"]], ["Guardar como PDF", ["Ctrl", "P"]], ["Ir a la barra de formato", ["Alt", "F10"]]]],
   ["Editor y código", [["Guardar cambios", ["Ctrl", "S"]], ["Buscar y reemplazar", ["Ctrl", "H"]], ["Indentar / desindentar selección", ["Tab", "⇧ Tab"]]]],
   ["Lectura", [["Regla de lectura", ["G"]], ["Mover la regla", ["↑", "↓"]], ["Desplazamiento automático", ["A"]], ["Pausar / velocidad (auto-scroll)", ["Espacio", "[", "]"]], ["Modo enfoque", ["F"]], ["Presentación", ["P"]], ["Vista dividida", ["D"]], ["Modo lectura adaptable", ["L"]], ["Acercar / alejar", ["+", "−"]], ["Girar página", ["R"]], ["Marcar página", ["B"]]]],
   ["Notas y anotaciones", [["Nota en un punto de la página", ["N"]], ["Notas", ["C"]], ["Pizarra a mano junto al documento", ["W"]], ["Editar anotaciones", ["S"]], ["Deshacer", ["Ctrl", "Z"]], ["Rehacer", ["Ctrl", "⇧", "Z"]]]],
@@ -7740,6 +8254,7 @@ function closeZoomMenu() {
 function toggleZoomMenu(event) {
   event?.stopPropagation();
   const menu = $("zoomMenu");
+  if (docWorkspace?.active) return docWorkspace.changeZoom(0);
   // En la página HTML original, pulsar el porcentaje vuelve al 100 %.
   if (currentBook?.kind === "html" && !reflowMode) return htmlState.view === "code" ? undefined : setHtmlZoom(1);
   if (!pdfDoc) return;
@@ -9999,6 +10514,12 @@ async function renderSplitTextDocument(record, token) {
           container.innerHTML = `<pre class="split-code-pre"><code>${mod.highlightCode(text, lang.id)}</code></pre>`;
         }
       }
+    } else if (record.kind === "document") {
+      const mod = await loadDocEditorModule();
+      const content = await mod.renderDocument(record.blob);
+      if (token !== split.token) return;
+      container.className = "split-paper-doc";
+      container.append(content);
     } else if (record.kind === "html") {
       const source = decodeHtml(await record.blob.arrayBuffer());
       if (token !== split.token) return;
@@ -10251,6 +10772,8 @@ function bindSplitView() {
     } else {
       $("splitZoomLevel").textContent = `${Math.round(split.zoom * 100)} %`;
       const textDoc = $("splitPages").querySelector(".split-text-doc");
+      const sheet = $("splitPages").querySelector(".split-paper-doc");
+      if (sheet) sheet.style.zoom = split.zoom;
       if (textDoc) textDoc.style.fontSize = `${Math.round(14 * split.zoom)}px`;
     }
   };
@@ -11787,6 +12310,7 @@ async function zoom(delta, anchor = null) {
   return setZoom(scale + delta, anchor);
 }
 function changeReaderZoom(delta) {
+  if (docWorkspace?.active) return docWorkspace.changeZoom(delta);
   if (currentBook?.kind === "html" && htmlState.view === "code") return;
   if (currentBook?.kind === "html" && !reflowMode) return setHtmlZoom(htmlState.zoom + delta);
   if (!pdfDoc && currentBook?.kind !== "html") return;
@@ -12024,7 +12548,7 @@ function flattenOutline(nodes = outlineTree, out = []) {
 function outlineEntries() {
   const byId = new Map(flattenOutline().map((node) => [node.id, node]));
   return [...byId.values()]
-    .filter((node) => node.page || node.line || (currentBook?.kind === "html" && node.headingIndex !== undefined))
+    .filter((node) => node.page || node.line || ((currentBook?.kind === "html" || currentBook?.kind === "document") && node.headingIndex !== undefined))
     .map((node) => ({
       title: node.title,
       page: node.page,
@@ -12132,6 +12656,11 @@ function bindOutline() {
     if ((currentBook?.kind === "markdown" || currentBook?.kind === "code") && codeWorkspace.active) {
       const line = Number(item.dataset.line);
       if (line) codeWorkspace.editor?.jumpToLine(line);
+      if (isDrawerLayout()) document.body.classList.remove("sidebar-open");
+      return;
+    }
+    if (currentBook?.kind === "document") {
+      docWorkspace?.goToHeading(flattenOutline().find((entry) => entry.id === item.dataset.outlineId)?.headingIndex);
       if (isDrawerLayout()) document.body.classList.remove("sidebar-open");
       return;
     }
@@ -12900,6 +13429,7 @@ async function printablePdfBytes() {
   }
 }
 async function printDocument() {
+  if (docWorkspace?.active) return docWorkspace.print().catch((error) => (console.error(error), toast("No se pudo preparar la impresión")));
   if (currentBook?.kind === "html") {
     if (htmlState.view === "code") await setHtmlView("original");
     if (htmlState.view === "original" && !htmlState.frameReady) htmlState.pendingPrint = true;
@@ -13753,6 +14283,7 @@ async function shareDocument(id = currentBook?.id) {
         return choice === "room" ? openRoomPanel() : await shareAnnotatedPdf();
       }
     }
+    if (record.kind === "document") return await sharePaperDocument(id);
     const blob = record.blob || (record.handle ? await linkedFile(record, { interactive: true }) : (await dbGet(id))?.blob);
     if (!blob) return toast("No se encontró el archivo de este documento");
     shareToast(await shareFile(record.name, blob));
@@ -17790,6 +18321,7 @@ function clearSearch() {
   document.querySelectorAll("#continuousView .textLayer").forEach((layer) => clearTextLayerSearchMarks(layer));
   if (currentBook?.kind === "html") htmlState.frame?.contentWindow?.postMessage({ paperHtml: "findClear" }, "*");
   clearReflowSearchMarks($("reflowReader"));
+  docWorkspace?.setSearch(null, -1);
   if (codeWorkspace.active) {
     codeWorkspace.editor?.setSearch(null, -1);
     clearReflowSearchMarks($("codeWorkspace")?.querySelector(".ce-preview-pane"));
@@ -17830,6 +18362,17 @@ async function search(query, { page = 0, occurrence = 0 } = {}) {
   searchRegex = regex;
   searchMatches = [];
   searchIndex = -1;
+  if (currentBook?.kind === "document") {
+    searchMatches = documentMatches(regex);
+    if (!searchMatches.length) {
+      docWorkspace?.setSearch(null, -1);
+      renderSearchResults();
+      return toast("Sin coincidencias");
+    }
+    await openSearchMatch(0);
+    toast(`${searchMatches.length} coincidencia${searchMatches.length > 1 ? "s" : ""}`);
+    return;
+  }
   if (!pdfDoc && isTextBook(currentBook)) {
     if (codeWorkspace.active) {
       const mode = codeWorkspace.editor?.getMode();
@@ -17940,6 +18483,7 @@ async function searchLibrary(raw) {
         let pages = record.id === currentBook?.id ? currentDocPages() : null;
         if (!pages) pages = (await getTextIndex(record.id))?.pages || null;
         if (!pages && (record.kind === "markdown" || record.kind === "code")) pages = [await record.blob.text()];
+        if (!pages && record.kind === "document") pages = [paperDocText((await readDocument(record.blob)).doc)];
         if (!pages && record.kind === "epub") pages = await epubPlainPages(record);
         if (!pages && record.kind === "html") pages = await htmlPlainPages(record);
         if (!pages) {
@@ -17995,6 +18539,12 @@ async function openSearchMatch(index) {
     if (currentBook?.id !== match.docId) return;
     searchRegex = buildSearchRegex(searchRawQuery);
     searchQuery = searchRawQuery.toLowerCase();
+  }
+  if (currentBook?.kind === "document") {
+    // Los resultados de la biblioteca traen el orden dentro de su documento.
+    docWorkspace?.setSearch(searchRegex, match.hitIndex ?? match.occurrence ?? 0);
+    renderSearchResults();
+    return;
   }
   if ((match.kind === "html" || match.kind === "epub" || match.kind === "markdown" || match.kind === "code") && isTextBook(currentBook) && !match.docId) {
     if (codeWorkspace.active) {
@@ -18090,6 +18640,7 @@ function showEmpty() {
   if (ttsActive) stopReadAloud();
   closeHtmlView();
   closeCodeWorkspace();
+  document.body.classList.remove("is-paper-doc");
   renderFolderFiles();
   document.body.classList.remove("has-doc");
   setStickyPlacement(false);
@@ -18724,11 +19275,14 @@ function mainMenuSections() {
   const sections = [
     { title: "Documento", items: [
       { id: "library", icon: "library", label: "Biblioteca", run: () => $("homeBtn").click() },
+      { id: "new-document", icon: "pen", label: "Nuevo documento", run: () => createPaperDocument(currentBook ? bookFolder(currentBook.id) : currentLibraryFolder()) },
       { id: "link-folder", icon: "link", label: "Vincular carpeta", when: linkedFoldersSupported(), run: linkComputerFolder },
       { id: "unlink-folder", icon: "close", label: "Desvincular carpeta", when: linkedRoots.size > 0, run: chooseUnlink },
       { id: "search", icon: "search", label: "Buscar", keys: [mod, "F"], when: hasDoc, run: () => openPalette("", "search") },
       { id: "share", icon: "share", label: shareLabel(), when: hasDoc, run: () => shareDocument() },
-      { id: "print", icon: "printer", label: "Imprimir", when: hasPdf || currentBook?.kind === "html", run: printDocument },
+      { id: "save-pdf", icon: "download", label: "Guardar como PDF", keys: [mod, "P"], when: Boolean(docWorkspace?.active), run: () => docWorkspace.savePdf() },
+      { id: "doc-source", icon: "pen", label: "Abrir el original editable", when: hasPdf && Boolean(sourceDocumentId(currentBook?.id)), run: () => openDocument(sourceDocumentId(currentBook.id)) },
+      { id: "print", icon: "printer", label: "Imprimir", when: hasPdf || currentBook?.kind === "html" || currentBook?.kind === "document", run: printDocument },
       { id: "pdf", icon: "download", label: isXfaDocument() || isFormDocument() ? "Guardar formulario" : "Guardar PDF anotado", when: hasPdf, run: exportAnnotatedPdf },
       { id: "extract", icon: "scissors", label: "Extraer páginas", when: hasPdf, run: extractPages },
       { id: "refs", icon: "quote", label: "Referencias y cita", when: hasPdf, run: openReferences },
@@ -18982,7 +19536,7 @@ $("viewer").addEventListener("scroll", () => {
 }, { passive: true });
 window.addEventListener("resize", () => scheduleDetail(300), { passive: true });
 $("viewer").addEventListener("pointerdown", (event) => {
-  if (event.button !== 0 || document.body.classList.contains("ink-drawing-mode") || !currentBook) return;
+  if (event.button !== 0 || document.body.classList.contains("ink-drawing-mode") || !currentBook || docWorkspace?.active) return;
   paperTap = { id: event.pointerId, x: event.clientX, y: event.clientY, time: performance.now(), selection: window.getSelection()?.toString() || "", editorOpen: !$("annotationEditor").hidden || Boolean($("annotationActions")?.classList.contains("show")) };
 });
 $("viewer").addEventListener("pointercancel", () => { paperTap = null; });
@@ -19854,6 +20408,18 @@ window.addEventListener("keydown", (e) => {
     return;
   }
   const commandKey = e.ctrlKey || e.metaKey;
+  // Lo que ya ha atendido el editor de documentos (Ctrl+B, Ctrl+K sobre un
+  // texto seleccionado…) no hace además otra cosa en la app.
+  if (docWorkspace?.active) {
+    if (e.defaultPrevented && e.target.closest?.("#docWorkspace")) return;
+    const letter = commandKey && !e.altKey && !e.shiftKey ? e.key.toLowerCase() : "";
+    if ((letter === "s" || letter === "p") && $("libraryPanel").hidden) {
+      e.preventDefault();
+      if (letter === "p") docWorkspace.savePdf();
+      else docWorkspace.flush().then((ok) => ok && toast("Guardado: aquí se guarda solo"));
+      return;
+    }
+  }
   // Paleta de comandos: disponible incluso escribiendo en un campo.
   if (commandKey && !e.altKey && e.key.toLowerCase() === "k") {
     e.preventDefault();
@@ -19898,7 +20464,7 @@ window.addEventListener("keydown", (e) => {
     }
     return;
   }
-  if (e.target.matches?.("input,select,textarea") || e.target.isContentEditable) return;
+  if (e.target.matches?.("input,select,textarea") || e.target.isContentEditable || e.target.closest?.("#docWorkspace")) return;
   if (boardOpen() && board.focused && !$("boardPane").hidden) {
     if (commandKey && (e.key.toLowerCase() === "z" || e.key.toLowerCase() === "y")) {
       e.preventDefault();
@@ -19985,7 +20551,7 @@ window.addEventListener("keydown", (e) => {
   if (e.key === "b" || e.key === "B") toggleBookmark();
   if (e.key === "r" || e.key === "R") $("rotateBtn").click();
   if (e.key === "f" || e.key === "F") toggleFocusMode();
-  if (e.key === "l" || e.key === "L") setReadingMode(reflowMode ? "pdf" : "reflow");
+  if ((e.key === "l" || e.key === "L") && currentBook?.kind !== "document") setReadingMode(reflowMode ? "pdf" : "reflow");
   if (e.key === "s" || e.key === "S") setAnnotationSelectMode();
   // preventDefault: el carácter no debe acabar escrito en el campo que se enfoca.
   if ((e.key === "n" || e.key === "N") && pdfDoc) {
@@ -20188,7 +20754,7 @@ function axisPanAllowed(event) {
   const touch = event.touches[0];
   // El Apple Pencil, la tinta y los controles tienen sus propios gestos.
   if (touch.touchType === "stylus" || markerMode || document.body.classList.contains("ink-drawing-mode")) return false;
-  return !event.target.closest?.("input, textarea, select, [contenteditable], .hover-preview, .sticky-pin, .annotation-editor, .annotation-actions") && Boolean(event.target.closest?.("#viewer"));
+  return !event.target.closest?.("input, textarea, select, [contenteditable], #docWorkspace, .hover-preview, .sticky-pin, .annotation-editor, .annotation-actions") && Boolean(event.target.closest?.("#viewer"));
 }
 $("viewer").addEventListener("touchstart", (event) => {
   stopAxisInertia();
@@ -20343,6 +20909,7 @@ window.addEventListener("beforeunload", (event) => {
   // biblioteca olvidaría la carpeta en la que se estaba.
   await loadLinkedRoots().catch((error) => console.warn("No se pudieron cargar las carpetas vinculadas", error));
   await migrateLegacyDocumentIds();
+  await recoverDocumentDrafts().catch((error) => console.warn("No se pudieron recuperar los borradores", error));
   bindLaunchQueue();
   await renderLibrary();
   let openedFromDesktop = false;
@@ -20375,9 +20942,14 @@ window.addEventListener("beforeunload", (event) => {
       if (!$("libraryPanel").hidden) closeLibrary();
       await addFiles(files);
     },
+    alSoltarImagenes: (files, x, y) => {
+      if ($("libraryPanel").hidden && docWorkspace?.editable) docWorkspace.insertImages(files, x, y);
+      else toast("Abre un documento tuyo para insertar imágenes", 3000);
+    },
     alHaberActualizacion: showDesktopUpdateBanner,
     alCambiarArrastre: (encima) => {
-      $("libraryDrop").hidden = !encima;
+      // En una hoja abierta se sueltan imágenes: el aviso taparía el sitio.
+      $("libraryDrop").hidden = !encima || Boolean($("libraryPanel").hidden && docWorkspace?.editable);
     },
   });
   const books = (await dbAll()).sort((a, b) => bookOpenedAt(b) - bookOpenedAt(a));

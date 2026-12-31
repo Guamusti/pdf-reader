@@ -19,6 +19,7 @@ import {
   isContentId,
   mergeSnapshots,
 } from "./storage.js?v=2";
+import { DOC_MIME, documentRev } from "./doc-format.js?v=1";
 
 const FOLDER = "Paper Reader";
 const CHECK_TEXT = "paper-sync-ok";
@@ -105,7 +106,7 @@ async function writeState(dir, key, state) {
   else await writeFile(dir, "state.json", bytes);
 }
 // Extensión y tipo de cada clase de documento en la carpeta sincronizada.
-const KIND_FILES = { markdown: ["md", "text/markdown"], epub: ["epub", "application/epub+zip"], html: ["html", "text/html"] };
+const KIND_FILES = { document: ["paperdoc", DOC_MIME], markdown: ["md", "text/markdown"], epub: ["epub", "application/epub+zip"], html: ["html", "text/html"] };
 const kindFile = (kind) => KIND_FILES[kind] || ["pdf", "application/pdf"];
 async function docFileName(doc, encrypted) {
   const stem = isContentId(doc.id) ? doc.id.slice(7) : `x-${await sha256Hex(doc.id)}`;
@@ -113,7 +114,10 @@ async function docFileName(doc, encrypted) {
 }
 function docMeta(doc) {
   const { id, name, kind, pages, addedAt, openedAt, size } = doc;
-  return { id, name, kind: kind || "pdf", pages: pages || null, addedAt: addedAt || 0, openedAt: openedAt || 0, size: size || 0 };
+  const meta = { id, name, kind: kind || "pdf", pages: pages || null, addedAt: addedAt || 0, openedAt: openedAt || 0, size: size || 0 };
+  // Un PDF no cambia nunca (su id es su huella); un documento propio sí: `rev`
+  // dice de qué versión se trata.
+  return kind === "document" ? { ...meta, rev: doc.rev || "", updatedAt: doc.updatedAt || 0 } : meta;
 }
 
 // `adapter` conecta con la app: lista y guarda documentos, lee y aplica las
@@ -129,16 +133,26 @@ export async function syncFolder({ dir, key, adapter, onProgress = () => {} }) {
   const localList = await adapter.listDocs();
   const local = new Map(localList.map((doc) => [doc.id, doc]));
   const baseDocs = new Set(base?.docs || []);
-  const uploads = [], downloads = [], deleteLocal = [], deleteRemote = [];
+  // Versión de cada documento propio en la que coincidieron los dos lados.
+  const agreed = { ...(base?.revs || {}) };
+  const uploads = [], downloads = [], updates = [], conflicts = [], deleteLocal = [], deleteRemote = [];
   for (const id of new Set([...local.keys(), ...Object.keys(remoteDocs)])) {
     const l = local.get(id), r = remoteDocs[id];
     if (l && r) {
       // Mismo documento en ambos lados: se conserva la apertura más reciente.
       if ((l.openedAt || 0) > (r.openedAt || 0)) remoteDocs[id] = { ...r, openedAt: l.openedAt, name: l.name, pages: l.pages || r.pages };
+      if (l.kind !== "document" || r.kind !== "document") continue;
+      const mine = l.rev || "", theirs = r.rev || "";
+      if (mine === theirs) agreed[id] = mine;
+      else if (agreed[id] === theirs) uploads.push(l);
+      else if (agreed[id] === mine) updates.push({ local: l, remote: r });
+      else conflicts.push({ local: l, remote: r });
       continue;
     }
-    if (l) (baseDocs.has(id) ? deleteLocal : uploads).push(l);
-    else (baseDocs.has(id) ? deleteRemote : downloads).push(r);
+    // Borrado en un lado y editado después en el otro: gana lo escrito.
+    const edited = (doc) => doc.kind === "document" && id in agreed && agreed[id] !== (doc.rev || "");
+    if (l) (baseDocs.has(id) && !edited(l) ? deleteLocal : uploads).push(l);
+    else (baseDocs.has(id) && !edited(r) ? deleteRemote : downloads).push(r);
   }
   if (deleteLocal.length && (deleteLocal.length > 3 || deleteLocal.length > localList.length * 0.3)) {
     if (!(await adapter.confirmDeletions(deleteLocal))) {
@@ -147,27 +161,65 @@ export async function syncFolder({ dir, key, adapter, onProgress = () => {} }) {
     }
   }
 
-  const summary = { uploaded: 0, downloaded: 0, deletedLocal: 0, deletedRemote: 0, missing: 0, notesIn: 0, notesOut: 0 };
+  const summary = { uploaded: 0, downloaded: 0, deletedLocal: 0, deletedRemote: 0, missing: 0, conflicts: 0, notesIn: 0, notesOut: 0 };
+  // Lee un documento de la carpeta. null: aún no ha llegado, o la nube ha traído
+  // la lista antes que el archivo (la versión no coincide); se intentará en la
+  // próxima sincronización.
+  const readRemote = async (doc) => {
+    const file = doc.file ? await readFile(docsDir, doc.file) : null;
+    if (!file) return null;
+    const bytes = key ? await decryptBytes(key, await file.arrayBuffer()) : new Uint8Array(await file.arrayBuffer());
+    const blob = new Blob([bytes], { type: kindFile(doc.kind)[1] });
+    if (doc.kind === "document" && (await documentRev(blob).catch(() => null)) !== (doc.rev || "")) return null;
+    return blob;
+  };
+  for (const [index, { local: l, remote: r }] of [...updates, ...conflicts].entries()) {
+    onProgress(`Actualizando ${index + 1}/${updates.length + conflicts.length} · ${r.name}`);
+    const theirs = await readRemote(r);
+    if (!theirs) {
+      summary.missing++;
+      continue;
+    }
+    if (conflicts.some((entry) => entry.remote === r)) {
+      // Cambiado en los dos sitios: se queda el más reciente y el otro se
+      // conserva como un documento aparte.
+      const keepMine = (l.updatedAt || 0) >= (r.updatedAt || 0);
+      const other = keepMine ? theirs : await adapter.readDoc(l.id);
+      if (other) await adapter.addConflictCopy(docMeta(keepMine ? r : l), other);
+      summary.conflicts++;
+      if (keepMine) {
+        uploads.push(l);
+        continue;
+      }
+    }
+    if (await adapter.updateDoc(docMeta(r), theirs, l.rev || "")) {
+      agreed[r.id] = r.rev || "";
+      summary.downloaded++;
+    }
+  }
   for (const [index, doc] of uploads.entries()) {
     onProgress(`Subiendo ${index + 1}/${uploads.length} · ${doc.name}`);
     const blob = await adapter.readDoc(doc.id);
     if (!blob) continue;
     const name = await docFileName(doc, Boolean(key));
     await writeFile(docsDir, name, key ? await encryptBytes(key, await blob.arrayBuffer()) : blob);
-    remoteDocs[doc.id] = { ...docMeta(doc), file: name };
+    const meta = docMeta(doc);
+    // Se puede haber seguido escribiendo desde que se hizo la lista.
+    if (doc.kind === "document") agreed[doc.id] = meta.rev = await documentRev(blob);
+    remoteDocs[doc.id] = { ...meta, size: blob.size || meta.size, file: name };
     summary.uploaded++;
   }
   for (const [index, doc] of downloads.entries()) {
     onProgress(`Descargando ${index + 1}/${downloads.length} · ${doc.name}`);
-    const file = doc.file ? await readFile(docsDir, doc.file) : null;
-    if (!file) {
+    const blob = await readRemote(doc);
+    if (!blob) {
       // El archivo aún no ha llegado (la nube sigue sincronizando): se
       // intentará en la próxima sincronización.
       summary.missing++;
       continue;
     }
-    const bytes = key ? await decryptBytes(key, await file.arrayBuffer()) : new Uint8Array(await file.arrayBuffer());
-    await adapter.addDoc(docMeta(doc), new Blob([bytes], { type: kindFile(doc.kind)[1] }));
+    await adapter.addDoc(docMeta(doc), blob);
+    if (doc.kind === "document") agreed[doc.id] = doc.rev || "";
     local.set(doc.id, doc);
     summary.downloaded++;
   }
@@ -201,6 +253,8 @@ export async function syncFolder({ dir, key, adapter, onProgress = () => {} }) {
   await writeState(dir, key, { schema: "paper-sync-state", version: 1, updatedAt: new Date().toISOString(), docs: remoteDocs, kv: remoteKv });
   const baseKv = {};
   for (const [k, entry] of Object.entries(remoteKv)) baseKv[k] = entry.v;
-  await adapter.saveBase({ docs: Object.keys(remoteDocs).filter((id) => local.has(id)), kv: baseKv, at: Date.now() });
+  const docs = Object.keys(remoteDocs).filter((id) => local.has(id));
+  const revs = Object.fromEntries(docs.filter((id) => id in agreed).map((id) => [id, agreed[id]]));
+  await adapter.saveBase({ docs, revs, kv: baseKv, at: Date.now() });
   return summary;
 }

@@ -11,7 +11,7 @@ async function leerArchivoAutorizado(item) {
   return new File([bytes], item.nombre, { type: item.tipo || "application/octet-stream" });
 }
 
-export async function conectarEscritorio({ alAbrirArchivos, alHaberActualizacion, alCambiarArrastre } = {}) {
+export async function conectarEscritorio({ alAbrirArchivos, alHaberActualizacion, alCambiarArrastre, alSoltarImagenes } = {}) {
   if (!esEscritorio()) {
     return {
       activo: false,
@@ -58,6 +58,20 @@ export async function conectarEscritorio({ alAbrirArchivos, alHaberActualizacion
     alCambiarArrastre?.(Boolean(evento.payload));
   }).catch(() => {});
 
+  // Imágenes soltadas sobre la ventana: van al documento abierto, si lo hay.
+  await listen("paper:soltar-imagenes", async (evento) => {
+    const { archivos = [], x = 0, y = 0 } = evento.payload || {};
+    const imagenes = [];
+    for (const item of archivos) {
+      try {
+        imagenes.push(await leerArchivoAutorizado(item));
+      } catch (error) {
+        console.warn("No se pudo leer una imagen soltada", error);
+      }
+    }
+    if (imagenes.length) alSoltarImagenes?.(imagenes, x / devicePixelRatio, y / devicePixelRatio);
+  }).catch(() => {});
+
   const iniciales = await invoke("archivos_pendientes").catch(() => []);
   if (iniciales?.length) {
     await entregar(iniciales);
@@ -69,6 +83,8 @@ export async function conectarEscritorio({ alAbrirArchivos, alHaberActualizacion
 
   return {
     activo: true,
+    // Bytes del PDF de lo que la página tiene preparado para imprimir.
+    imprimirPdf: () => invoke("crear_pdf"),
     reiniciarParaActualizar: async () => {
       await invoke("reiniciar_para_actualizar");
       return true;

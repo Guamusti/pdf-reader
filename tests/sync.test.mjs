@@ -3,6 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { openSyncFolder, syncFolder } from "../sync.js";
+import { docText, readDocument, writeDocument } from "../doc-format.js";
 
 class FakeDir {
   constructor(name = "root") {
@@ -64,7 +65,22 @@ function device(name) {
       docs.delete(id);
       for (const k of Object.keys(kv)) if (k.startsWith(`paper.${id}.`)) kv[k] = { v: null, t: ++clock };
     },
+    // Un documento propio: mismo id, contenido que cambia.
+    async write(id, text, rev, updatedAt) {
+      const blob = await writeDocument({ doc: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text }] }] }, rev, savedAt: updatedAt });
+      docs.set(id, { meta: { id, name: `${text}.paperdoc`, kind: "document", addedAt: 1, openedAt: 1, rev, updatedAt }, blob });
+    },
+    read: async (id) => (docs.has(id) ? docText((await readDocument(docs.get(id).blob)).doc) : null),
     adapter: {
+      updateDoc: async (meta, blob, localRev) => {
+        if (docs.get(meta.id)?.meta.rev !== localRev) return false;
+        docs.set(meta.id, { meta: { ...docs.get(meta.id).meta, ...meta }, blob });
+        return true;
+      },
+      addConflictCopy: async (meta, blob) => {
+        docs.set(`${meta.id}-copia`, { meta: { ...meta, id: `${meta.id}-copia` }, blob });
+        return true;
+      },
       listDocs: async () => [...docs.values()].map((doc) => doc.meta),
       readDoc: async (id) => docs.get(id)?.blob || null,
       addDoc: async (meta, blob) => docs.set(meta.id, { meta, blob }),
@@ -167,4 +183,86 @@ test("sin cifrar: el estado es JSON legible", async () => {
   const folder = await root.getDirectoryHandle("Paper Reader");
   const state = JSON.parse(new TextDecoder().decode(folder.entries.get("state.json").data));
   assert.equal(state.kv["paper.theme"].v, "dark");
+});
+
+test("un documento propio viaja en los dos sentidos al editarlo", async () => {
+  for (const passphrase of ["", "clave secreta"]) {
+    const root = new FakeDir();
+    const A = device("A"), B = device("B");
+    await A.write(ID, "uno", "r1", 10);
+    await sync(A, root, passphrase);
+    await sync(B, root, passphrase);
+    assert.equal(await B.read(ID), "uno");
+    await B.write(ID, "dos", "r2", 20);
+    await sync(B, root, passphrase);
+    const summary = await sync(A, root, passphrase);
+    assert.equal(await A.read(ID), "dos");
+    assert.equal(summary.conflicts, 0);
+    await A.write(ID, "tres", "r3", 30);
+    await sync(A, root, passphrase);
+    await sync(B, root, passphrase);
+    assert.equal(await B.read(ID), "tres");
+    const quiet = await sync(A, root, passphrase);
+    assert.equal(quiet.uploaded + quiet.downloaded + quiet.conflicts, 0);
+  }
+});
+
+test("editado a la vez en dos dispositivos: gana el más reciente y se conserva el otro", async () => {
+  for (const [ta, tb, winner, loser] of [[30, 20, "de A", "de B"], [20, 30, "de B", "de A"]]) {
+    const root = new FakeDir();
+    const A = device("A"), B = device("B");
+    await A.write(ID, "uno", "r1", 10);
+    await sync(A, root, "");
+    await sync(B, root, "");
+    await A.write(ID, "de A", "ra", ta);
+    await B.write(ID, "de B", "rb", tb);
+    await sync(A, root, "");
+    assert.equal((await sync(B, root, "")).conflicts, 1);
+    await sync(B, root, "");
+    await sync(A, root, "");
+    for (const dev of [A, B]) {
+      assert.equal(await dev.read(ID), winner);
+      assert.equal(await dev.read(`${ID}-copia`), loser);
+    }
+  }
+});
+
+test("documento borrado en un sitio y editado en otro: no se pierde lo escrito", async () => {
+  const root = new FakeDir();
+  const A = device("A"), B = device("B");
+  await A.write(ID, "uno", "r1", 10);
+  await sync(A, root, "");
+  await sync(B, root, "");
+  A.removeDoc(ID);
+  await B.write(ID, "sigo aquí", "r2", 20);
+  await sync(A, root, "");
+  await sync(B, root, "");
+  await sync(A, root, "");
+  assert.equal(await A.read(ID), "sigo aquí");
+  assert.equal(await B.read(ID), "sigo aquí");
+  // Sin ediciones de por medio, el borrado sí se propaga.
+  A.removeDoc(ID);
+  await sync(A, root, "");
+  await sync(B, root, "");
+  assert.equal(await B.read(ID), null);
+});
+
+test("si la nube trae la lista antes que el archivo, se espera", async () => {
+  const root = new FakeDir();
+  const A = device("A"), B = device("B");
+  await A.write(ID, "uno", "r1", 10);
+  await sync(A, root, "");
+  await sync(B, root, "");
+  const docs = await (await root.getDirectoryHandle("Paper Reader")).getDirectoryHandle("docs");
+  const [entry] = docs.entries.values();
+  const old = entry.data;
+  await A.write(ID, "dos", "r2", 20);
+  await sync(A, root, "");
+  const fresh = entry.data;
+  entry.data = old;
+  assert.equal((await sync(B, root, "")).missing, 1);
+  assert.equal(await B.read(ID), "uno");
+  entry.data = fresh;
+  await sync(B, root, "");
+  assert.equal(await B.read(ID), "dos");
 });
