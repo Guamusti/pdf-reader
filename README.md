@@ -217,6 +217,13 @@ El servidor es una función de Vercel (`api/sala.js`; lógica en `api/_salas/`, 
 - **«Guardar como PDF»** (`Ctrl/⌘ + P`): A4 con texto que se puede buscar, enlaces que funcionan y números de página opcionales. En la app de escritorio es un clic; en el navegador se explican los pasos. El PDF queda unido a su original y, al repetirlo, se actualiza el mismo; si tiene anotaciones tuyas, avisa y ofrece crear otro.
 - El editor va incluido en la app (TipTap y KaTeX, licencia MIT), funciona sin conexión y solo se carga al abrir un documento. Detalles en `docs/editor-documentos.md`.
 
+### Novedades v25: corregir texto del PDF
+
+- **«Corregir texto»** (menú «Vista», menú «⋯» o Ctrl+K): pulsa una línea del PDF, cámbiala y guarda una copia, «… (corregido).pdf». El original no se toca. Se ve cómo queda en la propia página antes de aplicarlo, y se puede deshacer y rehacer.
+- **El texto antiguo desaparece del archivo**: no se tapa, así que no sale al buscar, seleccionar ni copiar. Antes de guardar, la app abre la copia y comprueba que lo antiguo ya no está y que no ha cambiado nada fuera de esas líneas.
+- **Mantiene la fuente, el tamaño y el color**. Si a la fuente del PDF le falta una letra, avisa antes de usar otra parecida; si el texto no cabe, ofrece reducirlo un poco.
+- **No sirve** para páginas escaneadas, PDF protegidos ni formularios XFA, y no recoloca párrafos. Un PDF firmado pierde la firma en la copia. Detalles y límites en `docs/corregir-texto.md`.
+
 ### Pruebas
 
 ```bash
@@ -231,6 +238,8 @@ npm ci
 npx playwright install chromium
 npx playwright test
 ```
+
+Si el puerto 8791 está ocupado por otra copia del repositorio, `E2E_PORT=8797 npx playwright test` usa otro.
 
 ## Motor de dibujo
 
