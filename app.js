@@ -14279,6 +14279,9 @@ async function shareFile(name, blob) {
   } catch {}
   if (!supported) return download();
   const share = async () => {
+    // El archivo ya está listo: con el menú de compartir abierto, «Preparando…»
+    // sobra, y si el sistema no avisa de que se cerró dejaría la app tapada.
+    showLoader(false);
     try {
       await navigator.share({ files: [file], title: name });
       return "shared";
@@ -14290,7 +14293,6 @@ async function shareFile(name, blob) {
   if (result === "blocked") {
     // Preparar un PDF largo tarda más de lo que el navegador da por válido el
     // toque que lo pidió: se pide otro con el archivo ya listo.
-    showLoader(false);
     const choice = await chooseOption({ title: "Listo para compartir", text: name, options: [
       { id: "share", label: "Compartir", hint: "Abrir el menú de compartir.", primary: true },
       { id: "download", label: "Descargar", hint: "Guardarlo en este dispositivo." },
