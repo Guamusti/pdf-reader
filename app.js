@@ -18983,6 +18983,8 @@ $("fileInput").onchange = async (e) => {
   e.target.value = "";
   await addFiles(files);
 };
+// Un archivo elegido mientras la app aún arrancaba se abre al terminar.
+if ($("fileInput").files.length) setTimeout(() => $("fileInput").onchange({ target: $("fileInput") }));
 $("prevBtn").onclick = () => stepPage(-1);
 $("nextBtn").onclick = () => stepPage(1);
 $("toolbarPrev").onclick = () => stepPage(-1);
@@ -20827,6 +20829,7 @@ function endAxisPan() {
     vy = pan.axis === "x" ? 0 : -(last.y - first.y) / dt;
   if (Math.hypot(vx, vy) < 0.15) return;
   // Inercia con la deceleración habitual de iOS (≈0,998 por milisegundo).
+  fingerScroll = true;
   const viewer = $("viewer");
   let previous = performance.now();
   const step = (now) => {
