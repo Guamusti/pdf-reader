@@ -1,0 +1,64 @@
+/* Corregir texto sobre la página del PDF (pdf-correct.js). Se carga al usarlo. */
+.pc-patches { position: absolute; inset: 0; pointer-events: none; }
+.pc-patches canvas { position: absolute; display: block; }
+html[data-page-dark] .pc-patches canvas { filter: var(--page-filter); }
+
+/* Las líneas, sobre la página */
+.pc-layer { position: absolute; inset: 0; z-index: 8; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.pc-layer svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.pc-line { --pc: 47, 85, 212; fill: rgba(var(--pc), .07); stroke: transparent; stroke-width: 1.5; vector-effect: non-scaling-stroke; cursor: text; outline: none; -webkit-tap-highlight-color: transparent; }
+html[data-page-dark] .pc-line { --pc: 142, 166, 255; }
+.pc-line.is-blocked { --pc: 120, 120, 128; fill: rgba(var(--pc), .05); stroke: rgba(var(--pc), .4); stroke-width: 1; stroke-dasharray: 3 3; cursor: help; }
+.pc-line.is-changed { --pc: 31, 138, 76; fill: rgba(var(--pc), .1); stroke: rgba(var(--pc), .65); }
+.pc-line:focus-visible { stroke: rgb(var(--pc)); }
+.pc-line.is-active { fill: transparent; stroke: rgb(var(--pc)); }
+@media (hover: hover) { .pc-line:not(.is-active):hover { fill: rgba(var(--pc), .16); stroke: rgba(var(--pc), .7); } }
+
+/* Barra */
+.pc-bar { position: fixed; z-index: 96; top: calc(var(--paper-topbar, 56px) + 10px); left: 50%; transform: translateX(-50%); display: flex; align-items: center; gap: 18px; max-width: calc(100vw - 24px); box-sizing: border-box; padding: 8px 8px 8px 16px; border: 1px solid var(--line); border-radius: var(--r-lg, 16px); background: var(--surface-solid); color: var(--text); box-shadow: var(--shadow-2); }
+body.reader-chrome-hidden .pc-bar { top: calc(var(--safe-top, 0px) + 10px); }
+.pc-bar-text { display: grid; gap: 1px; min-width: 0; }
+.pc-bar-text strong { font-size: 13.5px; font-weight: 650; }
+.pc-hint { max-width: 44ch; color: var(--muted); font-size: 12.5px; line-height: 1.35; }
+.pc-bar-actions { display: flex; align-items: center; gap: 4px; flex: none; }
+.pc-bar button, .pc-card button { min-height: 38px; border: 1px solid transparent; border-radius: 10px; background: transparent; color: var(--text); font: inherit; font-size: 14px; cursor: pointer; }
+.pc-bar .pc-icon { width: 38px; padding: 0; display: grid; place-items: center; }
+.pc-bar .pc-icon svg { width: 18px; height: 18px; }
+.pc-bar .pc-save { margin: 0 4px; padding: 0 14px; background: var(--text); color: var(--surface-solid); font-weight: 600; white-space: nowrap; }
+.pc-bar button:disabled, .pc-card button:disabled { opacity: .38; cursor: default; }
+.pc-bar :focus-visible, .pc-card button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+@media (hover: hover) { .pc-bar .pc-icon:not(:disabled):hover, .pc-card-actions button:not(.is-primary):not(:disabled):hover { background: var(--soft-2); } }
+
+/* Ficha de una línea: junto a ella, o abajo en el móvil */
+.pc-card { position: fixed; z-index: 97; width: min(460px, calc(100vw - 24px)); box-sizing: border-box; display: grid; gap: 10px; padding: 14px; border: 1px solid var(--line); border-radius: var(--r-lg, 16px); background: var(--surface-solid); color: var(--text); box-shadow: 0 18px 50px rgba(0, 0, 0, .24); }
+.pc-card.is-sheet { left: 0; width: 100%; padding-bottom: calc(14px + var(--safe-bottom, 0px)); border-width: 1px 0 0; border-radius: 18px 18px 0 0; }
+.pc-label { color: var(--muted); font-size: 12.5px; font-weight: 600; }
+.pc-card textarea { width: 100%; min-height: 44px; box-sizing: border-box; padding: 10px 12px; resize: none; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); color: var(--text); font: inherit; font-size: 16px; line-height: 1.4; }
+.pc-card textarea:focus { outline: 2px solid var(--accent); outline-offset: 0; }
+.pc-notes { display: grid; gap: 6px; }
+.pc-notes:empty { display: none; }
+.pc-note, .pc-why { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
+.pc-why strong { display: block; margin-bottom: 4px; color: var(--text); font-size: 14.5px; }
+.pc-note.is-warn { color: var(--warn); }
+.pc-note.is-bad { color: var(--danger); }
+.pc-note button { min-height: 32px; margin-left: 4px; padding: 0 10px; border-color: currentColor; color: inherit; font-size: 13px; font-weight: 600; }
+.pc-card-actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
+.pc-card-actions button { padding: 0 14px; }
+.pc-card-actions .is-primary { background: var(--accent); color: var(--surface-solid); font-weight: 600; }
+.pc-gap { flex: 1; }
+
+/* Sitio para la barra: sin él taparía las primeras líneas de la página. */
+html.ui4 body.is-correcting .viewer { padding-top: 84px !important; }
+html.ui4 body.is-correcting.reader-chrome-hidden .viewer { padding-top: calc(84px + var(--safe-top, 0px)) !important; }
+body.is-correcting :is(.annotation-actions, .ocr-chip) { display: none !important; }
+/* Los diálogos, por encima de la barra. */
+body.is-correcting .lib-dialog { z-index: 210; }
+
+@media (max-width: 700px) {
+  .pc-bar { left: 8px; right: 8px; transform: none; max-width: none; justify-content: space-between; gap: 8px; padding-left: 12px; }
+  .pc-bar-text strong, .pc-bar .pc-save span { display: none; }
+  .pc-bar button { min-height: 42px; }
+  .pc-bar .pc-icon { width: 40px; }
+  .pc-card button { min-height: 44px; }
+  .pc-note button { min-height: 40px; }
+}

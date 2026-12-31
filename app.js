@@ -4792,6 +4792,10 @@ async function openStored(id, { record = null, savePromise = null, initialMode =
       if (!superseded()) requestedDocId = currentBook?.id || "";
       return;
     }
+    if (corrector?.activo && !(await corrector.cerrar())) {
+      if (!superseded()) requestedDocId = currentBook?.id || "";
+      return;
+    }
     const rec = record || (await dbGet(id));
     if (superseded()) return;
     if (!rec) throw new Error("Documento no encontrado");
@@ -7010,6 +7014,7 @@ function paletteActions() {
     { icon: "↗", title: shareLabel(), keys: "compartir enviar whatsapp correo email airdrop archivo mandar share", when: hasDoc, run: () => shareDocument() },
     { icon: "↗", title: room ? "Leer juntos: quién está e invitar" : "Leer juntos: compartir en vivo", keys: "colaborar tiempo real simultaneo sesion invitar grupo clase amigos", when: hasPdf, run: openRoomPanel },
     { icon: "⎙", title: "Imprimir", keys: "imprimir print impresora papel", when: hasPdf || currentBook?.kind === "html" || currentBook?.kind === "document", run: printDocument },
+    { icon: "✎", title: "Corregir texto del PDF (en una copia)", keys: "editar cambiar texto errata corregir modificar linea palabra", when: hasPdf, run: correctText },
     { icon: "✂", title: "Extraer páginas a un PDF nuevo", keys: "extraer dividir separar recortar paginas rango split", when: hasPdf, run: extractPages },
     { icon: "⇩", title: "Guardar PDF con las anotaciones dentro", keys: "exportar descargar pdf anotado acrobat zotero goodnotes compartir", when: hasPdf, run: exportAnnotatedPdf },
     { icon: "↓", title: "Exportar copia de las anotaciones (JSON)", keys: "descargar backup", when: hasDoc, run: exportAnnotations },
@@ -7057,7 +7062,7 @@ const PALETTE_MODES = {
 };
 const ACTION_GROUPS = [
   ["Asistente IA", /\bIA\b|Asistente|Recortar una zona/],
-  ["Documento", /biblioteca|Añadir PDF|Nuevo documento|Nuevo archivo|como PDF|el PDF de este|original editable|Guardar cambios|Compartir|Leer juntos|Imprimir|Extraer páginas|Guardar PDF|Exportar|Referencias|Copia de seguridad|Sincronizar/i],
+  ["Documento", /biblioteca|Añadir PDF|Nuevo documento|Nuevo archivo|como PDF|el PDF de este|original editable|Guardar cambios|Compartir|Leer juntos|Imprimir|Corregir texto|Extraer páginas|Guardar PDF|Exportar|Referencias|Copia de seguridad|Sincronizar/i],
   ["Anotar y estudiar", /Anotar:|Nota|apunte|notas|Deshacer|Pizarra|tarjeta|Estudiar|Marcar o desmarcar/i],
   ["Vista", /Diseño|Temas|Tema |Modo lectura|PDF original|Presentación|enfoque|Zoom|Ajustar|Página completa|Acercar|Alejar|Girar|dividida|panel lateral|Miniaturas/i],
   ["Navegar", /Ir a|Volver a la vista|Cambiar de documento/i],
@@ -12949,6 +12954,55 @@ function loadPdfLib() {
     document.head.append(script);
   });
   return pdfLibLoading;
+}
+// ---- Corregir texto sobre la página ----
+// pdf-correct.js solo se carga al usarlo.
+let corrector = null;
+async function correctText() {
+  if (!pdfDoc || !currentBook || isTextBook(currentBook)) return toast("Abre un PDF primero");
+  try {
+    corrector ||= (await import("./pdf-correct.js?v=1")).crearCorrector({
+      $,
+      toast,
+      escapeHtml,
+      iconSvg,
+      confirmDialog,
+      showLoader,
+      libro: () => currentBook,
+      pdf: () => pdfDoc,
+      paginaActual: () => currentPage,
+      giro: () => rotation,
+      pagina: getCachedPage,
+      texto: getCachedTextContent,
+      superficies: () => (reflowMode ? [] : renderedSurfaces()),
+      cargarPdfLib: loadPdfLib,
+      abrirPdf: openPdfBlob,
+      bytes: recordBytes,
+      async prepararVista() {
+        if (reflowMode) await setReadingMode("pdf");
+        if (markerMode) $("markerModeBtn").click();
+        setStickyPlacement(false);
+        setAutoScroll(false);
+      },
+      nombres: async () => (await dbAllReadonly()).map((book) => book.name),
+      guardarCopia(file, pages, originalId) {
+        // Una carpeta vinculada solo enseña archivos del disco.
+        const folder = bookFolder(originalId);
+        return addFile(file, false, { pages, folderId: folderById(folder)?.linked ? "" : folder || "" });
+      },
+      async abrirCopia(id, page, originalId) {
+        kv.setItem(key(id, "page"), String(page));
+        const turned = kv.getItem(key(originalId, "rotation"));
+        if (turned) kv.setItem(key(id, "rotation"), turned);
+        await openDocument(id);
+      },
+      abrirOriginal: openDocument,
+    });
+  } catch (error) {
+    console.error("No se pudo cargar la corrección de texto", error);
+    return toast("No se pudo cargar la corrección de texto (¿sin conexión?)", 4000);
+  }
+  await corrector.abrir();
 }
 const pdfNum = (value) => String(Math.round(value * 100) / 100);
 const pdfPoints = (points) => points.map(pdfNum).join(" ");
@@ -19284,6 +19338,7 @@ function mainMenuSections() {
       { id: "doc-source", icon: "pen", label: "Abrir el original editable", when: hasPdf && Boolean(sourceDocumentId(currentBook?.id)), run: () => openDocument(sourceDocumentId(currentBook.id)) },
       { id: "print", icon: "printer", label: "Imprimir", when: hasPdf || currentBook?.kind === "html" || currentBook?.kind === "document", run: printDocument },
       { id: "pdf", icon: "download", label: isXfaDocument() || isFormDocument() ? "Guardar formulario" : "Guardar PDF anotado", when: hasPdf, run: exportAnnotatedPdf },
+      { id: "correct", icon: "type", label: "Corregir texto", when: hasPdf, active: Boolean(corrector?.activo), run: correctText },
       { id: "extract", icon: "scissors", label: "Extraer páginas", when: hasPdf, run: extractPages },
       { id: "refs", icon: "quote", label: "Referencias y cita", when: hasPdf, run: openReferences },
     ] },
@@ -19649,6 +19704,7 @@ $("exportAnnotatedPdf").onclick = exportAnnotatedPdf;
 $("roomChip").onclick = openRoomPanel;
 $("shareBtn").onclick = () => (closeViewMenu(), shareDocument());
 $("printBtn").onclick = () => (closeViewMenu(), printDocument());
+$("correctTextBtn").onclick = () => (closeViewMenu(), correctText());
 $("extractPagesBtn").onclick = () => (closeViewMenu(), extractPages());
 $("annotationImportInput").onchange = async (event) => {
   const [file] = event.target.files || [];
@@ -20863,7 +20919,7 @@ document.addEventListener("visibilitychange", () => {
 readingStatsRefreshTimer = setInterval(() => flushReadingSession(false), 15_000);
 
 window.addEventListener("beforeunload", (event) => {
-  if ((codeWorkspace.active && codeWorkspace.editor?.isDirty()) || htmlDraftDirty()) {
+  if ((codeWorkspace.active && codeWorkspace.editor?.isDirty()) || htmlDraftDirty() || corrector?.pendiente) {
     event.preventDefault();
     event.returnValue = "";
   }

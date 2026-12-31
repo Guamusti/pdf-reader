@@ -1659,7 +1659,7 @@ export class Correccion {
     const capas = this.#mirar(this.doc.catalog, "OCProperties");
     if (capas) destino.catalog.set(this.n("OCProperties"), copiador.copy(capas));
     hoja.node.set(this.n("Contents"), destino.context.register(destino.context.flateStream(contenido)));
-    return { bytes: await destino.save({ useObjectStreams: false }), planes: escrito.planes };
+    return { bytes: await destino.save({ useObjectStreams: false, objectsPerTick: Infinity }), planes: escrito.planes };
   }
 
   // PDF completo con todas las correcciones: { pagina: [{ id, texto, escala }] }.
@@ -1698,7 +1698,7 @@ export class Correccion {
     this.#limpiarSueltos();
     if (this.#quedaEnTextos(palabras)) restos.push("en las propiedades, el índice o las notas del PDF");
     if (this.adjuntos) restos.push("en los archivos adjuntos del PDF, que no se han tocado");
-    return { bytes: await doc.save({ updateFieldAppearances: false, addDefaultPage: false }), restos, repetida };
+    return { bytes: await doc.save({ updateFieldAppearances: false, addDefaultPage: false, objectsPerTick: Infinity }), restos, repetida };
   }
   // Etiquetas de accesibilidad: el texto alternativo de lo corregido se quita.
   #limpiarEstructura(mcids, palabras) {
@@ -1844,4 +1844,58 @@ export function emparejar(viejo, nuevo) {
     else j++;
   }
   return salida;
+}
+
+// ---- Comprobaciones con otro lector ----
+// El texto de una página según pdf.js, sin huecos ni ligaduras: cada motor
+// reparte los espacios a su manera.
+export const sinHuecos = (texto) =>
+  String(texto)
+    .normalize("NFKC")
+    .replace(/[\s­​-‏]+/g, "");
+const veces = (texto, trozo) => (trozo ? texto.split(trozo).length - 1 : 0);
+
+// ¿Los dos motores leen lo mismo en esta página? Con un PDF retocado o dañado
+// podrían estar mirando versiones distintas de ella.
+export function mismaPagina(lineas, textoLector) {
+  const lector = sinHuecos(textoLector);
+  const palabras = new Set();
+  for (const linea of lineas) if (!linea.motivo) for (const palabra of linea.texto.split(/\s+/)) if (sinHuecos(palabra).length > 3) palabras.add(sinHuecos(palabra));
+  if (palabras.size < 3) return true;
+  let vistas = 0;
+  for (const palabra of palabras) if (lector.includes(palabra)) vistas++;
+  return vistas >= 0.6 * palabras.size;
+}
+
+// Tras corregir: lo antiguo ya no está y lo nuevo sí. `cambios` son
+// [{ antes, ahora }] de una página. Devuelve lo que falla, o "".
+export function comprobarTexto(cambios, textoAntes, textoDespues, lineasDespues) {
+  const antes = sinHuecos(textoAntes);
+  const despues = sinHuecos(textoDespues);
+  const lineas = lineasDespues.map((linea) => sinHuecos(linea.texto));
+  const pares = cambios.map((cambio) => ({ viejo: sinHuecos(cambio.antes), nuevo: sinHuecos(cambio.ahora) }));
+  for (const { viejo, nuevo } of pares) {
+    if (viejo === nuevo) continue;
+    if (!despues.includes(nuevo) && !lineas.some((linea) => linea.includes(nuevo))) return `no se encuentra «${nuevo}»`;
+    // Una palabra muy corta también sale dentro de otras: no dice nada.
+    const habia = veces(antes, viejo);
+    if (viejo.length < 4 || !habia) continue;
+    const suma = (lado) => pares.reduce((total, par) => total + veces(par[lado], viejo), 0);
+    if (veces(despues, viejo) > habia - suma("viejo") + suma("nuevo")) return `sigue estando «${viejo}»`;
+  }
+  return "";
+}
+
+// Nombre de la copia: «Informe (corregido).pdf», «Informe (corregido 2).pdf»…
+export function nombreCorregido(nombre, usados = []) {
+  const base =
+    String(nombre || "")
+      .replace(/\.pdf$/i, "")
+      .replace(/ \(corregido(?: \d+)?\)$/i, "")
+      .trim() || "Documento";
+  const ocupados = new Set(usados.map((uno) => String(uno).toLowerCase()));
+  for (let n = 1; ; n++) {
+    const candidato = `${base} (corregido${n > 1 ? ` ${n}` : ""}).pdf`;
+    if (!ocupados.has(candidato.toLowerCase())) return candidato;
+  }
 }
