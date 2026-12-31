@@ -1,5 +1,5 @@
-import { pdfjsLib, loadPdfEngine, openPdfBlob, PdfPasswordCancelled } from "./pdf-engine.js?v=18";
-import { motorElegido, elegirMotor } from "./linze.js?v=11";
+import { pdfjsLib, loadPdfEngine, openPdfBlob, PdfPasswordCancelled } from "./pdf-engine.js?v=19";
+import { motorElegido, elegirMotor } from "./linze.js?v=12";
 import { esEscritorio, conectarEscritorio } from "./desktop.js?v=2";
 
 let desktopBridge = null;

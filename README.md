@@ -245,4 +245,4 @@ Las páginas las dibuja **Linze**, un motor de PDF propio escrito en Rust y comp
 Las pruebas de navegación de `tests/e2e/layers.spec.mjs` alternan diez veces entre dos páginas ya visitadas. Adjuntan en milisegundos el tiempo desde la orden de teclado hasta actualizar el lienzo, sin incluir la composición de pantalla. Comprueban la imagen y el número de dibujos, sin imponer un tiempo fijo al equipo.
 
 - Para actualizarlo: `cargo build --profile web -p linze-wasm --target wasm32-unknown-unknown` en el proyecto de Linze con `RUSTFLAGS="-C target-feature=+simd128"`, copiar aquí `linze_wasm.wasm` como `linze.wasm` y subir su `?v=` en `linze.js` y `sw.js`, y `CACHE` en `sw.js`.
-- `linze.wasm` lleva dentro fuentes de Foxit y Liberation para los PDF que no incrustan las suyas; sus licencias están en `licencias/`.
+- `linze.wasm` lleva dentro fuentes de Foxit, Liberation y BIZ UDGothic para los PDF que no incrustan las suyas, y los CMaps de Adobe; sus licencias están en `licencias/`.
