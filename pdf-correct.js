@@ -156,7 +156,8 @@ export function crearCorrector(app) {
     const margen = () => parseFloat(getComputedStyle(visor).paddingTop) || 0;
     const [antes, donde] = [margen(), visor.scrollTop];
     document.body.classList.toggle("is-correcting", si);
-    if (donde > 0) visor.scrollTop = donde + margen() - antes;
+    // Al principio del documento se enseña desde arriba, con el primer renglón libre.
+    visor.scrollTop = si && donde <= 40 ? 0 : donde + margen() - antes;
   }
 
   // ---- Barra ----
@@ -679,7 +680,8 @@ export function crearCorrector(app) {
     if (sesion === mia) desmontar();
     await app.abrirCopia(id, pagina, original.id);
     const notas = [];
-    if (hecho.restos.length) notas.push(`Parte del texto antiguo sigue ${hecho.restos.join(" y ")}. En las páginas ya no está.`);
+    if (hecho.restos.length) notas.push(`Alguna palabra del texto antiguo aparece también ${hecho.restos.join(" y ")}. En las páginas corregidas ya no está.`);
+    if (hecho.adjuntos) notas.push("El PDF lleva archivos adjuntos, que no se han cambiado.");
     if (hecho.repetida) notas.push("El texto antiguo sigue en las otras páginas donde se repite.");
     if (notas.length) await aviso("Copia corregida guardada", notas.join(" "));
     toast("Copia corregida guardada. Tus notas siguen en el original", 6000, { label: "Ver el original", run: () => app.abrirOriginal(original.id) });
@@ -743,7 +745,7 @@ export function crearCorrector(app) {
       if (Math.abs(a[i] - b[i]) > 40 || Math.abs(a[i + 1] - b[i + 1]) > 40 || Math.abs(a[i + 2] - b[i + 2]) > 40) {
         if (!distintos++) primero = i / 4;
       }
-    if (distintos) console.warn(`Al comprobar la copia hay ${distintos} puntos distintos desde (${primero % ancho}, ${Math.floor(primero / ancho)}) de ${ancho}`);
+    if (distintos > 12) console.warn(`Al comprobar la copia hay ${distintos} puntos distintos desde (${primero % ancho}, ${Math.floor(primero / ancho)}) de ${ancho}`);
     return distintos;
   }
 

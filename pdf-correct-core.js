@@ -1697,8 +1697,7 @@ export class Correccion {
     for (const ref of formasViejas) if (doc.context.lookup(ref)) repetida = this.#formaEnUso(ref) || repetida;
     this.#limpiarSueltos();
     if (this.#quedaEnTextos(palabras)) restos.push("en las propiedades, el índice o las notas del PDF");
-    if (this.adjuntos) restos.push("en los archivos adjuntos del PDF, que no se han tocado");
-    return { bytes: await doc.save({ updateFieldAppearances: false, addDefaultPage: false, objectsPerTick: Infinity }), restos, repetida };
+    return { bytes: await doc.save({ updateFieldAppearances: false, addDefaultPage: false, objectsPerTick: Infinity }), restos, repetida, adjuntos: this.adjuntos };
   }
   // Etiquetas de accesibilidad: el texto alternativo de lo corregido se quita.
   #limpiarEstructura(mcids, palabras) {
