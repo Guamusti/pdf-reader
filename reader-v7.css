@@ -1082,3 +1082,20 @@ html.ui4 .lib-empty-actions .lib-new-folder { width: auto; min-height: 40px; pad
 html.ui4 .lib-empty-actions .lib-new-folder span { display: inline; }
 html.ui4 body.is-paper-doc #docMeta.is-error { color: var(--danger); font-weight: 650; }
 html.ui4 .split-paper-doc { width: 100%; max-width: 794px; margin: 0 auto; padding: 32px 36px 64px; box-sizing: border-box; background: #fff; }
+
+/* ---- Avisos y textos en el móvil --------------------------------------- */
+@media (max-width: 700px) {
+  /* A lo ancho de la pantalla, no estrujados en su mitad. */
+  html.ui4 body .toast { width: max-content; max-width: calc(100vw - 32px) !important; }
+  /* Con el panel de una anotación o las notas abiertas abajo, el aviso sale arriba: tapaba sus botones. */
+  html.ui4 body:has(#annotationEditor:not([hidden]), #notebookPanel:not([hidden])) .toast { top: calc(env(safe-area-inset-top) + 62px); bottom: auto; }
+  /* El botón de la biblioteca vacía lleva su texto; solo el «+» de la cabecera va sin él. */
+  html.ui4 .lib-empty .lib-add { width: auto; padding: 0 16px; }
+  html.ui4 .lib-empty .lib-add span:last-child { display: inline; }
+}
+/* Arrastrar archivos solo tiene sentido con ratón. */
+@media (hover: none) and (pointer: coarse) { .mouse-only { display: none !important; } }
+/* El orden de la biblioteca también enseña el foco al llegar con el teclado. */
+html.ui4 .lib-toolbar-end .lib-select:focus-visible { box-shadow: 0 0 0 3px var(--accent-soft), inset 0 0 0 1px var(--accent) !important; }
+/* Deslizar el dedo sobre una nota no debe frenar el scroll. */
+.cont-page .sticky-pin { touch-action: auto; }

@@ -2858,7 +2858,7 @@ function bindLibrary() {
     const inLinked = Boolean(folderById(here)?.linked);
     openLibraryMenu($("libraryAddMore"), [
       { heading: "Añadir a la biblioteca" },
-      { label: "Documentos del ordenador…", icon: "file", run: () => $("fileInput").click() },
+      { label: "Documentos de este dispositivo…", icon: "file", run: () => $("fileInput").click() },
       { label: "Desde un enlace o arXiv…", icon: "link", run: openLinkImport },
       { label: "Nuevo documento", icon: "pen", run: () => createPaperDocument(here) },
       { label: "Nuevo archivo de texto o código…", icon: "file", run: () => createNewTextDocument(here) },
@@ -7549,6 +7549,8 @@ function renderPagePins(layer, page) {
       layer.append(pin);
     });
 }
+// Sin teclado a mano no hay Esc: los modos se cancelan tocando.
+const touchOnly = () => window.matchMedia("(hover: none) and (pointer: coarse)").matches;
 // Modo de colocación: el siguiente toque en la página crea una nota anclada,
 // o ancla la nota `targetId` si se indica.
 function setStickyPlacement(on, targetId = null) {
@@ -7563,7 +7565,11 @@ function setStickyPlacement(on, targetId = null) {
   placementTargetId = stickyPlacement ? targetId : null;
   document.body.classList.toggle("sticky-placing", stickyPlacement);
   $("stickyNoteBtn")?.setAttribute("aria-pressed", String(stickyPlacement));
-  if (stickyPlacement) toast(targetId ? "Toca el punto de la página donde anclar la nota · Esc para cancelar" : "Toca la página donde quieras la nota · Esc para cancelar");
+  if (stickyPlacement) {
+    const guide = targetId ? "Toca el punto de la página donde anclar la nota" : "Toca la página donde quieras la nota";
+    if (touchOnly()) toast(guide, 6000, { label: "Cancelar", run: () => setStickyPlacement(false) });
+    else toast(`${guide} · Esc para cancelar`, 3200);
+  } else if ($("toast").classList.contains("has-action") && /^Toca (el punto|la página) /.test($("toast").textContent)) $("toast").classList.remove("show", "has-action");
 }
 function newNoteMark(page, fields = {}) {
   return {
@@ -15971,11 +15977,12 @@ async function openCapture({ append = false, toBoard = false } = {}) {
   hideAnnotationActions();
   captureAppend = append && captureAreas().length > 0;
   captureToBoard = toBoard;
+  const cancelHint = touchOnly() ? "toca sin arrastrar para cancelar" : "Esc para cancelar";
   $("captureOverlay").querySelector(".capture-guide").textContent = toBoard
-    ? "Arrastra sobre una zona del PDF para pegarla en la pizarra · Esc para cancelar"
+    ? `Arrastra sobre una zona del PDF para pegarla en la pizarra · ${cancelHint}`
     : captureAppend
-    ? `Arrastra sobre otra zona para añadirla (área ${captureAreas().length + 1}) · Esc para cancelar`
-    : "Arrastra sobre una fórmula, tabla o párrafo para recortarlo · Esc para cancelar";
+    ? `Arrastra sobre otra zona para añadirla (área ${captureAreas().length + 1}) · ${cancelHint}`
+    : `Arrastra sobre una fórmula, tabla o párrafo para recortarlo · ${cancelHint}`;
   $("captureOverlay").classList.add("show");
   $("captureOverlay").setAttribute("aria-hidden", "false");
 }
@@ -20429,6 +20436,7 @@ $("captureOverlay").addEventListener("pointerup", (e) => {
   if (!captureStart) return;
   const start = captureStart;
   captureStart = null;
+  if (e.pointerType === "touch" && Math.hypot(e.clientX - start.x, e.clientY - start.y) < 8) return closeCapture();
   cropPdfCapture(start, { x: e.clientX, y: e.clientY });
 });
 document
