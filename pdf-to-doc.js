@@ -1,19 +1,19 @@
-// ---- Conversor de PDF a documento editable (.paperdoc) ----
-// Se carga bajo demanda solo cuando el usuario pulsa «Editar como documento».
-// No usa servidor ni envía datos fuera del dispositivo.
+// ---- De PDF a documento editable (.paperdoc) ----
+// Solo se carga al pulsar «Editar como documento». Trabaja en este dispositivo,
+// sin servidor, y nunca escribe en el PDF: recibe el documento abierto con
+// pdf.js y devuelve { doc, images, stats }.
 //
-// Orden de prioridades:
-//   1. Todo el texto en orden de lectura (1 o 2 columnas), párrafos unidos
-//      entre líneas y entre páginas, palabras partidas con guion recompuestas.
-//   2. Títulos (H1/H2/H3), negrita, cursiva, enlaces, listas con viñetas y
-//      listas numeradas.
-//   3. Imágenes en su sitio.
-//   4. Tablas, solo cuando se reconocen con seguridad (ante la duda, texto en
-//      orden sin perder datos).
-//   - Cabeceras, pies y números de página repetidos se quitan solo si se
-//     repiten de verdad.
-//   - Dibujos vectoriales y fórmulas complejas se capturan como imagen de esa
-//     zona para no perder contenido.
+// Cada página pasa por estos pasos:
+//   1. readPage: trozos de texto con su sitio, imágenes, líneas y dibujos
+//   2. repeatedLines: cabeceras, pies y números de página que se repiten
+//   3. tablas con bordes, dibujos y fórmulas (los dos últimos entran como imagen)
+//   4. splitColumns: orden de lectura
+//   5. buildBlocks: títulos, listas, párrafos, código
+//   6. mergeGroups: lo que sigue en la columna o en la página siguiente
+//
+// Regla general: ante la duda, el texto se queda como texto. Todo trozo que
+// entra en una página sale en el documento, salvo las cabeceras repetidas y lo
+// que se ve dentro de una imagen (que lo lleva además en su descripción).
 import { randomId, safeLink, sanitizeDoc } from "./doc-format.js?v=1";
 
 export class ConversionCancelledError extends Error {
@@ -22,2328 +22,1333 @@ export class ConversionCancelledError extends Error {
     this.name = "ConversionCancelledError";
   }
 }
+// El PDF no tiene texto que convertir (escaneado): no se crea un documento vacío.
+export class NoTextError extends Error {
+  constructor() {
+    super("Este PDF no tiene texto que se pueda editar");
+    this.name = "NoTextError";
+  }
+}
 
-// Códigos de operaciones de pdf.js 4.10.38 como respaldo si no se pasan por parámetro.
-const DEFAULT_OPS = {
-  save: 10,
-  restore: 11,
-  transform: 12,
-  moveTo: 13,
-  lineTo: 14,
-  curveTo: 15,
-  curveTo2: 16,
-  curveTo3: 17,
-  closePath: 18,
-  rectangle: 19,
-  stroke: 20,
-  closeStroke: 21,
-  fill: 22,
-  eoFill: 23,
-  fillStroke: 24,
-  eoFillStroke: 25,
-  closeFillStroke: 26,
-  closeEOFillStroke: 27,
-  endPath: 28,
-  setFont: 37,
-  setStrokeGray: 56,
-  setFillGray: 57,
-  setStrokeRGBColor: 58,
-  setFillRGBColor: 59,
-  setStrokeCMYKColor: 60,
-  setFillCMYKColor: 61,
-  paintImageMaskXObject: 83,
-  paintImageMaskXObjectGroup: 84,
-  paintImageXObject: 85,
-  paintInlineImageXObject: 86,
-  paintImageXObjectRepeat: 88,
-  constructPath: 91,
+// Operaciones de pdf.js 4.10.38 que interesan aquí.
+const OP = {
+  save: 10, restore: 11, transform: 12, moveTo: 13, lineTo: 14, curveTo: 15, curveTo2: 16, curveTo3: 17, closePath: 18, rectangle: 19,
+  stroke: 20, closeStroke: 21, fill: 22, eoFill: 23, fillStroke: 24, eoFillStroke: 25, closeFillStroke: 26, closeEOFillStroke: 27, endPath: 28, clip: 29, eoClip: 30,
+  setStrokeColorN: 53, setFillColorN: 55, setStrokeRGBColor: 58, setFillRGBColor: 59, shadingFill: 62,
+  formBegin: 74, formEnd: 75, groupBegin: 76, groupEnd: 77, annotationBegin: 80, annotationEnd: 81,
+  imageMask: 83, imageMaskGroup: 84, image: 85, inlineImage: 86, inlineImageGroup: 87, imageRepeat: 88, imageMaskRepeat: 89, constructPath: 91,
 };
+const STROKES = new Set([OP.stroke, OP.closeStroke, OP.fillStroke, OP.eoFillStroke, OP.closeFillStroke, OP.closeEOFillStroke]);
+const FILLS = new Set([OP.fill, OP.eoFill, OP.fillStroke, OP.eoFillStroke, OP.closeFillStroke, OP.closeEOFillStroke]);
+const MAX_SHAPES = 20000;
 
-// ---- Utilidades geométricas ----
-
-function mulMat(m1, m2) {
-  return [
-    m1[0] * m2[0] + m1[2] * m2[1],
-    m1[1] * m2[0] + m1[3] * m2[1],
-    m1[0] * m2[2] + m1[2] * m2[3],
-    m1[1] * m2[2] + m1[3] * m2[3],
-    m1[0] * m2[4] + m1[2] * m2[5] + m1[4],
-    m1[1] * m2[4] + m1[3] * m2[5] + m1[5],
-  ];
-}
-
-function applyMat(m, x, y) {
-  return [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
-}
-
-function normalizeRect(x1, y1, x2, y2) {
-  const left = Math.min(x1, x2);
-  const right = Math.max(x1, x2);
-  const top = Math.min(y1, y2);
-  const bottom = Math.max(y1, y2);
-  return { left, top, right, bottom, width: right - left, height: bottom - top };
-}
-
-function transformBox(m, x1, y1, x2, y2) {
-  const pts = [
-    applyMat(m, x1, y1),
-    applyMat(m, x2, y1),
-    applyMat(m, x2, y2),
-    applyMat(m, x1, y2),
-  ];
-  let left = Infinity,
-    top = Infinity,
-    right = -Infinity,
-    bottom = -Infinity;
-  for (const [x, y] of pts) {
+// ---- Geometría ----
+const multiply = (a, b) => [a[0] * b[0] + a[2] * b[1], a[1] * b[0] + a[3] * b[1], a[0] * b[2] + a[2] * b[3], a[1] * b[2] + a[3] * b[3], a[0] * b[4] + a[2] * b[5] + a[4], a[1] * b[4] + a[3] * b[5] + a[5]];
+const apply = (m, x, y) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
+const box = (left, top, right, bottom) => ({ left, top, right, bottom, width: right - left, height: bottom - top });
+function boxOf(points) {
+  let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+  for (const [x, y] of points) {
     if (x < left) left = x;
     if (x > right) right = x;
     if (y < top) top = y;
     if (y > bottom) bottom = y;
   }
-  return { left, top, right, bottom, width: right - left, height: bottom - top };
+  return box(left, top, right, bottom);
 }
-
-function rectsOverlap(a, b, pad = 0) {
-  return a.left - pad <= b.right && a.right + pad >= b.left && a.top - pad <= b.bottom && a.bottom + pad >= b.top;
-}
-
-function overlapArea(a, b) {
-  const w = Math.min(a.right, b.right) - Math.max(a.left, b.left);
-  const h = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
-  return w > 0 && h > 0 ? w * h : 0;
-}
-
-function clampRect(rect, width, height) {
-  const left = Math.max(0, Math.min(width, rect.left));
-  const top = Math.max(0, Math.min(height, rect.top));
-  const right = Math.max(left, Math.min(width, rect.right));
-  const bottom = Math.max(top, Math.min(height, rect.bottom));
-  return { left, top, right, bottom, width: right - left, height: bottom - top };
-}
-
-// ---- Limpieza de texto y clasificación tipográfica ----
-
-const LIGATURES = [
-  [/\uFB00/g, "ff"],
-  [/\uFB01/g, "fi"],
-  [/\uFB02/g, "fl"],
-  [/\uFB03/g, "ffi"],
-  [/\uFB04/g, "ffl"],
-  [/\u00A0/g, " "],
-];
-
-export function cleanPdfText(str) {
-  let out = String(str || "");
-  for (const [re, rep] of LIGATURES) out = out.replace(re, rep);
-  // Eliminar caracteres de control invisibles salvo salto/tab/guion blando.
-  out = out.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\uFEFF]/g, "");
-  return out.normalize("NFC");
-}
-
-export function classifyFont(fontName = "", style = null, fontObj = null) {
-  const rawName = String(fontObj?.name || fontName || "");
-  const cleanName = rawName.replace(/^[A-Z]{6}\+/, "");
-  const bold =
-    Boolean(fontObj?.bold || fontObj?.black) ||
-    /(?:bold|black|heavy|semibold|demibold|extrabold|ultrabold|cmbx|cmmib|(?:[-+,_])(?:bd|bx)(?:$|[-+,_\d]))/i.test(cleanName);
-  const italic =
-    Boolean(fontObj?.italic) ||
-    /(?:italic|oblique|slanted|cursiv|cmti|cmmi|cmsl|(?:[-+,_])(?:it|ob|sl)(?:$|[-+,_\d]))/i.test(cleanName);
-  const mono =
-    Boolean(fontObj?.isMonospace) ||
-    style?.fontFamily === "monospace" ||
-    /(?:mono|courier|consolas|menlo|inconsolata|cmtt|fira\s*code|jetbrains|cascadia|fixed)/i.test(cleanName);
-  const math = /(?:cmmi|cmsy|cmex|msam|msbm|cambriamath|stix|symbol|mtex|euclid|math|katex_math|katex_size|katex_ams)/i.test(cleanName);
-  return { name: cleanName, bold, italic, mono, math };
-}
-
-function isNearWhite(color) {
-  if (!color) return false;
-  return color[0] > 0.96 && color[1] > 0.96 && color[2] > 0.96;
-}
-
-// ---- Extracción de primitivas visuales desde la lista de operadores ----
-
-export function extractPageVisuals(opList, viewportTransform, pageWidth, pageHeight, OPS = DEFAULT_OPS) {
-  const images = [];
-  const hLines = [];
-  const vLines = [];
-  const shadedRects = [];
-  const vectorPrimitives = [];
-  const fonts = new Set();
-  let hasFullPageImage = false;
-
-  if (!opList?.fnArray?.length) {
-    return { images, hLines, vLines, shadedRects, vectorPrimitives, fonts, hasFullPageImage };
+const unitBox = (m) => boxOf([apply(m, 0, 0), apply(m, 1, 0), apply(m, 1, 1), apply(m, 0, 1)]);
+function union(boxes) {
+  let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+  for (const b of boxes) {
+    if (b.left < left) left = b.left;
+    if (b.right > right) right = b.right;
+    if (b.top < top) top = b.top;
+    if (b.bottom > bottom) bottom = b.bottom;
   }
+  return box(left, top, right, bottom);
+}
+const intersect = (a, b) => {
+  const left = Math.max(a.left, b.left), top = Math.max(a.top, b.top);
+  return box(left, top, Math.max(left, Math.min(a.right, b.right)), Math.max(top, Math.min(a.bottom, b.bottom)));
+};
+const grow = (b, by) => box(b.left - by, b.top - by, b.right + by, b.bottom + by);
+const touches = (a, b, pad = 0) => a.left - pad <= b.right && a.right + pad >= b.left && a.top - pad <= b.bottom && a.bottom + pad >= b.top;
+const area = (b) => b.width * b.height;
+const overlap = (a, b) => (touches(a, b) ? area(intersect(a, b)) : 0);
+const middle = (b) => (b.top + b.bottom) / 2;
+const center = (b) => (b.left + b.right) / 2;
+const centerIn = (b, zone) => center(b) >= zone.left && center(b) <= zone.right && middle(b) >= zone.top && middle(b) <= zone.bottom;
+const median = (values, fallback) => (values.length ? [...values].sort((a, b) => a - b)[values.length >> 1] : fallback);
 
-  let ctm = [1, 0, 0, 1, 0, 0];
-  let fillColor = [0, 0, 0];
-  let strokeColor = [0, 0, 0];
+// Junta las cajas que están cerca. Usa una cuadrícula: un plano con miles de
+// trazos cuesta lo mismo que uno con diez.
+function cluster(boxes, pad) {
+  if (!boxes.length) return [];
+  const all = union(boxes);
+  const cell = Math.max(pad, 1);
+  const columns = Math.ceil(all.width / cell) + 3;
+  const owner = new Map(); // casilla → caja que la ocupó primero
+  const parent = boxes.map((_, index) => index);
+  const find = (i) => {
+    while (parent[i] !== i) i = parent[i] = parent[parent[i]];
+    return i;
+  };
+  boxes.forEach((b, index) => {
+    const x0 = Math.floor((b.left - all.left) / cell), x1 = Math.floor((b.right - all.left) / cell);
+    const y0 = Math.floor((b.top - all.top) / cell), y1 = Math.floor((b.bottom - all.top) / cell);
+    for (let y = y0; y <= y1; y++)
+      for (let x = x0; x <= x1; x++) {
+        const at = y * columns + x;
+        if (owner.has(at)) parent[find(index)] = find(owner.get(at));
+        else owner.set(at, index);
+      }
+  });
+  for (const [at, index] of owner)
+    for (const next of [at + 1, at + columns - 1, at + columns, at + columns + 1]) if (owner.has(next)) parent[find(index)] = find(owner.get(next));
+  const groups = new Map();
+  boxes.forEach((b, index) => {
+    const root = find(index);
+    if (!groups.has(root)) groups.set(root, []);
+    groups.get(root).push(b);
+  });
+  return [...groups.values()];
+}
+
+// ---- Texto y letra ----
+const LIGATURES = { "ﬀ": "ff", "ﬁ": "fi", "ﬂ": "fl", "ﬃ": "ffi", "ﬄ": "ffl", "ﬅ": "st", "ﬆ": "st" };
+export function cleanPdfText(value) {
+  return String(value || "")
+    .replace(/[ﬀ-ﬆ]/g, (char) => LIGATURES[char])
+    .replace(/[  -  \t\n\r]/g, " ")
+    .replace(/[\u0000-\u001F\u007F-\u009F​﻿￾￿]/g, "")
+    .normalize("NFC");
+}
+export function fontTraits(name = "", style = null, font = null) {
+  const face = String(font?.name || name).replace(/^[A-Z]{6}\+/, "");
+  return {
+    bold: Boolean(font?.bold || font?.black) || /bold|black|heavy|demi|cmbx|[-+,_](bd|bx)(?=$|[-+,_\d])/i.test(face),
+    italic: Boolean(font?.italic) || /italic|oblique|slanted|cmti|cmsl|cmmi|[-+,_](it|sl)(?=$|[-+,_\d])/i.test(face),
+    mono: Boolean(font?.isMonospace) || style?.fontFamily === "monospace" || /mono(?!type|tone)|courier|consolas|menlo|cmtt|cascadia|firacode/i.test(face),
+    math: /cmmi|cmsy|cmex|msam|msbm|cambriamath|stix.*math|katex_|mathjax|xits|euclid/i.test(face),
+  };
+}
+const SUPERSCRIPT = { 0: "⁰", 1: "¹", 2: "²", 3: "³", 4: "⁴", 5: "⁵", 6: "⁶", 7: "⁷", 8: "⁸", 9: "⁹", "+": "⁺", "-": "⁻", "−": "⁻", "=": "⁼", "(": "⁽", ")": "⁾", n: "ⁿ", i: "ⁱ" };
+const SUBSCRIPT = { 0: "₀", 1: "₁", 2: "₂", 3: "₃", 4: "₄", 5: "₅", 6: "₆", 7: "₇", 8: "₈", 9: "₉", "+": "₊", "-": "₋", "−": "₋", "=": "₌", "(": "₍", ")": "₎" };
+// «10⁶» no puede acabar siendo «106»: el formato no tiene exponentes, pero
+// Unicode sí. Lo que no exista como exponente se deja como texto normal.
+function shifted(text, table) {
+  const signs = [...text.trim()];
+  return signs.length && signs.every((char) => table[char]) ? signs.map((char) => table[char]).join("") : text;
+}
+
+// ---- 1. Lectura de una página ----
+// Imágenes, líneas, manchas, viñetas dibujadas y trazos, en puntos y con el
+// origen arriba a la izquierda.
+export function readShapes(list, viewport) {
+  const out = { images: [], rows: [], columns: [], fills: [], dots: [], shapes: [], pageImage: false };
+  if (!list?.fnArray) return out;
+  const page = box(0, 0, viewport.width, viewport.height);
+  const wide = (b) => b.width > page.width * 0.94 && b.height > page.height * 0.94;
+  // whiteFill y whiteStroke: lo pintado de blanco no se ve.
+  let state = { ctm: viewport.transform, clip: page, whiteFill: false, whiteStroke: false };
   const stack = [];
-  let pendingPath = null;
-
-  const isStrokeOp = (fn) => fn === OPS.stroke || fn === OPS.closeStroke || fn === OPS.fillStroke || fn === OPS.eoFillStroke || fn === OPS.closeFillStroke || fn === OPS.closeEOFillStroke;
-  const isFillOp = (fn) => fn === OPS.fill || fn === OPS.eoFill || fn === OPS.fillStroke || fn === OPS.eoFillStroke || fn === OPS.closeFillStroke || fn === OPS.closeEOFillStroke;
-
-  const recordPath = (path, doStroke, doFill) => {
-    if (!path || (!doStroke && !doFill)) return;
-    const strokeVisible = doStroke && !isNearWhite(strokeColor);
-    const fillVisible = doFill && !isNearWhite(fillColor);
-    if (!strokeVisible && !fillVisible) return;
-
-    const fullMat = mulMat(viewportTransform, ctm);
-    const { ops, coords } = path;
-    let idx = 0;
-    let cx = 0,
-      cy = 0,
-      sx = 0,
-      sy = 0;
-    let hasCurve = false;
-    let nonAxisSegments = 0;
-    let segCount = 0;
-    let minX = Infinity,
-      minY = Infinity,
-      maxX = -Infinity,
-      maxY = -Infinity;
-    const addPt = (x, y) => {
-      if (x < minX) minX = x;
-      if (x > maxX) maxX = x;
-      if (y < minY) minY = y;
-      if (y > maxY) maxY = y;
-    };
-
-    const rectBoxes = [];
-    const localSegments = [];
-
-    for (let i = 0; i < ops.length; i++) {
-      const op = ops[i];
-      if (op === OPS.moveTo) {
-        cx = coords[idx++];
-        cy = coords[idx++];
-        sx = cx;
-        sy = cy;
-        const [vx, vy] = applyMat(fullMat, cx, cy);
-        addPt(vx, vy);
-      } else if (op === OPS.lineTo) {
-        const nx = coords[idx++];
-        const ny = coords[idx++];
-        const [vx1, vy1] = applyMat(fullMat, cx, cy);
-        const [vx2, vy2] = applyMat(fullMat, nx, ny);
-        addPt(vx1, vy1);
-        addPt(vx2, vy2);
-        localSegments.push([vx1, vy1, vx2, vy2]);
-        segCount++;
-        if (Math.abs(vx2 - vx1) > 1.5 && Math.abs(vy2 - vy1) > 1.5) nonAxisSegments++;
-        cx = nx;
-        cy = ny;
-      } else if (op === OPS.curveTo) {
-        const x1 = coords[idx++],
-          y1 = coords[idx++],
-          x2 = coords[idx++],
-          y2 = coords[idx++],
-          x3 = coords[idx++],
-          y3 = coords[idx++];
-        for (const [px, py] of [
-          [cx, cy],
-          [x1, y1],
-          [x2, y2],
-          [x3, y3],
-        ]) {
-          const [vx, vy] = applyMat(fullMat, px, py);
-          addPt(vx, vy);
-        }
-        hasCurve = true;
-        segCount++;
-        cx = x3;
-        cy = y3;
-      } else if (op === OPS.curveTo2 || op === OPS.curveTo3) {
-        const x1 = coords[idx++],
-          y1 = coords[idx++],
-          x2 = coords[idx++],
-          y2 = coords[idx++];
-        for (const [px, py] of [
-          [cx, cy],
-          [x1, y1],
-          [x2, y2],
-        ]) {
-          const [vx, vy] = applyMat(fullMat, px, py);
-          addPt(vx, vy);
-        }
-        hasCurve = true;
-        segCount++;
-        cx = x2;
-        cy = y2;
-      } else if (op === OPS.closePath) {
-        if (Math.hypot(cx - sx, cy - sy) > 0.5) {
-          const [vx1, vy1] = applyMat(fullMat, cx, cy);
-          const [vx2, vy2] = applyMat(fullMat, sx, sy);
-          localSegments.push([vx1, vy1, vx2, vy2]);
-          segCount++;
-          if (Math.abs(vx2 - vx1) > 1.5 && Math.abs(vy2 - vy1) > 1.5) nonAxisSegments++;
-        }
-        cx = sx;
-        cy = sy;
-      } else if (op === OPS.rectangle) {
-        const rx = coords[idx++],
-          ry = coords[idx++],
-          rw = coords[idx++],
-          rh = coords[idx++];
-        const box = transformBox(fullMat, rx, ry, rx + rw, ry + rh);
-        addPt(box.left, box.top);
-        addPt(box.right, box.bottom);
-        rectBoxes.push(box);
-        segCount += 4;
-      }
-    }
-
-    if (!Number.isFinite(minX)) return;
-    const box = clampRect({ left: minX, top: minY, right: maxX, bottom: maxY, width: maxX - minX, height: maxY - minY }, pageWidth, pageHeight);
-    if (box.width < 0.5 && box.height < 0.5) return;
-
-    // Ignorar el fondo blanco o el marco completo de toda la página.
-    if (box.width > pageWidth * 0.94 && box.height > pageHeight * 0.94) return;
-
-    // Rectángulos finos pintados como relleno → líneas horizontales o verticales (típico en Chrome/Word para bordes de tabla).
-    if (rectBoxes.length && !hasCurve && !localSegments.length) {
-      for (const rb of rectBoxes) {
-        const c = clampRect(rb, pageWidth, pageHeight);
-        if (c.width > pageWidth * 0.94 && c.height > pageHeight * 0.94) continue;
-        if (c.height <= 4 && c.width >= 10) {
-          hLines.push({ x1: c.left, x2: c.right, y: (c.top + c.bottom) / 2, thickness: c.height });
-        } else if (c.width <= 4 && c.height >= 10) {
-          vLines.push({ x: (c.left + c.right) / 2, y1: c.top, y2: c.bottom, thickness: c.width });
-        } else {
-          if (strokeVisible && c.width >= 10 && c.height >= 10) {
-            hLines.push({ x1: c.left, x2: c.right, y: c.top, thickness: 1 });
-            hLines.push({ x1: c.left, x2: c.right, y: c.bottom, thickness: 1 });
-            vLines.push({ x: c.left, y1: c.top, y2: c.bottom, thickness: 1 });
-            vLines.push({ x: c.right, y1: c.top, y2: c.bottom, thickness: 1 });
+  let path = null;
+  let clipping = false;
+  const white = (args) => args[0] > 245 && args[1] > 245 && args[2] > 245;
+  const addImage = (matrix) => {
+    const b = intersect(unitBox(matrix), state.clip);
+    if (b.width > page.width * 0.85 && b.height > page.height * 0.85) out.pageImage = true;
+    if (b.width < 20 || b.height < 20 || out.images.length >= 400) return;
+    // Imagen y máscara en el mismo sitio cuentan una vez.
+    if (!out.images.some((other) => Math.abs(other.left - b.left) + Math.abs(other.top - b.top) + Math.abs(other.right - b.right) + Math.abs(other.bottom - b.bottom) < 8)) out.images.push(b);
+  };
+  const addPath = (stroked, filled) => {
+    stroked &&= !state.whiteStroke;
+    filled &&= !state.whiteFill;
+    if (!stroked && !filled) return;
+    for (const part of path) {
+      const b = intersect(part.box, state.clip);
+      if ((b.width < 0.3 && b.height < 0.3) || wide(b)) continue;
+      if ((part.box.width > 0.5 && b.width === 0) || (part.box.height > 0.5 && b.height === 0)) continue;
+      if (part.straight) {
+        // Una línea puede ser un trazo o un rectángulo muy fino relleno.
+        const row = (y) => out.rows.push({ left: b.left, right: b.right, y });
+        const column = (x) => out.columns.push({ top: b.top, bottom: b.bottom, x });
+        if (b.height <= 3.5 && b.width >= 8) row(middle(b));
+        else if (b.width <= 3.5 && b.height >= 6) column(center(b));
+        else if (part.closed && b.width >= 10 && b.height >= 6) {
+          if (stroked) {
+            row(b.top);
+            row(b.bottom);
+            column(b.left);
+            column(b.right);
           }
-          if (fillVisible && c.width >= 12 && c.height >= 8) {
-            shadedRects.push(c);
-          }
-          if ((strokeVisible || fillVisible) && c.width >= 14 && c.height >= 14) {
-            vectorPrimitives.push({ ...c, hasCurve: false, nonAxis: false, opCount: 4, isRect: true });
-          }
+          if (filled) out.fills.push(b);
         }
       }
-      return;
-    }
-
-    // Segmentos rectos horizontales o verticales.
-    if (!hasCurve && localSegments.length && nonAxisSegments === 0) {
-      for (const [x1, y1, x2, y2] of localSegments) {
-        const dx = Math.abs(x2 - x1);
-        const dy = Math.abs(y2 - y1);
-        if (dy <= 2 && dx >= 10) {
-          hLines.push({ x1: Math.min(x1, x2), x2: Math.max(x1, x2), y: (y1 + y2) / 2, thickness: 1 });
-        } else if (dx <= 2 && dy >= 10) {
-          vLines.push({ x: (x1 + x2) / 2, y1: Math.min(y1, y2), y2: Math.max(y1, y2), thickness: 1 });
-        }
-      }
-      if (fillVisible && box.width >= 12 && box.height >= 8) {
-        shadedRects.push(box);
-      }
-      // Un trazo relleno de varios segmentos (p. ej. caja de diagrama) cuenta como primitiva.
-      if (localSegments.length >= 3 && box.width >= 16 && box.height >= 14) {
-        vectorPrimitives.push({ ...box, hasCurve: false, nonAxis: false, opCount: segCount, isRect: localSegments.length === 4 });
-      }
-      return;
-    }
-
-    // Trazos con curvas o diagonales (gráficos, diagramas, flechas, ilustraciones).
-    if (box.width >= 4 || box.height >= 4) {
-      vectorPrimitives.push({
-        ...box,
-        hasCurve,
-        nonAxis: nonAxisSegments > 0,
-        opCount: segCount,
-        isRect: false,
-      });
+      if (b.width >= 1.2 && b.width <= 8 && Math.abs(b.width - b.height) <= 1.2 && out.dots.length < 2000) out.dots.push(b);
+      if (((b.width > 3.5 && b.height > 3.5) || !part.straight) && out.shapes.length < MAX_SHAPES) out.shapes.push({ ...b, plain: part.straight, segments: part.segments });
     }
   };
-
-  for (let i = 0; i < opList.fnArray.length; i++) {
-    const fn = opList.fnArray[i];
-    const args = opList.argsArray[i];
-
-    if (fn === OPS.save) {
-      stack.push({ ctm: [...ctm], fillColor: [...fillColor], strokeColor: [...strokeColor] });
-    } else if (fn === OPS.restore) {
-      const prev = stack.pop();
-      if (prev) {
-        ctm = prev.ctm;
-        fillColor = prev.fillColor;
-        strokeColor = prev.strokeColor;
-      }
-      pendingPath = null;
-    } else if (fn === OPS.transform) {
-      ctm = mulMat(ctm, args);
-    } else if (fn === OPS.setFont && args?.[0]) {
-      fonts.add(args[0]);
-    } else if (fn === OPS.setFillGray && args) {
-      const g = Number(args[0]);
-      fillColor = [g, g, g];
-    } else if (fn === OPS.setStrokeGray && args) {
-      const g = Number(args[0]);
-      strokeColor = [g, g, g];
-    } else if (fn === OPS.setFillRGBColor && args) {
-      const scale = Math.max(args[0], args[1], args[2]) > 1 ? 255 : 1;
-      fillColor = [args[0] / scale, args[1] / scale, args[2] / scale];
-    } else if (fn === OPS.setStrokeRGBColor && args) {
-      const scale = Math.max(args[0], args[1], args[2]) > 1 ? 255 : 1;
-      strokeColor = [args[0] / scale, args[1] / scale, args[2] / scale];
-    } else if (fn === OPS.setFillCMYKColor && args) {
-      const [c, m, y, k] = args;
-      fillColor = [(1 - c) * (1 - k), (1 - m) * (1 - k), (1 - y) * (1 - k)];
-    } else if (fn === OPS.setStrokeCMYKColor && args) {
-      const [c, m, y, k] = args;
-      strokeColor = [(1 - c) * (1 - k), (1 - m) * (1 - k), (1 - y) * (1 - k)];
-    } else if (fn === OPS.constructPath && args) {
-      pendingPath = { ops: args[0] || [], coords: args[1] || [] };
-    } else if (isStrokeOp(fn) || isFillOp(fn)) {
-      recordPath(pendingPath, isStrokeOp(fn), isFillOp(fn));
-      pendingPath = null;
-    } else if (fn === OPS.endPath) {
-      pendingPath = null;
-    } else if (
-      fn === OPS.paintImageXObject ||
-      fn === OPS.paintInlineImageXObject ||
-      fn === OPS.paintImageXObjectRepeat ||
-      fn === OPS.paintImageMaskXObject
-    ) {
-      const fullMat = mulMat(viewportTransform, ctm);
-      const box = clampRect(transformBox(fullMat, 0, 0, 1, 1), pageWidth, pageHeight);
-      if (box.width > pageWidth * 0.85 && box.height > pageHeight * 0.85) {
-        hasFullPageImage = true;
-      }
-      // Ignorar píxeles espaciadores diminutos o fondos que tapan toda la hoja.
-      if (box.width >= 24 && box.height >= 24 && !(box.width > pageWidth * 0.94 && box.height > pageHeight * 0.94)) {
-        // Evitar duplicados exactos (p. ej. máscara + imagen en la misma caja).
-        const dup = images.some((other) => Math.abs(other.left - box.left) < 3 && Math.abs(other.top - box.top) < 3 && Math.abs(other.right - box.right) < 3 && Math.abs(other.bottom - box.bottom) < 3);
-        if (!dup) images.push({ ...box, area: box.width * box.height });
+  const readPath = ([ops, coords]) => {
+    const parts = [];
+    let points = [], start = null, last = null, bent = false, closed = false, segments = 0, i = 0;
+    const flush = () => {
+      if (points.length > 1) parts.push({ box: boxOf(points), straight: !bent, closed: closed || Math.hypot(last[0] - start[0], last[1] - start[1]) < 1, segments });
+      points = [];
+      bent = closed = false;
+      segments = 0;
+    };
+    const to = (x, y) => {
+      const next = apply(state.ctm, x, y);
+      points.push(next);
+      return next;
+    };
+    for (const op of ops) {
+      if (op === OP.moveTo) {
+        flush();
+        start = last = to(coords[i++], coords[i++]);
+      } else if (op === OP.lineTo) {
+        const next = to(coords[i++], coords[i++]);
+        if (last && Math.abs(next[0] - last[0]) > 1 && Math.abs(next[1] - last[1]) > 1) bent = true;
+        last = next;
+        start ||= next;
+        segments++;
+      } else if (op === OP.curveTo || op === OP.curveTo2 || op === OP.curveTo3) {
+        for (let k = op === OP.curveTo ? 3 : 2; k > 0; k--) last = to(coords[i++], coords[i++]);
+        start ||= last;
+        bent = true;
+        segments++;
+      } else if (op === OP.closePath) {
+        closed = true;
+        last = start;
+      } else if (op === OP.rectangle) {
+        flush();
+        const [x, y, w, h] = [coords[i++], coords[i++], coords[i++], coords[i++]];
+        const corners = [apply(state.ctm, x, y), apply(state.ctm, x + w, y), apply(state.ctm, x + w, y + h), apply(state.ctm, x, y + h)];
+        const turned = Math.abs(corners[1][0] - corners[0][0]) > 1 && Math.abs(corners[1][1] - corners[0][1]) > 1;
+        parts.push({ box: boxOf(corners), straight: !turned, closed: true, segments: 4 });
       }
     }
+    flush();
+    return parts;
+  };
+  const push = () => stack.push({ ...state });
+  const pop = () => stack.length && (state = stack.pop());
+  for (let index = 0; index < list.fnArray.length; index++) {
+    const fn = list.fnArray[index];
+    const args = list.argsArray[index];
+    if (fn === OP.save || fn === OP.groupBegin) push();
+    else if (fn === OP.restore || fn === OP.groupEnd || fn === OP.formEnd) pop();
+    else if (fn === OP.transform) state.ctm = multiply(state.ctm, args);
+    else if (fn === OP.formBegin) {
+      push();
+      if (args?.[0]) state.ctm = multiply(state.ctm, args[0]);
+      if (args?.[1]) {
+        const [x0, y0, x1, y1] = args[1];
+        state.clip = intersect(state.clip, boxOf([apply(state.ctm, x0, y0), apply(state.ctm, x1, y0), apply(state.ctm, x1, y1), apply(state.ctm, x0, y1)]));
+      }
+    } else if (fn === OP.annotationBegin) {
+      // Las anotaciones no son contenido del PDF: se saltan enteras.
+      while (index < list.fnArray.length && list.fnArray[index] !== OP.annotationEnd) index++;
+    } else if (fn === OP.setFillRGBColor) state.whiteFill = white(args);
+    else if (fn === OP.setStrokeRGBColor) state.whiteStroke = white(args);
+    else if (fn === OP.setFillColorN) state.whiteFill = false;
+    else if (fn === OP.setStrokeColorN) state.whiteStroke = false;
+    else if (fn === OP.constructPath) path = [...(path || []), ...readPath(args)];
+    else if (fn === OP.clip || fn === OP.eoClip) clipping = true;
+    else if (fn === OP.endPath || STROKES.has(fn) || FILLS.has(fn)) {
+      if (path?.length) {
+        if (fn !== OP.endPath) addPath(STROKES.has(fn), FILLS.has(fn));
+        if (clipping) state.clip = intersect(state.clip, union(path.map((part) => part.box)));
+      }
+      path = null;
+      clipping = false;
+    } else if (fn === OP.shadingFill) {
+      if (!wide(state.clip) && state.clip.width > 4 && state.clip.height > 4) out.shapes.push({ ...state.clip, plain: true, segments: 4 });
+    } else if (fn === OP.image || fn === OP.inlineImage || fn === OP.imageMask) addImage(state.ctm);
+    else if (fn === OP.imageRepeat || fn === OP.imageMaskRepeat) {
+      const [sx, kx, ky, sy, at] = fn === OP.imageRepeat ? [args[1], 0, 0, args[2], args[3]] : [args[1], args[2], args[3], args[4], args[5]];
+      for (let k = 0; k < (at?.length || 0); k += 2) addImage(multiply(state.ctm, [sx, kx, ky, sy, at[k], at[k + 1]]));
+    } else if (fn === OP.imageMaskGroup || fn === OP.inlineImageGroup) {
+      for (const item of (fn === OP.imageMaskGroup ? args[0] : args[1]) || []) if (item.transform) addImage(multiply(state.ctm, item.transform));
+    }
   }
-
-  return { images, hLines, vLines, shadedRects, vectorPrimitives, fonts, hasFullPageImage };
+  return out;
 }
 
-// ---- Extracción y normalización de fragmentos de texto ----
+// Un trozo de texto que solo en parte es un enlace se corta por los espacios:
+// pdf.js entrega líneas enteras, y sin cortar el enlace abarcaría la línea.
+const charWidth = (char) => (/[iljtfrI.,;:!'|()[\]\s]/.test(char) ? 0.55 : /[mwMW@%]/.test(char) ? 1.5 : /\p{Lu}/u.test(char) ? 1.25 : 1);
+const textWidth = (text) => [...text].reduce((sum, char) => sum + charWidth(char), 0);
+function splitByLinks(run, links) {
+  const hits = links.filter((link) => middle(run) >= link.top - 1 && middle(run) <= link.bottom + 1 && Math.min(run.right, link.right) - Math.max(run.left, link.left) > 1);
+  if (!hits.length) return [run];
+  if (hits.length === 1 && hits[0].left <= run.left + 2 && hits[0].right >= run.right - 2) return [{ ...run, link: hits[0].href }];
+  const total = textWidth(run.text) || 1;
+  const pieces = [];
+  let x = run.left;
+  for (const token of run.text.match(/\s+|\S+/g) || []) {
+    const width = (textWidth(token) / total) * run.width;
+    const link = /\S/.test(token) ? hits.find((hit) => Math.min(hit.right, x + width) - Math.max(hit.left, x) > width / 2)?.href || "" : null;
+    const previous = pieces.at(-1);
+    if (previous && (link === null || previous.link === link)) {
+      previous.text += token;
+      previous.right = x + width;
+    } else pieces.push({ ...run, text: token, left: x, right: x + width, link: link || "" });
+    x += width;
+  }
+  return pieces.map((piece) => ({ ...piece, width: piece.right - piece.left }));
+}
 
-export function extractTextRuns(textContent, fontInfoMap, viewportTransform, pageWidth, pageHeight, links = []) {
-  const items = textContent?.items || [];
-  const styles = textContent?.styles || {};
+export function readRuns(content, traits, transform, page, links = []) {
   const runs = [];
-  let nextId = 1;
-
-  for (const item of items) {
-    if (typeof item?.str !== "string") continue;
-    const raw = cleanPdfText(item.str);
-    if (!raw.trim()) continue;
-
-    const tm = item.transform || [12, 0, 0, 12, 0, 0];
-    const m = mulMat(viewportTransform, tm);
-    const scaleX = Math.hypot(m[0], m[1]);
-    const scaleY = Math.hypot(m[2], m[3]);
-    const size = Math.max(4, scaleY || scaleX || Math.abs(item.height) || 11);
-    const vpScale = Math.hypot(viewportTransform[0], viewportTransform[1]) || 1;
-    const width = Math.max(0.5, Number(item.width) > 0 ? item.width * vpScale : size * 0.48 * raw.length);
-
-    // Texto rotado (vertical / en ángulo), típico en ejes de gráficos o marcas de agua.
-    const rotated = Math.abs(m[1]) > Math.abs(m[0]) * 1.4 && Math.abs(m[1]) > 1;
-    const style = styles[item.fontName] || null;
-    const ascent = typeof style?.ascent === "number" && style.ascent > 0 ? Math.min(1.2, style.ascent) : 0.85;
-    const descent = typeof style?.descent === "number" && style.descent < 0 ? Math.max(-0.4, style.descent) : -0.2;
-
-    const baselineY = m[5];
-    const left = m[4];
-    const right = left + width;
-    const top = baselineY - size * ascent;
-    const bottom = baselineY - size * descent;
-
-    // Ignorar texto completamente fuera de la página visible.
-    if (right < -2 || left > pageWidth + 2 || bottom < -2 || top > pageHeight + 2) continue;
-
-    const fontInfo = fontInfoMap?.get(item.fontName) || classifyFont(item.fontName, style, null);
-    // Cursiva sintética por inclinación en la matriz de texto.
-    const syntheticItalic = !rotated && Math.abs(m[2]) > Math.abs(m[3]) * 0.14;
-
-    // Falsa negrita (texto dibujado dos veces a menos de 1.2 pt de distancia).
-    const trimmed = raw.trim();
-    const prev = runs.at(-1);
-    if (prev && prev.text === trimmed && Math.abs(prev.left - left) < 1.2 && Math.abs(prev.baselineY - baselineY) < 1.2) {
-      prev.bold = true;
+  const seen = new Map();
+  const scale = Math.hypot(transform[0], transform[1]) || 1;
+  for (const item of content?.items || []) {
+    if (typeof item?.str !== "string" || !item.transform) continue;
+    const text = cleanPdfText(item.str);
+    if (!text.trim()) continue;
+    const m = multiply(transform, item.transform);
+    const along = Math.hypot(m[0], m[1]) || 1;
+    const size = Math.max(1, Math.hypot(m[2], m[3]) || along);
+    const width = Math.max(0.5, item.width > 0 ? item.width * scale : size * 0.5 * text.length);
+    // Dirección en la que avanza el texto (u) y hacia abajo de la letra (d).
+    const u = [m[0] / along, m[1] / along];
+    const d = [-m[2] / size, -m[3] / size];
+    const angle = (Math.round((Math.atan2(u[1], u[0]) * 180) / Math.PI) + 360) % 360;
+    const upright = angle < 8 || angle > 352;
+    const style = content.styles?.[item.fontName] || null;
+    const ascent = style?.ascent > 0 ? Math.min(1.1, style.ascent) : 0.85;
+    const descent = style?.descent < 0 ? Math.min(0.35, -style.descent) : 0.2;
+    const at = (a, b) => [m[4] + u[0] * a + d[0] * b, m[5] + u[1] * a + d[1] * b];
+    const bounds = boxOf([at(0, -size * ascent), at(width, -size * ascent), at(width, size * descent), at(0, size * descent)]);
+    // Fuera de la hoja no se ve.
+    if (bounds.right < 0 || bounds.left > page.width || bounds.bottom < 0 || bounds.top > page.height) continue;
+    // El mismo texto dibujado dos veces casi en el mismo sitio es una negrita falsa.
+    const twins = seen.get(text) || [];
+    const twin = twins.find((other) => Math.abs(other.x - m[4]) < size * 0.12 && Math.abs(other.y - m[5]) < size * 0.12);
+    if (twin) {
+      for (const run of twin.pieces) run.bold = true;
       continue;
     }
-
-    // Comprobar si cae dentro de algún enlace externo.
-    const cx = (left + right) / 2;
-    const cy = (top + bottom) / 2;
-    let href = "";
-    for (const link of links) {
-      if (cx >= link.left - 2 && cx <= link.right + 2 && cy >= link.top - 2 && cy <= link.bottom + 2) {
-        href = link.href;
-        break;
-      }
-      const ov = overlapArea({ left, top, right, bottom }, link);
-      if (ov > 0 && ov >= Math.max(1, width * (bottom - top)) * 0.45) {
-        href = link.href;
-        break;
-      }
+    const look = traits.get(item.fontName) || fontTraits(item.fontName, style);
+    const run = { text, ...bounds, base: m[5], size, bold: look.bold, italic: look.italic || (upright && Math.abs(m[2]) > Math.abs(m[3]) * 0.14), mono: look.mono, math: look.math, angle: upright ? 0 : angle, rtl: item.dir === "rtl", link: "" };
+    if (!upright) {
+      // Su sitio en una hoja girada en la que se leería derecho.
+      const left = m[4] * u[0] + m[5] * u[1], base = m[5] * u[0] - m[4] * u[1];
+      run.turned = { ...box(left, base - size * ascent, left + width, base + size * descent), base };
     }
-
-    runs.push({
-      id: nextId++,
-      text: raw,
-      left,
-      top,
-      right,
-      bottom,
-      width,
-      height: bottom - top,
-      baselineY,
-      size,
-      bold: fontInfo.bold,
-      italic: fontInfo.italic || syntheticItalic,
-      mono: fontInfo.mono,
-      math: fontInfo.math,
-      rotated,
-      link: href,
-      hasEOL: Boolean(item.hasEOL),
+    const pieces = upright ? splitByLinks(run, links) : [run];
+    seen.set(text, [...twins, { x: m[4], y: m[5], pieces }]);
+    runs.push(...pieces);
+  }
+  return runs;
+}
+const plainRun = (text, b, size) => ({ text, ...b, base: b.bottom - size * 0.2, size, bold: false, italic: false, mono: false, math: false, angle: 0, link: "" });
+// Texto que Paper Reader ya reconoció con OCR (posiciones de 0 a 1).
+function ocrRuns(saved, page) {
+  const runs = [];
+  for (const line of saved?.lines || []) {
+    const sized = (Array.isArray(line?.[0]) ? line : [line]).filter((word) => typeof word?.[0] === "string" && word[0].trim());
+    if (!sized.length) continue;
+    const top = Math.min(...sized.map((word) => word[2])) * page.height;
+    const bottom = Math.max(...sized.map((word) => word[2] + word[4])) * page.height;
+    for (const [text, x, , w] of sized) runs.push(plainRun(cleanPdfText(text), box(x * page.width, top, (x + w) * page.width, bottom), Math.max(5, (bottom - top) * 0.8)));
+  }
+  return runs;
+}
+const turnedBox = (viewport, rect) => {
+  const [x0, y0, x1, y1] = viewport.convertToViewportRectangle(rect);
+  return box(Math.min(x0, x1), Math.min(y0, y1), Math.max(x0, x1), Math.max(y0, y1));
+};
+// Lo escrito en los campos de un formulario no está en el texto de la página.
+function fieldRuns(annotations, viewport) {
+  const runs = [];
+  for (const field of annotations) {
+    if (field.subtype !== "Widget" || field.hidden || field.password || field.pushButton || !Array.isArray(field.rect)) continue;
+    const b = turnedBox(viewport, field.rect);
+    if (field.checkBox || field.radioButton) {
+      const on = field.fieldValue && field.fieldValue !== "Off" && field.fieldValue === (field.exportValue ?? field.buttonValue);
+      runs.push(plainRun(on ? "☒" : "☐", b, Math.max(4, Math.min(11, b.height))));
+      continue;
+    }
+    const value = [field.fieldValue].flat().filter((part) => typeof part === "string" && part.trim());
+    const lines = value.join(field.multiLine ? "\n" : ", ").split(/\r\n?|\n/);
+    const step = field.multiLine ? Math.min(13, b.height / Math.max(1, lines.length)) : b.height;
+    lines.forEach((line, index) => {
+      const text = cleanPdfText(line);
+      if (text.trim()) runs.push(plainRun(text, box(b.left, b.top + index * step, Math.min(b.right, b.left + text.length * 5.5), b.top + (index + 1) * step), Math.max(4, Math.min(11, step * 0.8))));
     });
   }
-
   return runs;
 }
 
-// ---- Estadísticas tipográficas globales ----
-
-export function computeBodyFontSize(pages) {
-  const buckets = new Map();
-  let totalChars = 0;
-  for (const page of pages) {
-    for (const run of page.runs) {
-      if (run.rotated) continue;
-      const len = run.text.trim().length;
-      if (!len) continue;
-      const bucket = Math.round(run.size * 2) / 2;
-      buckets.set(bucket, (buckets.get(bucket) || 0) + len);
-      totalChars += len;
-    }
-  }
-  if (!totalChars) return 11;
-  // Moda ponderada por caracteres (el cuerpo principal siempre domina el texto).
-  let bestSize = 11;
-  let bestWeight = -1;
-  for (const [size, weight] of buckets.entries()) {
-    if (weight > bestWeight) {
-      bestWeight = weight;
-      bestSize = size;
-    }
-  }
-  return bestSize;
+// Los formularios XFA no dan la posición de su texto, solo el árbol con lo que
+// hay escrito, en orden: cada trozo pasa como un párrafo.
+function xfaRuns(root) {
+  const texts = [];
+  const walk = (node) => {
+    if (!node) return;
+    const { name, attributes = {} } = node;
+    if (name === "style" || name === "script" || name === "option") return;
+    if (name === "input" && /^(checkbox|radio)$/.test(attributes.type)) texts.push(attributes.checked ? "☒" : "☐");
+    else if (name === "select") texts.push(node.children?.find((option) => option.attributes?.selected)?.value || "");
+    else texts.push(name === "input" ? attributes.value : name === "textarea" ? attributes.textContent || node.value : node.value || attributes.textContent);
+    if (name !== "select") node.children?.forEach(walk);
+  };
+  walk(root);
+  return texts
+    .flatMap((text) => String(text || "").split(/\r\n?|\n/).map(cleanPdfText))
+    .filter((text) => text.trim())
+    .map((text, index) => plainRun(text, box(40, 40 + index * 30, 40 + Math.min(500, text.length * 5.5), 52 + index * 30), 11));
 }
 
-// ---- Agrupación de fragmentos en líneas visuales ----
-
-export function groupRunsIntoLines(runs) {
-  const valid = runs.filter((run) => !run.rotated && run.text.trim());
-  if (!valid.length) return [];
-
-  const sorted = [...valid].sort((a, b) => a.baselineY - b.baselineY || a.left - b.left);
-  const lines = [];
-
-  for (const run of sorted) {
-    let target = null;
-    let bestDy = Infinity;
-    for (let i = lines.length - 1; i >= Math.max(0, lines.length - 6); i--) {
-      const candidate = lines[i];
-      const tol = Math.max(2.6, Math.min(candidate.size, run.size) * 0.42);
-      const dy = Math.abs(candidate.baselineY - run.baselineY);
-      if (dy <= tol && dy < bestDy) {
-        bestDy = dy;
-        target = candidate;
-      }
-    }
-    if (!target) {
-      target = {
-        baselineY: run.baselineY,
-        top: run.top,
-        bottom: run.bottom,
-        left: run.left,
-        right: run.right,
-        size: run.size,
-        runs: [],
-      };
-      lines.push(target);
-    }
-    target.runs.push(run);
-    target.top = Math.min(target.top, run.top);
-    target.bottom = Math.max(target.bottom, run.bottom);
-    target.left = Math.min(target.left, run.left);
-    target.right = Math.max(target.right, run.right);
-    // Actualizar tamaño dominante ponderado más tarde; por ahora máximo razonable.
-    target.size = Math.max(target.size, run.size);
+const chars = (runs) => runs.reduce((sum, run) => sum + run.text.trim().length, 0);
+const NOTE = /^(FreeText|Text|Highlight|Underline|StrikeOut|Squiggly|Ink|Stamp|Square|Circle|Line|Polygon|PolyLine)$/;
+async function readPage(pdf, number, { getPageOcr = null } = {}) {
+  const page = await pdf.getPage(number);
+  const [content, annotations, list] = await Promise.all([page.getTextContent(), page.getAnnotations({ intent: "display" }).catch(() => []), page.getOperatorList().catch(() => null)]);
+  const traits = new Map();
+  for (const name of Object.keys(content.styles || {})) {
+    let font = null;
+    try {
+      if (page.commonObjs.has(name)) font = page.commonObjs.get(name);
+    } catch {}
+    traits.set(name, fontTraits(name, content.styles[name], font));
   }
-
-  return lines
-    .map(finalizeLine)
-    .filter((line) => line.text.trim())
-    .sort((a, b) => a.top - b.top || a.left - b.left);
-}
-
-function sameMarks(a, b) {
-  return Boolean(a.bold) === Boolean(b.bold) && Boolean(a.italic) === Boolean(b.italic) && Boolean(a.mono) === Boolean(b.mono) && (a.link || "") === (b.link || "");
-}
-
-function finalizeLine(line) {
-  const ordered = [...line.runs].sort((a, b) => a.left - b.left);
-  const spans = [];
-  let plain = "";
-  let prevEnd = null;
-  let prevSize = line.size;
-  let weightedSize = 0;
-  let totalChars = 0;
-  let boldChars = 0;
-  let monoChars = 0;
-  let mathChars = 0;
-
-  for (const run of ordered) {
-    const raw = run.text;
-    const trimmed = raw.trim();
-    if (!trimmed) continue;
-
-    const leadingSpace = /^\s/.test(raw);
-    const trailingSpace = /\s$/.test(raw);
-    const gap = prevEnd === null ? 0 : run.left - prevEnd;
-    const spaceThreshold = Math.max(1.2, Math.min(prevSize, run.size) * 0.16);
-    const needSpace =
-      plain.length > 0 &&
-      !/\s$/.test(plain) &&
-      (leadingSpace || (gap > spaceThreshold && !/^[,.;:!?)\]}»””]/.test(trimmed)));
-
-    const chunk = (needSpace ? " " : "") + trimmed + (trailingSpace ? " " : "");
-    plain += chunk;
-
-    const span = {
-      text: chunk,
-      bold: run.bold,
-      italic: run.italic,
-      mono: run.mono,
-      link: run.link || "",
-    };
-    const last = spans.at(-1);
-    if (last && sameMarks(last, span)) {
-      last.text += span.text;
-    } else {
-      spans.push(span);
+  const read = (rotation) => {
+    const viewport = page.getViewport({ scale: 1, rotation });
+    const size = { width: viewport.width, height: viewport.height };
+    const links = annotations
+      .filter((note) => note.subtype === "Link" && Array.isArray(note.rect))
+      .map((note) => ({ ...turnedBox(viewport, note.rect), href: safeLink(note.url || note.unsafeUrl) }))
+      .filter((link) => link.href);
+    return { viewport, size, runs: readRuns(content, traits, viewport.transform, size, links) };
+  };
+  let rotation = page.rotate;
+  let { viewport, size, runs } = read(rotation);
+  // Una hoja escrita de lado (tablas apaisadas) se lee girada, entera.
+  const xfa = content.items.some((item) => item.str && !item.transform);
+  if (xfa) runs = xfaRuns(await page.getXfa());
+  const native = chars(runs);
+  for (const turn of [90, 180, 270]) {
+    if (native && chars(runs.filter((run) => run.angle && Math.abs(run.angle - (360 - turn)) < 8)) > native * 0.6) {
+      rotation = (page.rotate + turn) % 360;
+      ({ viewport, size, runs } = read(rotation));
+      break;
     }
-
-    const len = trimmed.length;
-    weightedSize += run.size * len;
-    totalChars += len;
-    if (run.bold) boldChars += len;
-    if (run.mono) monoChars += len;
-    if (run.math) mathChars += len;
-    prevEnd = Math.max(prevEnd ?? run.right, run.right);
-    prevSize = run.size;
   }
-
-  // Limpiar espacios sobrantes en extremos de la línea.
-  if (spans.length) {
-    spans[0].text = spans[0].text.replace(/^\s+/, "");
-    spans[spans.length - 1].text = spans[spans.length - 1].text.replace(/\s+$/, "");
+  if (native < 15) {
+    const known = ocrRuns(getPageOcr?.(number), size);
+    if (known.length) runs = known;
   }
-  const cleanSpans = spans.filter((s) => s.text.length > 0);
-  const text = cleanSpans.map((s) => s.text).join("").replace(/\s{2,}/g, " ").trim();
-
+  runs.push(...fieldRuns(annotations, viewport));
+  runs.forEach((run, id) => (run.id = id));
+  const shapes = readShapes(list, viewport);
+  // Libera imágenes y fuentes de la página. pdf.js no hace nada si la página se
+  // está dibujando en el visor en ese momento.
+  page.cleanup();
   return {
-    top: line.top,
-    bottom: line.bottom,
-    baselineY: line.baselineY,
-    left: line.left,
-    right: line.right,
-    width: line.right - line.left,
-    height: line.bottom - line.top,
-    size: totalChars ? weightedSize / totalChars : line.size,
-    maxSize: line.size,
-    allBold: totalChars > 0 && boldChars / totalChars >= 0.85,
-    allMono: totalChars > 0 && monoChars / totalChars >= 0.85,
-    mathRatio: totalChars > 0 ? mathChars / totalChars : 0,
-    runs: ordered,
-    spans: cleanSpans,
-    text,
+    number, rotation, ...size, runs, shapes,
+    form: annotations.some((note) => note.subtype === "Widget"),
+    notes: annotations.filter((note) => NOTE.test(note.subtype) && !note.hidden).length,
   };
 }
 
-// ---- Detección de cabeceras, pies y números de página repetidos ----
-
-const PAGE_NUMBER_ONLY_RE = /^[-–—•·|\s[\]()]*((?:p[aá]g(?:ina)?\.?|page|p\.?)\s*)?(?:\d{1,5}|[ivxlcdm]{1,6})(?:\s*(?:de|of|\/)\s*(?:\d{1,5}|[ivxlcdm]{1,6}))?[-–—•·|\s[\]()]*$/i;
-
-export function normalizeHeaderKey(text) {
-  return String(text || "")
-    .toLowerCase()
-    .replace(/\b\d+\b/g, "#")
-    .replace(/\b(?:p[aá]g(?:ina)?\.?|page|p\.?)\s*[ivxlcdm]{1,6}\b/gi, "p #")
-    .replace(/^[ivxlcdm]{1,6}$/i, "#")
-    .replace(/\s+/g, " ")
-    .trim();
+// ---- Líneas ----
+// Exponentes, subíndices y llamadas de nota tienen otra línea base, pero son
+// parte de su línea: con letras de distinto tamaño se admite más diferencia.
+function sameLine(line, run) {
+  const small = Math.min(line.size, run.size), big = Math.max(line.size, run.size);
+  const distance = Math.abs(line.base - run.base);
+  return distance <= Math.max(1.5, small * 0.35) || (small < big * 0.85 && distance <= big * 0.55 && Math.min(line.bottom, run.bottom) - Math.max(line.top, run.top) > small * 0.4);
 }
-
-export function detectRepeatedHeadersFooters(pages, bodySize) {
-  const excludedByPage = pages.map(() => new Set());
-  const total = pages.length;
-  // Con una sola página nunca se quita nada: nada puede repetirse de verdad.
-  if (total < 2) return excludedByPage;
-
-  const groups = new Map();
-
-  pages.forEach((page, pageIndex) => {
-    const lines = groupRunsIntoLines(page.runs);
-    const topLimit = page.height * 0.135;
-    const bottomLimit = page.height * 0.865;
-
-    for (const line of lines) {
-      let band = "";
-      if (line.top < topLimit && line.bottom < page.height * 0.18) band = "top";
-      else if (line.bottom > bottomLimit && line.top > page.height * 0.82) band = "bottom";
-      if (!band) continue;
-      if (line.text.length > 125) continue;
-      // Un título muy grande en página 1 no es una cabecera repetida salvo que se repita igual en >= 3 páginas.
-      const isPageNum = PAGE_NUMBER_ONLY_RE.test(line.text);
-      const normKey = isPageNum ? "#page-num#" : normalizeHeaderKey(line.text);
-      if (!normKey) continue;
-
-      const yRatio = Math.round(((band === "top" ? line.top : page.height - line.bottom) / page.height) * 28);
-      const mapKey = `${band}|${yRatio}|${normKey}`;
-      let list = groups.get(mapKey);
-      if (!list) {
-        list = [];
-        groups.set(mapKey, list);
-      }
-      list.push({ pageIndex, line, isPageNum });
+export function groupLines(runs) {
+  const lines = [];
+  for (const run of [...runs].sort((a, b) => a.base - b.base || a.left - b.left)) {
+    let target = null;
+    for (let i = lines.length - 1; i >= 0 && i >= lines.length - 8; i--) {
+      if (sameLine(lines[i], run) && (!target || Math.abs(lines[i].base - run.base) < Math.abs(target.base - run.base))) target = lines[i];
     }
-  });
-
-  const evenTotal = Math.floor(total / 2);
-  const oddTotal = Math.ceil(total / 2);
-
-  for (const entries of groups.values()) {
-    const pageSet = new Set(entries.map((e) => e.pageIndex));
-    const count = pageSet.size;
-    if (count < 2) continue;
-
-    // Comprobar repetición real: al menos el 40 % de las páginas (mínimo 2),
-    // o bien cabeceras alternas pares/impares en documentos de >= 4 páginas.
-    const evenCount = [...pageSet].filter((p) => (p + 1) % 2 === 0).length;
-    const oddCount = [...pageSet].filter((p) => (p + 1) % 2 === 1).length;
-    const regularRepeat = count >= Math.max(2, Math.ceil(total * 0.4));
-    const alternatingRepeat =
-      total >= 4 &&
-      ((evenCount >= 2 && evenCount >= Math.ceil(evenTotal * 0.5)) || (oddCount >= 2 && oddCount >= Math.ceil(oddTotal * 0.5)));
-
-    if (!regularRepeat && !alternatingRepeat) continue;
-
-    // Si solo son 2 páginas y no es número de página, exigir coincidencia muy estricta
-    // y tamaño no superior al de un subtítulo para no borrar un título real.
-    const anyLargeHeading = entries.some((e) => e.line.size > bodySize * 1.38);
-    if (anyLargeHeading && count < 3) continue;
-    if (total === 2 && !entries[0].isPageNum) {
-      const yDiff = Math.abs(entries[0].line.top - entries[1].line.top);
-      if (yDiff > 10) continue;
-    }
-
-    for (const { pageIndex, line } of entries) {
-      for (const run of line.runs) excludedByPage[pageIndex].add(run.id);
-    }
+    if (!target) lines.push((target = { runs: [], size: 0 }));
+    target.runs.push(run);
+    // La letra grande manda: es la que fija la línea base.
+    if (run.size > target.size * 1.02) Object.assign(target, { size: run.size, base: run.base, top: run.top, bottom: run.bottom });
   }
-
-  return excludedByPage;
+  return lines.map(finishLine).filter(Boolean).sort((a, b) => a.base - b.base || a.left - b.left);
 }
-
-// ---- Detección de tablas (solo con alta confianza) ----
-
-function clusterValues(values, tol = 5) {
-  const sorted = [...values].sort((a, b) => a - b);
-  const clusters = [];
-  for (const v of sorted) {
-    const last = clusters.at(-1);
-    if (!last || v - last.max > tol) {
-      clusters.push({ sum: v, count: 1, min: v, max: v, val: v });
-    } else {
-      last.sum += v;
-      last.count++;
-      last.max = v;
-      last.val = last.sum / last.count;
-    }
+const sameLook = (a, b) => a.bold === b.bold && a.italic === b.italic && a.mono === b.mono && a.link === b.link;
+const plainLook = (span) => !span.bold && !span.italic && !span.mono && !span.link;
+const plainSpan = (text) => ({ text, bold: false, italic: false, mono: false, link: "" });
+function finishLine({ runs, base }) {
+  const total = chars(runs) || 1;
+  const rtl = chars(runs.filter((run) => run.rtl)) > total / 2;
+  const ordered = [...runs].sort((a, b) => (rtl ? b.right - a.right : a.left - b.left));
+  const count = new Map();
+  for (const run of ordered) {
+    const size = Math.round(run.size * 2) / 2;
+    count.set(size, (count.get(size) || 0) + run.text.trim().length);
   }
-  return clusters.map((c) => c.val);
-}
-
-function buildTableNode(grid, hasHeader) {
-  const rows = [];
-  for (let r = 0; r < grid.length; r++) {
-    const cellNodes = [];
-    for (const cell of grid[r]) {
-      const cellType = hasHeader && r === 0 ? "tableHeader" : "tableCell";
-      const paragraphs = cell.lines.length
-        ? cell.lines.map((line) => ({
-            type: "paragraph",
-            content: spansToPmContent(line.spans),
-          }))
-        : [{ type: "paragraph" }];
-      const attrs = cell.colspan > 1 ? { colspan: cell.colspan, rowspan: 1, colwidth: null } : undefined;
-      cellNodes.push(attrs ? { type: cellType, attrs, content: paragraphs } : { type: cellType, content: paragraphs });
-    }
-    if (cellNodes.length) rows.push({ type: "tableRow", content: cellNodes });
+  const size = [...count].sort((a, b) => b[1] - a[1] || b[0] - a[0])[0][0];
+  const spans = [];
+  let end = null, before = null;
+  for (const run of ordered) {
+    let text = run.text;
+    if (before && run.size < size * 0.85 && Math.abs(run.base - base) > size * 0.1) text = shifted(text, run.base < base ? SUPERSCRIPT : SUBSCRIPT);
+    const gap = end === null ? 0 : rtl ? end - run.right : run.left - end;
+    const last = spans.at(-1);
+    if (last && !/\s$/.test(last.text) && !/^\s/.test(text) && gap > Math.min(before.size, run.size) * 0.17 && !(/^[,.;:!?)\]}»”]/.test(text) && gap < run.size * 0.35)) last.text += " ";
+    const look = { bold: run.bold, italic: run.italic, mono: run.mono, link: run.link };
+    if (last && sameLook(last, look)) last.text += text;
+    else spans.push({ text, ...look });
+    end = end === null ? (rtl ? run.left : run.right) : rtl ? Math.min(end, run.left) : Math.max(end, run.right);
+    before = run;
   }
-  return rows.length >= 2 ? { type: "table", content: rows } : null;
-}
-
-export function detectBorderedTables(runs, hLines, vLines, shadedRects, pageWidth, bodySize) {
-  if (hLines.length < 2 || vLines.length < 2 || !runs.length) return [];
-
-  // Agrupar segmentos horizontales y verticales que se tocan o intersectan.
-  const segments = [
-    ...hLines.map((l) => ({ left: l.x1, right: l.x2, top: l.y - 1, bottom: l.y + 1, kind: "h", raw: l })),
-    ...vLines.map((l) => ({ left: l.x - 1, right: l.x + 1, top: l.y1, bottom: l.y2, kind: "v", raw: l })),
-  ];
-
-  const visited = new Uint8Array(segments.length);
-  const tables = [];
-
-  for (let i = 0; i < segments.length; i++) {
-    if (visited[i]) continue;
-    const queue = [i];
-    visited[i] = 1;
-    const group = [];
-    while (queue.length) {
-      const cur = queue.pop();
-      group.push(segments[cur]);
-      for (let j = 0; j < segments.length; j++) {
-        if (visited[j]) continue;
-        if (rectsOverlap(segments[cur], segments[j], 6)) {
-          visited[j] = 1;
-          queue.push(j);
-        }
-      }
-    }
-
-    const hs = group.filter((s) => s.kind === "h");
-    const vs = group.filter((s) => s.kind === "v");
-    if (hs.length < 2 || vs.length < 2) continue;
-
-    const left = Math.min(...group.map((s) => s.left));
-    const right = Math.max(...group.map((s) => s.right));
-    const top = Math.min(...group.map((s) => s.top));
-    const bottom = Math.max(...group.map((s) => s.bottom));
-    const width = right - left;
-    const height = bottom - top;
-    if (width < 70 || height < 24) continue;
-
-    const xs = clusterValues(
-      vs.filter((v) => v.bottom - v.top >= Math.min(height * 0.25, 14)).map((v) => (v.left + v.right) / 2),
-      6,
-    );
-    const ys = clusterValues(
-      hs.filter((h) => h.right - h.left >= Math.min(width * 0.35, 30)).map((h) => (h.top + h.bottom) / 2),
-      5,
-    );
-    if (xs.length < 3 || ys.length < 3) continue; // Al menos 2 columnas × 2 filas.
-    if (xs.length > 15 || ys.length > 200) continue;
-
-    const tableRect = { left, top, right, bottom, width, height };
-    const insideRuns = runs.filter((r) => {
-      if (r.rotated) return false;
-      const cx = (r.left + r.right) / 2;
-      const cy = (r.top + r.bottom) / 2;
-      return cx >= left - 3 && cx <= right + 3 && cy >= top - 3 && cy <= bottom + 3;
-    });
-    if (!insideRuns.length) continue;
-
-    const numRows = ys.length - 1;
-    const numCols = xs.length - 1;
-    const cells = Array.from({ length: numRows }, () => Array.from({ length: numCols }, () => []));
-
-    for (const run of insideRuns) {
-      const cx = (run.left + run.right) / 2;
-      const cy = (run.top + run.bottom) / 2;
-      let r = numRows - 1;
-      for (let ri = 0; ri < numRows; ri++) {
-        if (cy < ys[ri + 1] + 2) {
-          r = ri;
-          break;
-        }
-      }
-      let c = numCols - 1;
-      for (let ci = 0; ci < numCols; ci++) {
-        if (cx < xs[ci + 1] + 2) {
-          c = ci;
-          break;
-        }
-      }
-      cells[r][c].push(run);
-    }
-
-    // Comprobar que tiene contenido real en varias filas y columnas.
-    let nonEmptyRows = 0;
-    const activeCols = new Set();
-    let totalFilledCells = 0;
-    for (let r = 0; r < numRows; r++) {
-      let rowHas = false;
-      for (let c = 0; c < numCols; c++) {
-        if (cells[r][c].length) {
-          rowHas = true;
-          activeCols.add(c);
-          totalFilledCells++;
-        }
-      }
-      if (rowHas) nonEmptyRows++;
-    }
-    if (nonEmptyRows < 2 || activeCols.size < 2) continue;
-    if (totalFilledCells < numRows * 1.2) continue;
-
-    // Convertir celdas a líneas ordenadas y detectar fila de cabecera.
-    const grid = [];
-    for (let r = 0; r < numRows; r++) {
-      const rowCells = [];
-      for (let c = 0; c < numCols; c++) {
-        rowCells.push({ lines: groupRunsIntoLines(cells[r][c]), colspan: 1 });
-      }
-      if (rowCells.some((cell) => cell.lines.length > 0)) grid.push(rowCells);
-    }
-    if (grid.length < 2) continue;
-
-    const firstRowRect = { left, top: ys[0], right, bottom: ys[1] };
-    const firstRowShaded = shadedRects.some((sr) => overlapArea(sr, firstRowRect) >= (right - left) * (ys[1] - ys[0]) * 0.45);
-    const firstRowBold =
-      grid[0].filter((c) => c.lines.length && c.lines.every((l) => l.allBold)).length >=
-      Math.max(1, grid[0].filter((c) => c.lines.length).length * 0.6);
-
-    const node = buildTableNode(grid, firstRowShaded || firstRowBold);
-    if (!node) continue;
-
-    tables.push({
-      kind: "table",
-      ...tableRect,
-      node,
-      consumedRunIds: new Set(insideRuns.map((r) => r.id)),
-      isFullWidth: width > pageWidth * 0.55,
-      bodySize,
-    });
-  }
-
-  return tables;
-}
-
-// Tablas sin bordes: solo cuando una secuencia de filas tiene alineación tabular inequívoca.
-export function detectBorderlessTables(lines, pageWidth, bodySize) {
-  if (lines.length < 3) return { tables: [], consumedLines: new Set() };
-
-  const minGap = Math.max(bodySize * 2.0, 18);
-  const splitLine = (line) => {
-    const segs = [];
-    let cur = null;
-    for (const run of line.runs) {
-      if (!cur || run.left - cur.right >= minGap) {
-        cur = { left: run.left, right: run.right, runs: [run] };
-        segs.push(cur);
-      } else {
-        cur.runs.push(run);
-        cur.right = Math.max(cur.right, run.right);
-      }
-    }
-    return segs.map((s) => {
-      const fl = finalizeLine({
-        baselineY: line.baselineY,
-        top: line.top,
-        bottom: line.bottom,
-        left: s.left,
-        right: s.right,
-        size: line.size,
-        runs: s.runs,
-      });
-      return { left: s.left, right: s.right, line: fl };
-    });
+  const clean = tidySpans(spans);
+  const text = textOf(clean);
+  if (!text) return null;
+  const main = union(ordered.filter((run) => run.size >= size * 0.85));
+  return {
+    ...union(ordered), top: main.top, bottom: main.bottom, text, spans: clean, runs: ordered, size, base,
+    bold: chars(ordered.filter((run) => run.bold)) / total > 0.85,
+    mono: chars(ordered.filter((run) => run.mono)) / total > 0.85,
   };
-
-  const segmented = lines.map((line, index) => ({ index, line, segs: splitLine(line) }));
-  const tables = [];
-  const consumedLines = new Set();
-
-  let i = 0;
-  while (i < segmented.length) {
-    if (segmented[i].segs.length < 2 || segmented[i].segs.length > 10) {
-      i++;
-      continue;
-    }
-    // Buscar racha de líneas contiguas con >= 2 segmentos y salto vertical razonable.
-    let j = i + 1;
-    while (j < segmented.length) {
-      const gapY = segmented[j].line.top - segmented[j - 1].line.bottom;
-      if (gapY > bodySize * 2.5 || segmented[j].segs.length < 2 || segmented[j].segs.length > 10) break;
-      j++;
-    }
-    const runLen = j - i;
-    if (runLen >= 3) {
-      const slice = segmented.slice(i, j);
-      // Descartar prosa a dos columnas: las celdas de tabla sin bordes son cortas y estrechas.
-      const allSegs = slice.flatMap((s) => s.segs);
-      const maxColSpan = Math.max(...allSegs.map((s) => s.right - s.left));
-      const avgTextLen = allSegs.reduce((acc, s) => acc + s.line.text.length, 0) / allSegs.length;
-      const colStarts = clusterValues(
-        allSegs.map((s) => s.left),
-        Math.max(14, bodySize * 1.4),
-      );
-      if (colStarts.length >= 2 && colStarts.length <= 10 && maxColSpan < pageWidth * 0.46 && avgTextLen < 42) {
-        // Verificar que las columnas no se solapan y casi todas las filas encajan.
-        const colMaxRight = new Array(colStarts.length).fill(-Infinity);
-        const colMinLeft = new Array(colStarts.length).fill(Infinity);
-        const assign = (seg) => {
-          let best = 0;
-          let bestDist = Infinity;
-          for (let c = 0; c < colStarts.length; c++) {
-            const d = Math.abs(seg.left - colStarts[c]);
-            if (d < bestDist) {
-              bestDist = d;
-              best = c;
-            }
-          }
-          return best;
-        };
-        const grid = [];
-        let collisions = 0;
-        for (const item of slice) {
-          const row = Array.from({ length: colStarts.length }, () => ({ lines: [], colspan: 1 }));
-          for (const seg of item.segs) {
-            const c = assign(seg);
-            if (row[c].lines.length) collisions++;
-            row[c].lines.push(seg.line);
-            colMinLeft[c] = Math.min(colMinLeft[c], seg.left);
-            colMaxRight[c] = Math.max(colMaxRight[c], seg.right);
-          }
-          grid.push(row);
-        }
-        let overlapsCols = false;
-        for (let c = 0; c < colStarts.length - 1; c++) {
-          if (colMaxRight[c] > colMinLeft[c + 1] - 4) overlapsCols = true;
-        }
-        // Exigir al menos 3 columnas o (2 columnas con >= 3 filas de pares cortos sin colisiones).
-        if (!overlapsCols && collisions === 0 && (colStarts.length >= 3 || (runLen >= 3 && avgTextLen < 28))) {
-          const firstRowBold =
-            grid[0].filter((c) => c.lines.length && c.lines.every((l) => l.allBold)).length >=
-            Math.max(1, grid[0].filter((c) => c.lines.length).length * 0.6);
-          const node = buildTableNode(grid, firstRowBold);
-          if (node) {
-            const top = slice[0].line.top;
-            const bottom = slice.at(-1).line.bottom;
-            const left = Math.min(...slice.map((s) => s.line.left));
-            const right = Math.max(...slice.map((s) => s.line.right));
-            tables.push({ kind: "table", left, top, right, bottom, width: right - left, height: bottom - top, node });
-            for (let k = i; k < j; k++) consumedLines.add(k);
-          }
-        }
-      }
-    }
-    i = j;
-  }
-
-  return { tables, consumedLines };
 }
-
-// ---- Detección de zonas no convertibles (dibujos vectoriales y fórmulas complejas) ----
-
-const MATH_GLYPHS_RE = /[∑∏∫∮√∞∂∇≤≥≠≈≡∈∉⊂⊃∪∩∀∃→⇒↔⇔±×÷αβγδεζηθλμνξπρστυφχψωΓΔΘΛΞΠΣΦΨΩ]/g;
-
-export function detectComplexRegions(runs, visuals, tables, pageWidth, pageHeight, bodySize) {
-  const regions = [];
-  const consumedRunIds = new Set();
-
-  // 1. Clústeres de dibujos vectoriales (diagramas, gráficos, esquemas).
-  const tableRects = tables.map((t) => t);
-  const imageRects = visuals.images;
-  const candidates = visuals.vectorPrimitives.filter((prim) => {
-    if (tableRects.some((t) => rectsOverlap(prim, t, 4))) return false;
-    if (imageRects.some((img) => overlapArea(prim, img) > prim.width * prim.height * 0.7)) return false;
-    return true;
-  });
-
-  const used = new Uint8Array(candidates.length);
-  for (let i = 0; i < candidates.length; i++) {
-    if (used[i]) continue;
-    const queue = [i];
-    used[i] = 1;
-    const cluster = [];
-    while (queue.length) {
-      const idx = queue.pop();
-      cluster.push(candidates[idx]);
-      for (let j = 0; j < candidates.length; j++) {
-        if (used[j]) continue;
-        if (rectsOverlap(candidates[idx], candidates[j], 16)) {
-          used[j] = 1;
-          queue.push(j);
-        }
-      }
-    }
-
-    const left = Math.min(...cluster.map((c) => c.left));
-    const top = Math.min(...cluster.map((c) => c.top));
-    const right = Math.max(...cluster.map((c) => c.right));
-    const bottom = Math.max(...cluster.map((c) => c.bottom));
-    const width = right - left;
-    const height = bottom - top;
-
-    if (width < 42 || height < 30) continue;
-    if (width > pageWidth * 0.96 && height > pageHeight * 0.9) continue;
-
-    const totalOps = cluster.reduce((sum, c) => sum + c.opCount, 0);
-    const hasCurveOrDiag = cluster.some((c) => c.hasCurve || c.nonAxis);
-    const nonRectCount = cluster.filter((c) => !c.isRect).length;
-
-    // Exigir complejidad vectorial real (curvas/diagonales o múltiples formas juntas).
-    if (!(hasCurveOrDiag && (cluster.length >= 2 || totalOps >= 3)) && !(cluster.length >= 4 && totalOps >= 14) && nonRectCount < 3) {
-      continue;
-    }
-
-    const box = clampRect({ left: left - 6, top: top - 6, right: right + 6, bottom: bottom + 6 }, pageWidth, pageHeight);
-    const insideRuns = runs.filter((r) => {
-      const cx = (r.left + r.right) / 2;
-      const cy = (r.top + r.bottom) / 2;
-      return cx >= box.left && cx <= box.right && cy >= box.top && cy <= box.bottom;
-    });
-
-    // Proteger prosa normal metida dentro de un recuadro decorativo:
-    // si dentro hay un bloque largo de prosa (> 240 caracteres con líneas largas), NO convertir en imagen.
-    const insideLines = groupRunsIntoLines(insideRuns);
-    const totalChars = insideLines.reduce((sum, l) => sum + l.text.length, 0);
-    const longProseLines = insideLines.filter((l) => l.text.length > 55 && !l.runs.some((r) => r.rotated)).length;
-    if (totalChars > 240 && longProseLines >= 3) continue;
-
-    for (const r of insideRuns) consumedRunIds.add(r.id);
-    const alt = insideLines.map((l) => l.text).join(" ").slice(0, 200) || "Gráfico o diagrama del PDF";
-    regions.push({ kind: "vector", ...box, alt });
-  }
-
-  // 2. Fórmulas matemáticas complejas multinivel (fracciones con barra, integrales/sumatorios con límites).
-  const freeRuns = runs.filter((r) => !consumedRunIds.has(r.id) && !r.rotated);
-  // Buscar barras horizontales cortas/medianas candidatas a línea de fracción.
-  const fracBars = visuals.hLines.filter((hl) => {
-    const len = hl.x2 - hl.x1;
-    if (len < 12 || len > pageWidth * 0.55 || hl.thickness > 3) return false;
-    if (tableRects.some((t) => rectsOverlap({ left: hl.x1, right: hl.x2, top: hl.y - 2, bottom: hl.y + 2 }, t, 4))) return false;
-    if (regions.some((rg) => rectsOverlap({ left: hl.x1, right: hl.x2, top: hl.y - 2, bottom: hl.y + 2 }, rg, 4))) return false;
-    return true;
-  });
-
-  for (const bar of fracBars) {
-    const above = freeRuns.filter(
-      (r) =>
-        !consumedRunIds.has(r.id) &&
-        r.right >= bar.x1 - 4 &&
-        r.left <= bar.x2 + 4 &&
-        r.bottom <= bar.y + 4 &&
-        bar.y - r.bottom <= bodySize * 1.9,
-    );
-    const below = freeRuns.filter(
-      (r) =>
-        !consumedRunIds.has(r.id) &&
-        r.right >= bar.x1 - 4 &&
-        r.left <= bar.x2 + 4 &&
-        r.top >= bar.y - 4 &&
-        r.top - bar.y <= bodySize * 1.9,
-    );
-    if (!above.length || !below.length) continue;
-
-    // Expandir horizontalmente a toda la ecuación en esa franja vertical.
-    const bandTop = Math.min(...above.map((r) => r.top)) - 4;
-    const bandBottom = Math.max(...below.map((r) => r.bottom)) + 4;
-    if (bandBottom - bandTop > bodySize * 7) continue;
-
-    const eqRuns = freeRuns.filter((r) => !consumedRunIds.has(r.id) && r.bottom >= bandTop && r.top <= bandBottom);
-    const eqText = eqRuns.map((r) => r.text).join(" ").trim();
-    // Asegurar que no capturamos un párrafo de texto largo al lado de un subrayado.
-    const words = eqText.split(/\s+/).filter((w) => /^[a-záéíóúüñ]{4,}$/i.test(w));
-    if (words.length > 8) continue;
-
-    const box = clampRect(
-      {
-        left: Math.min(bar.x1, ...eqRuns.map((r) => r.left)) - 8,
-        top: Math.min(bandTop, ...eqRuns.map((r) => r.top)) - 6,
-        right: Math.max(bar.x2, ...eqRuns.map((r) => r.right)) + 8,
-        bottom: Math.max(bandBottom, ...eqRuns.map((r) => r.bottom)) + 6,
-      },
-      pageWidth,
-      pageHeight,
-    );
-    for (const r of eqRuns) consumedRunIds.add(r.id);
-    regions.push({ kind: "formula", ...box, alt: eqText ? `Fórmula: ${eqText.slice(0, 180)}` : "Fórmula matemática" });
-  }
-
-  // También detectar bloques aislados con densidad alta de símbolos/fuentes matemáticas y múltiples niveles verticales.
-  const remainingLines = groupRunsIntoLines(runs.filter((r) => !consumedRunIds.has(r.id)));
-  const yBands = [];
-  for (const line of remainingLines) {
-    const prev = yBands.at(-1);
-    if (prev && line.top - prev.bottom <= bodySize * 0.45) {
-      prev.lines.push(line);
-      prev.top = Math.min(prev.top, line.top);
-      prev.bottom = Math.max(prev.bottom, line.bottom);
-      prev.left = Math.min(prev.left, line.left);
-      prev.right = Math.max(prev.right, line.right);
-    } else {
-      yBands.push({ lines: [line], top: line.top, bottom: line.bottom, left: line.left, right: line.right });
-    }
-  }
-  for (const band of yBands) {
-    if (band.lines.length < 3 || band.bottom - band.top > bodySize * 6.5) continue;
-    const bandRuns = band.lines.flatMap((l) => l.runs);
-    const bandText = band.lines.map((l) => l.text).join(" ");
-    const mathGlyphs = (bandText.match(MATH_GLYPHS_RE) || []).length;
-    const mathRuns = bandRuns.filter((r) => r.math).length;
-    const normalWords = bandText.split(/\s+/).filter((w) => /^[a-záéíóúüñ]{4,}$/i.test(w)).length;
-    if ((mathGlyphs >= 3 || mathRuns >= 3) && normalWords <= 4) {
-      const box = clampRect({ left: band.left - 8, top: band.top - 6, right: band.right + 8, bottom: band.bottom + 6 }, pageWidth, pageHeight);
-      for (const r of bandRuns) consumedRunIds.add(r.id);
-      regions.push({ kind: "formula", ...box, alt: `Fórmula: ${bandText.slice(0, 180)}` });
-    }
-  }
-
-  return { regions, consumedRunIds };
-}
-
-// ---- Segmentación en bandas y detección de columnas ----
-
-function findVerticalGutter(runs, pageWidth) {
-  if (runs.length < 6) return null;
-  const minX = Math.min(...runs.map((r) => r.left));
-  const maxX = Math.max(...runs.map((r) => r.right));
-  const span = maxX - minX;
-  if (span < pageWidth * 0.45) return null;
-
-  const searchStart = minX + span * 0.34;
-  const searchEnd = minX + span * 0.66;
-  let bestX = null;
-  let bestGap = 0;
-
-  for (let x = searchStart; x <= searchEnd; x += 4) {
-    let crossing = 0;
-    let leftMax = -Infinity;
-    let rightMin = Infinity;
-    let leftCount = 0;
-    let rightCount = 0;
-    for (const r of runs) {
-      if (r.right <= x + 1) {
-        leftCount++;
-        if (r.right > leftMax) leftMax = r.right;
-      } else if (r.left >= x - 1) {
-        rightCount++;
-        if (r.left < rightMin) rightMin = r.left;
-      } else {
-        crossing++;
-      }
-    }
-    if (crossing > 0 || leftCount < 3 || rightCount < 3) continue;
-    const gap = rightMin - leftMax;
-    if (gap >= 9 && gap > bestGap) {
-      bestGap = gap;
-      bestX = (leftMax + rightMin) / 2;
-    }
-  }
-
-  if (bestX === null) return null;
-
-  // Verificar que izquierda y derecha coexisten verticalmente (son columnas paralelas, no bloques escalonados).
-  const leftRuns = runs.filter((r) => r.right <= bestX + 1);
-  const rightRuns = runs.filter((r) => r.left >= bestX - 1);
-  const leftTop = Math.min(...leftRuns.map((r) => r.top));
-  const leftBottom = Math.max(...leftRuns.map((r) => r.bottom));
-  const rightTop = Math.min(...rightRuns.map((r) => r.top));
-  const rightBottom = Math.max(...rightRuns.map((r) => r.bottom));
-  const overlapY = Math.min(leftBottom, rightBottom) - Math.max(leftTop, rightTop);
-  const totalY = Math.max(leftBottom, rightBottom) - Math.min(leftTop, rightTop);
-  if (totalY <= 0 || overlapY < totalY * 0.3) return null;
-
-  const leftLines = groupRunsIntoLines(leftRuns);
-  const rightLines = groupRunsIntoLines(rightRuns);
-  if (leftLines.length < 3 || rightLines.length < 3) return null;
-
-  // Evitar confundir una lista clave-valor muy estrecha con dos columnas de texto.
-  const leftSpan = Math.max(...leftRuns.map((r) => r.right)) - Math.min(...leftRuns.map((r) => r.left));
-  const rightSpan = Math.max(...rightRuns.map((r) => r.right)) - Math.min(...rightRuns.map((r) => r.left));
-  if (leftSpan < span * 0.25 || rightSpan < span * 0.25) return null;
-
-  return { gutterX: bestX, leftRuns, rightRuns, leftLines, rightLines };
-}
-
-// Divide una página en bandas verticales respetando elementos a ancho completo
-// (títulos, tablas anchas, figuras anchas) y columnas paralelas.
-export function segmentPageIntoColumns(runs, visualsBlocks, pageWidth) {
-  const validRuns = runs.filter((r) => !r.rotated && r.text.trim());
-  if (!validRuns.length && !visualsBlocks.length) return { sections: [], multiColumn: false };
-
-  // Primero buscar si existe un medianil dominante en el cuerpo de la página.
-  const nonFullRuns = validRuns;
-  const pageMinX = validRuns.length ? Math.min(...validRuns.map((r) => r.left)) : 0;
-  const pageMaxX = validRuns.length ? Math.max(...validRuns.map((r) => r.right)) : pageWidth;
-  const midX = (pageMinX + pageMaxX) / 2;
-
-  // Separar líneas candidatas a ancho completo (que cruzan el centro con texto amplio o son títulos centrados/anchos).
-  const approxLines = groupRunsIntoLines(nonFullRuns);
-  const crossingRuns = new Set();
-  for (const line of approxLines) {
-    // Una línea que tiene algún fragmento cruzando la franja central [midX-6, midX+6]
-    // y no tiene un gran hueco en el centro es a ancho completo.
-    const hasCrossingRun = line.runs.some((r) => r.left < midX - 6 && r.right > midX + 6);
-    if (hasCrossingRun) {
-      for (const r of line.runs) crossingRuns.add(r.id);
-    }
-  }
-
-  const candidateColRuns = validRuns.filter((r) => !crossingRuns.has(r.id));
-  const gutter = findVerticalGutter(candidateColRuns, pageWidth);
-
-  if (!gutter) {
-    return {
-      sections: [{ type: "single", runs: validRuns, visuals: visualsBlocks }],
-      multiColumn: false,
-    };
-  }
-
-  const { gutterX } = gutter;
-
-  // Determinar qué bloques visuales o líneas a ancho completo actúan como barreras horizontales
-  // que parten la página en bandas (p. ej. título y resumen arriba, dos columnas debajo).
-  const barriers = [];
-  for (const line of approxLines) {
-    const crosses = line.runs.some((r) => r.left < gutterX - 4 && r.right > gutterX + 4);
-    if (crosses) {
-      barriers.push({ kind: "line", top: line.top, bottom: line.bottom, runs: line.runs });
-    }
-  }
-  for (const vb of visualsBlocks) {
-    if (vb.left < gutterX - 10 && vb.right > gutterX + 10) {
-      barriers.push({ kind: "visual", top: vb.top, bottom: vb.bottom, visual: vb });
-    }
-  }
-  barriers.sort((a, b) => a.top - b.top);
-
-  // Construir bandas intercaladas: [zona columnas, barrera a ancho completo, zona columnas, ...]
-  const sections = [];
-  const barrierRunIds = new Set(barriers.filter((b) => b.kind === "line").flatMap((b) => b.runs.map((r) => r.id)));
-  const barrierVisuals = new Set(barriers.filter((b) => b.kind === "visual").map((b) => b.visual));
-
-  const freeRuns = validRuns.filter((r) => !barrierRunIds.has(r.id));
-  const freeVisuals = visualsBlocks.filter((v) => !barrierVisuals.has(v));
-
-  let cursorY = -Infinity;
-  const flushRange = (fromY, toY) => {
-    const bandRuns = freeRuns.filter((r) => r.top >= fromY && r.top < toY);
-    const bandVisuals = freeVisuals.filter((v) => v.top >= fromY && v.top < toY);
-    if (!bandRuns.length && !bandVisuals.length) return;
-
-    const leftRuns = bandRuns.filter((r) => (r.left + r.right) / 2 < gutterX);
-    const rightRuns = bandRuns.filter((r) => (r.left + r.right) / 2 >= gutterX);
-    const leftVisuals = bandVisuals.filter((v) => (v.left + v.right) / 2 < gutterX);
-    const rightVisuals = bandVisuals.filter((v) => (v.left + v.right) / 2 >= gutterX);
-
-    if (leftRuns.length || leftVisuals.length) {
-      sections.push({ type: "column", side: "left", runs: leftRuns, visuals: leftVisuals });
-    }
-    if (rightRuns.length || rightVisuals.length) {
-      sections.push({ type: "column", side: "right", runs: rightRuns, visuals: rightVisuals });
-    }
-  };
-
-  // Agrupar barreras contiguas sin columnas entre medias.
-  let bi = 0;
-  while (bi < barriers.length) {
-    const bTop = barriers[bi].top;
-    flushRange(cursorY, bTop);
-
-    const fullRuns = [];
-    const fullVisuals = [];
-    let bBottom = barriers[bi].bottom;
-    while (bi < barriers.length) {
-      const next = barriers[bi];
-      const hasColBetween = freeRuns.some((r) => r.top >= bBottom && r.bottom <= next.top);
-      if (hasColBetween) break;
-      if (next.kind === "line") fullRuns.push(...next.runs);
-      else fullVisuals.push(next.visual);
-      bBottom = Math.max(bBottom, next.bottom);
-      bi++;
-    }
-    sections.push({ type: "single", runs: fullRuns, visuals: fullVisuals });
-    cursorY = bBottom;
-  }
-  flushRange(cursorY, Infinity);
-
-  return { sections, multiColumn: true };
-}
-
-// ---- Construcción de nodos ProseMirror (títulos, listas, párrafos, guiones) ----
-
-function spansToPmContent(spans) {
+const textOf = (spans) => spans.map((span) => span.text).join("");
+// Espacios simples, nunca dentro del borde de una marca («** negrita**») ni en
+// los extremos de la línea.
+function tidySpans(spans) {
   const out = [];
+  const space = () => {
+    const last = out.at(-1);
+    if (!last || /\s$/.test(last.text)) return;
+    if (plainLook(last)) last.text += " ";
+    else out.push(plainSpan(" "));
+  };
   for (const span of spans) {
-    if (!span.text) continue;
-    const marks = [];
-    if (span.bold) marks.push({ type: "bold" });
-    if (span.italic) marks.push({ type: "italic" });
-    if (span.mono) marks.push({ type: "code" });
-    if (span.link) {
-      const href = safeLink(span.link);
-      if (href) marks.push({ type: "link", attrs: { href } });
-    }
-    const prev = out.at(-1);
-    const same =
-      prev &&
-      (prev.marks?.length || 0) === marks.length &&
-      marks.every((m, idx) => prev.marks[idx]?.type === m.type && prev.marks[idx]?.attrs?.href === m.attrs?.href);
-    if (same) {
-      prev.text += span.text;
-    } else {
-      out.push(marks.length ? { type: "text", text: span.text, marks } : { type: "text", text: span.text });
-    }
+    const text = span.text.replace(/ {2,}/g, " ");
+    const inner = text.trim();
+    if (text.startsWith(" ") || !inner) space();
+    if (!inner) continue;
+    const last = out.at(-1);
+    if (last && sameLook(last, span)) last.text += inner;
+    else out.push({ ...span, text: inner });
+    if (text.endsWith(" ")) space();
   }
+  if (out.length && !(out.at(-1).text = out.at(-1).text.trimEnd())) out.pop();
   return out;
 }
-
-function cloneSpans(spans) {
-  return spans.map((s) => ({ ...s }));
-}
-
-// Une dos secuencias de spans (línea anterior + siguiente), recomponiendo
-// palabras partidas con guion al final de línea.
-export function joinSpans(prevSpans, nextSpans) {
-  const a = cloneSpans(prevSpans);
-  const b = cloneSpans(nextSpans);
-  if (!a.length) return b;
-  if (!b.length) return a;
-
-  const last = a[a.length - 1];
-  const first = b[0];
-  const lastText = last.text;
-  const firstText = first.text;
-
-  // Guion blando (\u00AD): siempre se quita y se une la palabra.
-  const softHyphen = /\u00AD$/.test(lastText);
-  // Guion normal o Unicode (\u2010) tras letra, seguido de minúscula al empezar la siguiente línea.
-  const wordHyphen = /[\p{L}][-\u2010]$/u.test(lastText) && /^[\p{Ll}]/u.test(firstText);
-
-  if (softHyphen || wordHyphen) {
-    last.text = lastText.slice(0, -1);
-    if (!last.text) a.pop();
-    if (a.length && sameMarks(a[a.length - 1], first)) {
-      a[a.length - 1].text += firstText;
-      b.shift();
+export function bodySizeOf(pages) {
+  const count = new Map();
+  for (const { runs } of pages)
+    for (const run of runs) {
+      const size = Math.round(run.size * 2) / 2;
+      count.set(size, (count.get(size) || 0) + run.text.trim().length);
     }
-    return [...a, ...b];
-  }
-
-  // Unión normal con espacio intermedio.
-  const needSpace = !/\s$/.test(lastText) && !/^\s/.test(firstText);
-  if (sameMarks(last, first)) {
-    last.text += (needSpace ? " " : "") + firstText;
-    b.shift();
-    return [...a, ...b];
-  }
-  if (needSpace) last.text += " ";
-  return [...a, ...b];
+  return [...count].sort((a, b) => b[1] - a[1])[0]?.[0] || 11;
 }
 
-function stripLeadingPrefix(spans, charCount) {
-  let rem = charCount;
-  const out = [];
-  for (const span of spans) {
-    if (rem <= 0) {
-      out.push({ ...span });
-      continue;
+// ---- 2. Cabeceras, pies y números de página ----
+const ROMAN = { i: 1, v: 5, x: 10, l: 50, c: 100 };
+const roman = (text) => [...text.toLowerCase()].reduce((sum, char, i, all) => sum + (ROMAN[char] < (ROMAN[all[i + 1]] || 0) ? -ROMAN[char] : ROMAN[char]), 0);
+const PAGE_NUMBER = /^[^\p{L}\p{N}]*(?:(?:p[áa]g(?:ina)?|page|p)\.?\s*)?(\d{1,4}|[ivxlc]{1,7})(?:\s*(?:de|of|\/)\s*\d{1,5})?[^\p{L}\p{N}]*$/iu;
+// Devuelve, por página, los trozos que sobran. Una línea solo sobra si:
+//   · está en el margen de arriba o de abajo y separada del texto,
+//   · se repite en el mismo sitio en varias páginas y, si cambia algún número,
+//     ese número avanza igual que las páginas (es el de página).
+// Así no desaparece un «Ejercicio 3» ni la primera fila de una tabla.
+export function repeatedLines(pages, body) {
+  const drop = pages.map(() => new Set());
+  if (pages.length < 2) return drop;
+  const groups = new Map();
+  const edges = pages.map((page, index) => {
+    const lines = groupLines(page.runs.filter((run) => !run.angle));
+    const edge = { top: [], bottom: [], lines };
+    for (const line of lines) {
+      const where = line.bottom < page.height * 0.16 ? "top" : line.top > page.height * 0.84 ? "bottom" : "";
+      if (!where || line.text.length > 160) continue;
+      const number = line.text.match(PAGE_NUMBER)?.[1];
+      const numbers = number ? [/\d/.test(number) ? Number(number) : roman(number)] : (line.text.match(/\d+/g) || []).map(Number);
+      const entry = { index, line, numbers, repeated: false };
+      edge[where].push(entry);
+      const height = Math.round((where === "top" ? line.base : page.height - line.base) / 6);
+      const name = number ? "#" : line.text.toLowerCase().replace(/\d+/g, "#");
+      // Se mira también la altura vecina: un punto de diferencia no separa.
+      const id = [height, height - 1, height + 1].map((h) => `${where}|${h}|${name}`).find((k) => groups.has(k)) || `${where}|${height}|${name}`;
+      if (!groups.has(id)) groups.set(id, []);
+      groups.get(id).push(entry);
     }
-    if (span.text.length <= rem) {
-      rem -= span.text.length;
-    } else {
-      out.push({ ...span, text: span.text.slice(rem) });
-      rem = 0;
+    return edge;
+  });
+  for (const entries of groups.values()) {
+    const seen = new Set(entries.map((entry) => entry.index)).size;
+    if (seen < 2 || (seen < 3 && pages.length > 3)) continue;
+    const changing = entries[0].numbers.map((_, k) => k).filter((k) => entries.some((entry) => entry.numbers[k] !== entries[0].numbers[k]));
+    const isNumber = PAGE_NUMBER.test(entries[0].line.text);
+    if (changing.length || isNumber) {
+      if (changing.length !== 1) continue;
+      const offsets = new Map();
+      for (const entry of entries) {
+        const offset = entry.numbers[changing[0]] - pages[entry.index].number;
+        offsets.set(offset, (offsets.get(offset) || 0) + 1);
+      }
+      if (Math.max(...offsets.values()) < Math.max(2, entries.length * 0.6)) continue;
+      // «Capítulo 3» en la página 3, en grande o en negrita, es un título.
+      if (!isNumber && entries.some((entry) => entry.line.size > body * 1.05 || entry.line.bold) && !/p[áa]g|page|\d+\s*(de|of|\/)\s*\d+/i.test(entries[0].line.text)) continue;
+      // Un título grande repetido en unas pocas páginas (diapositivas) se queda.
+    } else if ((seen < 3 || seen < pages.length * 0.4) && entries.some((entry) => entry.line.size > body * 1.1)) continue;
+    for (const entry of entries) entry.repeated = true;
+  }
+  edges.forEach((edge, index) => {
+    for (const where of ["top", "bottom"]) {
+      const order = where === "top" ? edge.lines : [...edge.lines].reverse();
+      const repeated = new Set(edge[where].filter((entry) => entry.repeated).map((entry) => entry.line));
+      const outer = order.slice(0, order.findIndex((line) => !repeated.has(line)) >>> 0);
+      const last = outer.at(-1), next = order[outer.length];
+      if (!last) continue;
+      const gap = next ? (where === "top" ? next.top - last.bottom : last.top - next.bottom) : Infinity;
+      if (gap < body * 0.45) continue;
+      for (const line of outer) for (const run of line.runs) drop[index].add(run.id);
     }
-  }
-  if (out.length) out[0].text = out[0].text.replace(/^\s+/, "");
-  return out.filter((s) => s.text.length > 0);
+  });
+  return drop;
 }
 
-const BULLET_STRONG_RE = /^([•●○▪▫◦‣⁃·■□▸►❖➢➤])\s+(.+)$/;
-const BULLET_DASH_RE = /^([-–—])\s+(.+)$/;
-const ORDERED_NUM_RE = /^(\d{1,3})([.)])\s+(.+)$/;
-const TERMINAL_PUNCT_RE = /[.!?:…»”"]\s*$/;
-
-function parseListMarker(line, { allowDash = false } = {}) {
-  const strong = line.text.match(BULLET_STRONG_RE);
-  if (strong) {
-    const prefixLen = line.text.indexOf(strong[2]);
-    return { kind: "bullet", prefixLen, text: strong[2] };
+// ---- 3. Tablas, dibujos y fórmulas ----
+function steps(values, tolerance) {
+  const groups = [];
+  for (const value of [...values].sort((a, b) => a - b)) {
+    if (groups.length && value - groups.at(-1).at(-1) <= tolerance) groups.at(-1).push(value);
+    else groups.push([value]);
   }
-  if (allowDash) {
-    const dash = line.text.match(BULLET_DASH_RE);
-    if (dash) {
-      const prefixLen = line.text.indexOf(dash[2]);
-      return { kind: "bullet", prefixLen, text: dash[2] };
-    }
-  }
-  const num = line.text.match(ORDERED_NUM_RE);
-  if (num) {
-    const start = Number(num[1]);
-    // Evitar confundir un año como «2026. Resumen» con una lista numerada.
-    if (start >= 1 && start <= 999) {
-      const prefixLen = line.text.indexOf(num[3]);
-      return { kind: "ordered", start, prefixLen, text: num[3] };
-    }
-  }
-  return null;
+  return groups.map((group) => group.reduce((sum, value) => sum + value, 0) / group.length);
 }
-
-function classifyHeadingLevel(line, bodySize, headingTiers) {
-  const ratio = line.size / bodySize;
-  const text = line.text.trim();
-  if (!text || text.length > 165) return 0;
-
-  const isSizedHeading = ratio >= 1.15 && !BULLET_STRONG_RE.test(text);
-  const isBoldHeading =
-    line.allBold &&
-    ratio >= 0.98 &&
-    text.length <= 105 &&
-    !/[,;]$/.test(text) &&
-    !BULLET_STRONG_RE.test(text);
-
-  if (!isSizedHeading && !isBoldHeading) return 0;
-
-  // Asignación directa compatible 1:1 con doc-editor.css (H1=22pt, H2=16pt, H3=13pt sobre 11pt).
-  if (ratio >= 1.62) return 1;
-  if (ratio >= 1.28) return 2;
-  if (ratio >= 1.14) return 3;
-
-  // Si los tamaños del documento forman niveles claros por debajo de 1.62, respetarlos.
-  if (headingTiers?.length) {
-    const idx = headingTiers.findIndex((t) => Math.abs(t - line.size) <= 1.2);
-    if (idx === 0 && ratio >= 1.25) return 1;
-    if (idx === 1 && ratio >= 1.12) return 2;
+const total = (texts) => texts.reduce((sum, item) => sum + item.text.length, 0);
+const isProse = (lines) => total(lines.filter((line) => line.text.split(/\s+/).filter((word) => /\p{L}{2,}/u.test(word)).length >= 4)) > total(lines) * 0.45;
+function cellNode(lines, right, header, span = 1) {
+  const paragraphs = [];
+  let last = null;
+  for (const line of lines) {
+    // Dentro de una celda, una línea que llega al borde sigue en la siguiente.
+    if (last && Math.abs(last.size - line.size) < 1 && !endsEarly(last, line, right)) paragraphs.push(joinSpans(paragraphs.pop(), line.spans));
+    else paragraphs.push(line.spans);
+    last = line;
   }
-  return isBoldHeading ? 3 : 0;
-}
-
-function median(values, fallback) {
-  if (!values.length) return fallback;
-  const s = [...values].sort((a, b) => a - b);
-  return s[Math.floor(s.length / 2)];
-}
-
-function detectAlignment(line, colLeft, colRight, colWidth, bodySize) {
-  if (colWidth < bodySize * 12) return null;
-  const lineWidth = line.right - line.left;
-  if (lineWidth >= colWidth * 0.84) return null;
-  const leftMargin = line.left - colLeft;
-  const rightMargin = colRight - line.right;
-  if (leftMargin > 18 && rightMargin > 18 && Math.abs(leftMargin - rightMargin) <= Math.max(14, colWidth * 0.06)) {
-    return "center";
-  }
-  if (leftMargin > colWidth * 0.35 && rightMargin <= 12) {
-    return "right";
-  }
-  return null;
-}
-
-function buildBlocksForSection(section, bodySize, headingTiers, pageWidth, allowBorderlessTables) {
-  const rawLines = groupRunsIntoLines(section.runs);
-
-  // Tablas sin bordes dentro de secciones de una sola columna.
-  let extraTables = [];
-  let consumedLineIndices = new Set();
-  if (allowBorderlessTables && section.type === "single" && rawLines.length >= 3) {
-    const res = detectBorderlessTables(rawLines, pageWidth, bodySize);
-    extraTables = res.tables;
-    consumedLineIndices = res.consumedLines;
-  }
-
-  const textLines = rawLines.filter((_, idx) => !consumedLineIndices.has(idx));
-  const visuals = [...section.visuals, ...extraTables].sort((a, b) => a.top - b.top);
-
-  // Métricas de la columna para detectar sangrías, saltos de párrafo y alineación.
-  const bodyLines = textLines.filter((l) => Math.abs(l.size - bodySize) <= bodySize * 0.25 && l.text.length >= 15);
-  const colLeft = bodyLines.length ? Math.min(...bodyLines.map((l) => l.left)) : textLines.length ? Math.min(...textLines.map((l) => l.left)) : 0;
-  const colRight = bodyLines.length ? Math.max(...bodyLines.map((l) => l.right)) : textLines.length ? Math.max(...textLines.map((l) => l.right)) : pageWidth;
-  const colWidth = Math.max(bodySize * 10, colRight - colLeft);
-
-  const gaps = [];
-  for (let i = 1; i < bodyLines.length; i++) {
-    const g = bodyLines[i].top - bodyLines[i - 1].bottom;
-    if (g >= -2 && g <= bodySize * 2.4) gaps.push(g);
-  }
-  const normalLineGap = Math.max(1.5, median(gaps, bodySize * 0.35));
-
-  // Intercalar líneas de texto y elementos visuales (imágenes, tablas, fórmulas) por coordenada vertical.
-  const stream = [
-    ...textLines.map((line) => ({ kind: "line", top: line.top, bottom: line.bottom, line })),
-    ...visuals.map((v) => ({ kind: "visual", top: v.top, bottom: v.bottom, visual: v })),
-  ].sort((a, b) => a.top - b.top);
-
-  const blocks = [];
-  let curParagraph = null;
-  let curHeading = null;
-  let curCode = null;
-  let curList = null; // { kind: "bullet"|"ordered", start, items: [{ spans, markerX, textX, children: [] }] }
-
-  const flushParagraph = () => {
-    if (!curParagraph) return;
-    const text = curParagraph.spans.map((s) => s.text).join("").trim();
-    if (text) {
-      const node = {
-        type: "paragraph",
-        ...(curParagraph.align ? { attrs: { textAlign: curParagraph.align } } : {}),
-        content: spansToPmContent(curParagraph.spans),
-      };
-      node._meta = {
-        endsWithHyphen: /[\p{L}][-\u00AD\u2010]$/u.test(text),
-        endsWithTerminal: TERMINAL_PUNCT_RE.test(text),
-        startsLower: /^[\p{Ll}]/u.test(text),
-        startsIndented: curParagraph.startsIndented,
-        endsShort: curParagraph.lastRight < colRight - Math.max(bodySize * 4, colWidth * 0.18),
-        align: curParagraph.align || "left",
-        spans: curParagraph.spans,
-      };
-      blocks.push(node);
-    }
-    curParagraph = null;
+  return {
+    type: header ? "tableHeader" : "tableCell",
+    ...(span > 1 ? { attrs: { colspan: span, rowspan: 1, colwidth: null } } : {}),
+    content: paragraphs.length ? paragraphs.map((spans) => ({ type: "paragraph", content: inlineNodes(header ? spans.map((item) => ({ ...item, bold: false })) : spans) })) : [{ type: "paragraph" }],
   };
-
-  const flushHeading = () => {
-    if (!curHeading) return;
-    const text = curHeading.spans.map((s) => s.text).join("").trim();
-    if (text) {
-      blocks.push({
-        type: "heading",
-        attrs: { level: curHeading.level, ...(curHeading.align ? { textAlign: curHeading.align } : {}) },
-        content: spansToPmContent(curHeading.spans),
-      });
-    }
-    curHeading = null;
-  };
-
-  const flushCode = () => {
-    if (!curCode) return;
-    const text = curCode.lines.join("\n").trimEnd();
-    if (text) {
-      blocks.push({
-        type: "codeBlock",
-        content: [{ type: "text", text }],
-      });
-    }
-    curCode = null;
-  };
-
-  const buildListNode = (list) => {
-    const type = list.kind === "ordered" ? "orderedList" : "bulletList";
-    const attrs = list.kind === "ordered" ? { start: list.start, type: null } : undefined;
-    const items = list.items.map((item) => {
-      const content = [{ type: "paragraph", content: spansToPmContent(item.spans) }];
-      if (item.sublist) content.push(buildListNode(item.sublist));
-      return { type: "listItem", content };
+}
+const allBold = (cells) => cells.every((cell) => cell.runs.every((run) => run.bold));
+// Tablas con bordes dibujados: las líneas forman una rejilla con texto en
+// varias filas y columnas. Las celdas unidas en horizontal se respetan.
+export function borderedTables(runs, shapes) {
+  if (shapes.rows.length < 3 || shapes.columns.length < 2 || shapes.rows.length + shapes.columns.length > 12000) return [];
+  const lines = [...shapes.rows.map((row) => ({ ...box(row.left, row.y - 0.5, row.right, row.y + 0.5), row: true })), ...shapes.columns.map((column) => box(column.x - 0.5, column.top, column.x + 0.5, column.bottom))];
+  const tables = [];
+  for (const group of cluster(lines, 2)) {
+    const zone = union(group);
+    const rows = group.filter((line) => line.row), columns = group.filter((line) => !line.row);
+    if (rows.length < 3 || columns.length < 2 || zone.width < 60 || zone.height < 20) continue;
+    const ys = steps(rows.filter((line) => line.width >= Math.min(zone.width * 0.12, 30)).map(middle), 3.5);
+    const xs = steps(columns.map(center), 3.5);
+    // Rejilla abierta por los lados: el borde es el final de las líneas.
+    if (xs[0] - zone.left > 12) xs.unshift(zone.left);
+    if (zone.right - xs.at(-1) > 12) xs.push(zone.right);
+    if (xs.length < 3 || ys.length < 3 || xs.length > 26 || ys.length > 160) continue;
+    const inside = runs.filter((run) => !run.angle && centerIn(run, grow(zone, 1)));
+    if (inside.some((run) => run.left < zone.left - 6 || run.right > zone.right + 6)) continue;
+    const place = (value, edges) => Math.max(0, Math.min(edges.length - 2, edges.findLastIndex((edge) => edge <= value + 0.5)));
+    // ¿Hay un borde vertical a la izquierda de la columna c a esta altura?
+    const wall = (c, y) => columns.some((line) => Math.abs(center(line) - xs[c]) <= 4 && line.top <= y && line.bottom >= y);
+    const grid = ys.slice(1).map((bottom, r) => {
+      const cells = [];
+      for (let c = 0; c < xs.length - 1; c++) {
+        if (cells.length && !wall(c, (ys[r] + bottom) / 2)) cells.at(-1).span++;
+        else cells.push({ from: c, span: 1, runs: [] });
+      }
+      return cells;
     });
-    const node = attrs ? { type, attrs, content: items } : { type, content: items };
-    node._listMeta = { kind: list.kind, start: list.start, count: list.items.length };
-    return node;
-  };
-
-  const flushList = () => {
-    if (!curList) return;
-    if (curList.items.length) blocks.push(buildListNode(curList));
-    curList = null;
-  };
-
-  const flushAll = () => {
-    flushParagraph();
-    flushHeading();
-    flushCode();
-    flushList();
-  };
-
-  for (let idx = 0; idx < stream.length; idx++) {
-    const entry = stream[idx];
-    if (entry.kind === "visual") {
-      flushAll();
-      const v = entry.visual;
-      if (v.kind === "table") {
-        blocks.push(v.node);
-      } else if (v.kind === "image" || v.kind === "vector" || v.kind === "formula") {
-        const widthPct = Math.round(Math.min(100, Math.max(18, ((v.width / Math.max(1, colWidth)) * 100))));
-        const leftSpace = v.left - colLeft;
-        const rightSpace = colRight - v.right;
-        let align = "center";
-        if (widthPct < 82) {
-          if (leftSpace < 16 && rightSpace > 30) align = "left";
-          else if (rightSpace < 16 && leftSpace > 30) align = "right";
-        }
-        blocks.push({
-          type: "image",
-          attrs: { image: v.imageId, alt: v.alt || "", width: widthPct, align },
-          _visualRef: v,
-        });
-      }
-      continue;
+    for (const run of inside) {
+      const c = place(run.left + Math.min(run.width / 2, 6), xs);
+      grid[place(middle(run), ys)].findLast((cell) => cell.from <= c).runs.push(run);
     }
-
-    const line = entry.line;
-    const prevEntry = idx > 0 && stream[idx - 1].kind === "line" ? stream[idx - 1].line : null;
-    const nextEntry = idx + 1 < stream.length && stream[idx + 1].kind === "line" ? stream[idx + 1].line : null;
-    const gapFromPrev = prevEntry ? line.top - prevEntry.bottom : Infinity;
-    const gapToNext = nextEntry ? nextEntry.top - line.bottom : Infinity;
-    const align = detectAlignment(line, colLeft, colRight, colWidth, bodySize);
-
-    // 1. Código monoespaciado (2+ líneas seguidas o continuación de bloque de código).
-    if (line.allMono && (curCode || (nextEntry?.allMono && gapToNext <= bodySize * 1.8))) {
-      flushParagraph();
-      flushHeading();
-      flushList();
-      if (!curCode || gapFromPrev > bodySize * 2.2) {
-        flushCode();
-        curCode = { lines: [line.text], lastBottom: line.bottom };
-      } else {
-        curCode.lines.push(line.text);
-        curCode.lastBottom = line.bottom;
-      }
-      continue;
-    } else {
-      flushCode();
+    const filled = grid.filter((row) => row.some((cell) => cell.runs.length));
+    // Un gráfico con cuadrícula o un recuadro de texto no son tablas.
+    if (filled.length < 2 || filled.length < grid.length * 0.3 || filled.filter((row) => row.filter((cell) => cell.runs.length).length >= 2).length < Math.max(2, filled.length * 0.5)) continue;
+    const top = box(zone.left, ys[0], zone.right, ys[1]);
+    const first = filled[0].filter((cell) => cell.runs.length);
+    const shaded = filled[0] === grid[0] && shapes.fills.reduce((sum, fill) => sum + (fill.height < top.height * 1.6 ? overlap(fill, top) : 0), 0) > area(top) * 0.6 && !shapes.fills.some((fill) => fill.top > ys[1] - 2 && fill.width > zone.width * 0.5 && touches(fill, zone));
+    const header = first.length > 1 && (shaded || (allBold(first) && !allBold(filled[1])));
+    const content = filled.map((cells, r) => ({ type: "tableRow", content: cells.map((cell) => cellNode(groupLines(cell.runs), xs[cell.from + cell.span] - 3, header && r === 0, cell.span)) }));
+    tables.push({ kind: "table", ...zone, runs: inside, node: { type: "table", content }, columns: xs.length - 1, header });
+  }
+  return tables;
+}
+// Sin bordes solo se acepta lo inequívoco: varias filas con las mismas columnas
+// bien separadas y alineadas, y celdas cortas.
+export function borderlessTables(lines, body) {
+  const tables = [];
+  const rowsOf = lines.map((line) => {
+    const cells = [];
+    for (const run of line.runs) {
+      const last = cells.at(-1);
+      if (last && run.left - last.right < body * 1.4) {
+        last.runs.push(run);
+        last.right = Math.max(last.right, run.right);
+      } else cells.push({ left: run.left, right: run.right, runs: [run] });
     }
-
-    // 2. Comprobar título (antes que lista numerada para no romper «1. Introducción» en negrita/grande).
-    let headingLevel = classifyHeadingLevel(line, bodySize, headingTiers);
-    if (headingLevel === 3 && line.size <= bodySize * 1.12) {
-      // Un texto en negrita del tamaño del cuerpo solo es título si está aislado
-      // (no incrustado a continuación directa de un párrafo normal sin hueco).
-      const isolatedBefore = !prevEntry || gapFromPrev > normalLineGap * 1.35 || prevEntry.size > bodySize * 1.15;
-      const isolatedAfter = !nextEntry || gapToNext > normalLineGap * 1.2 || !nextEntry.allBold;
-      const looksLikeList = Boolean(parseListMarker(line, { allowDash: false }));
-      // Un título numerado en negrita tipo «1. Introducción» sí cuenta si está aislado y sin punto final.
-      const numberedHeading = /^\d+(?:\.\d+)*\.?\s+\p{Lu}/u.test(line.text) && !/\.$/.test(line.text);
-      if (!isolatedBefore || !isolatedAfter || (looksLikeList && !numberedHeading)) headingLevel = 0;
-    }
-    if (headingLevel > 0) {
-      flushParagraph();
-      flushList();
-      if (curHeading && curHeading.level === headingLevel && gapFromPrev <= line.size * 0.9 && curHeading.align === align) {
-        curHeading.spans = joinSpans(curHeading.spans, line.spans);
-        curHeading.lastBottom = line.bottom;
-      } else {
-        flushHeading();
-        curHeading = { level: headingLevel, align, spans: cloneSpans(line.spans), lastBottom: line.bottom };
-      }
-      continue;
-    } else {
-      flushHeading();
-    }
-
-    // 3. Listas con viñetas y listas numeradas.
-    const nextHasDash = nextEntry ? BULLET_DASH_RE.test(nextEntry.text) : false;
-    const allowDash = Boolean(curList?.kind === "bullet" || nextHasDash || line.left > colLeft + bodySize * 0.6);
-    const marker = parseListMarker(line, { allowDash });
-    if (marker) {
-      flushParagraph();
-      const itemSpans = stripLeadingPrefix(line.spans, marker.prefixLen);
-      const item = { spans: itemSpans.length ? itemSpans : cloneSpans(line.spans), markerX: line.left, bottom: line.bottom, sublist: null };
-
-      if (curList) {
-        const rootMarkerX = curList.items[0].markerX;
-        // Sublista anidada si está claramente más sangrada que la lista padre.
-        if (line.left >= rootMarkerX + Math.max(10, bodySize * 0.9)) {
-          const parentItem = curList.items[curList.items.length - 1];
-          if (!parentItem.sublist || parentItem.sublist.kind !== marker.kind) {
-            parentItem.sublist = { kind: marker.kind, start: marker.start || 1, items: [item] };
-          } else {
-            parentItem.sublist.items.push(item);
-          }
-          continue;
-        }
-        if (curList.kind === marker.kind && gapFromPrev <= bodySize * 2.5) {
-          curList.items.push(item);
-          continue;
-        }
-        flushList();
-      }
-      curList = { kind: marker.kind, start: marker.start || 1, items: [item] };
-      continue;
-    }
-
-    // Continuación de un elemento de lista que ocupa varias líneas.
-    if (curList && gapFromPrev <= Math.max(normalLineGap * 1.45, bodySize * 0.85)) {
-      const lastItem = curList.items[curList.items.length - 1];
-      const activeItem = lastItem.sublist ? lastItem.sublist.items[lastItem.sublist.items.length - 1] : lastItem;
-      const lastText = activeItem.spans.map((s) => s.text).join("").trim();
-      const indentedToText = line.left >= activeItem.markerX + bodySize * 0.35;
-      const continuesSentence = !TERMINAL_PUNCT_RE.test(lastText) || /[\p{L}][-\u00AD\u2010]$/u.test(lastText);
-      if (indentedToText || (continuesSentence && line.left >= colLeft - 2)) {
-        activeItem.spans = joinSpans(activeItem.spans, line.spans);
-        activeItem.bottom = line.bottom;
+    return cells;
+  });
+  const plain = (cell) => cell.runs.map((run) => run.text).join(" ").trim();
+  for (let i = 0; i < lines.length; i++) {
+    const count = rowsOf[i].length;
+    if (count < 2 || count > 12) continue;
+    let j = i + 1;
+    while (j < lines.length && rowsOf[j].length === count && lines[j].top - lines[j - 1].bottom < body * 1.6 && Math.abs(lines[j].size - lines[i].size) < 1.5) j++;
+    const rows = rowsOf.slice(i, j);
+    if (rows.length < (count === 2 ? 4 : 3)) continue;
+    const columns = rows[0].map((_, c) => rows.map((row) => row[c]));
+    const apart = columns.every((cells, c) => !c || Math.min(...cells.map((cell) => cell.left)) - Math.max(...columns[c - 1].map((cell) => cell.right)) >= body * 0.9);
+    const even = (values) => Math.max(...values) - Math.min(...values) < 4;
+    const aligned = columns.every((cells) => even(cells.map((cell) => cell.left)) || even(cells.map((cell) => cell.right)) || even(cells.map(center)));
+    const texts = rows.flat().map(plain);
+    const short = texts.reduce((sum, text) => sum + text.length, 0) / texts.length < 26;
+    const markers = rows.every((row) => /^([•●○▪■\-–*]|\(?[\p{L}\d]{1,3}[.)])$/u.test(plain(row[0])));
+    if (!apart || !aligned || !short || markers || texts.some((text) => LEADERS.test(text))) continue;
+    const header = allBold(rows[0]) && !allBold(rows[1]);
+    const content = rows.map((row, r) => ({ type: "tableRow", content: row.map((cell) => cellNode(groupLines(cell.runs), Infinity, header && r === 0)) }));
+    tables.push({ kind: "table", ...union(lines.slice(i, j)), lines: new Set(lines.slice(i, j)), node: { type: "table", content }, columns: count, header });
+    i = j - 1;
+  }
+  return tables;
+}
+// Diagramas y gráficos: grupos de trazos con poco texto. Si lo dibujado son
+// recuadros o fondos con el texto dentro, es decoración: se queda el texto.
+// Un diseño a toda página con mucho texto tampoco se cambia por una foto;
+// `out.skipped` cuenta los que se dejan sin dibujo, para avisar.
+export function drawings(runs, shapes, tables, page, body) {
+  const out = Object.assign([], { skipped: 0 });
+  const flat = runs.filter((run) => !run.angle);
+  const decoration = (shape) => shape.width > page.width * 0.3 && shape.height > 20 && isProse(groupLines(flat.filter((run) => centerIn(run, shape))));
+  const loose = shapes.shapes.filter((shape) => !tables.some((table) => overlap(shape, table) > area(shape) * 0.5) && !shapes.images.some((image) => overlap(shape, image) > area(shape) * 0.7) && !(shape.segments <= 8 && decoration(shape)));
+  // Los ejes de un gráfico son líneas rectas: cuentan para su tamaño.
+  const lines = [...shapes.rows.map((row) => box(row.left, row.y, row.right, row.y)), ...shapes.columns.map((column) => box(column.x, column.top, column.x, column.bottom))].filter((line) => line.width < page.width * 0.8 && !tables.some((table) => touches(line, table, 2)));
+  for (const group of cluster(loose, 7)) {
+    let zone = union(group);
+    if (zone.width < 24 || zone.height < 18) continue;
+    for (const line of lines) if (touches(line, zone, 5)) zone = union([zone, line]);
+    const inside = runs.filter((run) => centerIn(run, grow(zone, 3)));
+    const text = groupLines(inside.filter((run) => !run.angle));
+    const segments = group.reduce((sum, shape) => sum + shape.segments, 0);
+    const drawn = group.filter((shape) => !shape.plain);
+    if (inside.length) {
+      const boxes = group.filter((shape) => shape.plain && shape.width > body && shape.height > body * 0.7);
+      const holders = boxes.filter((shape) => inside.some((run) => centerIn(run, shape))).length;
+      if (group.length <= 2 || (drawn.length < 3 && holders >= boxes.length / 2)) continue;
+      if (isProse(text) || (area(zone) > page.width * page.height * 0.5 && chars(inside) > 300) || (chars(inside) > 300 && chars(inside) > segments * 4)) {
+        if (drawn.length > 2) out.skipped++;
         continue;
       }
     }
-    flushList();
-
-    // 4. Párrafos normales: unir líneas del mismo párrafo o iniciar uno nuevo.
-    const startsIndented = line.left > colLeft + Math.max(8, bodySize * 0.85) && !align;
-    let newParagraph = !curParagraph;
-    if (curParagraph) {
-      const prevText = curParagraph.spans.map((s) => s.text).join("").trim();
-      const prevEndedHyphen = /[\p{L}][-\u00AD\u2010]$/u.test(prevText);
-      const prevEndedTerminal = TERMINAL_PUNCT_RE.test(prevText);
-      const prevEndedShort = curParagraph.lastRight < colRight - Math.max(bodySize * 3.8, colWidth * 0.15);
-      const largeGap = gapFromPrev > Math.max(normalLineGap * 1.38, bodySize * 0.65);
-
-      if (curParagraph.align !== align) newParagraph = true;
-      else if (largeGap && !prevEndedHyphen) newParagraph = true;
-      else if (startsIndented && !prevEndedHyphen && !/[,;]\s*$/.test(prevText)) newParagraph = true;
-      else if (prevEndedShort && prevEndedTerminal) newParagraph = true;
-    }
-
-    if (newParagraph) {
-      flushParagraph();
-      curParagraph = {
-        align,
-        startsIndented,
-        spans: cloneSpans(line.spans),
-        lastBottom: line.bottom,
-        lastRight: line.right,
-      };
-    } else {
-      curParagraph.spans = joinSpans(curParagraph.spans, line.spans);
-      curParagraph.lastBottom = line.bottom;
-      curParagraph.lastRight = line.right;
-    }
-  }
-
-  flushAll();
-  return blocks;
-}
-
-// ---- Unión de párrafos y listas entre columnas y entre páginas ----
-
-function mergeBlocksAcrossBoundaries(blockGroups) {
-  const out = [];
-  for (const group of blockGroups) {
-    for (let i = 0; i < group.length; i++) {
-      const next = group[i];
-      const prev = out.at(-1);
-
-      // Solo intentar fusionar el primer bloque de cada grupo (cambio de columna o de página).
-      if (i === 0 && prev) {
-        if (prev.type === "paragraph" && next.type === "paragraph" && prev._meta && next._meta) {
-          const sameAlign = prev._meta.align === next._meta.align && prev._meta.align === "left";
-          const shouldMerge =
-            sameAlign &&
-            (prev._meta.endsWithHyphen ||
-              (!prev._meta.endsWithTerminal && !next._meta.startsIndented && (!prev._meta.endsShort || next._meta.startsLower)) ||
-              (!prev._meta.endsWithTerminal && next._meta.startsLower));
-          if (shouldMerge) {
-            const joined = joinSpans(prev._meta.spans, next._meta.spans);
-            const joinedText = joined.map((s) => s.text).join("").trim();
-            prev.content = spansToPmContent(joined);
-            prev._meta = {
-              ...next._meta,
-              startsIndented: prev._meta.startsIndented,
-              spans: joined,
-              endsWithHyphen: /[\p{L}][-\u00AD\u2010]$/u.test(joinedText),
-              endsWithTerminal: TERMINAL_PUNCT_RE.test(joinedText),
-            };
-            continue;
-          }
-        }
-        // Unir listas continuas partidas por un salto de página o columna.
-        if (prev._listMeta && next._listMeta && prev._listMeta.kind === next._listMeta.kind) {
-          const continuousOrdered =
-            prev._listMeta.kind === "bullet" || next._listMeta.start === prev._listMeta.start + prev._listMeta.count;
-          if (continuousOrdered) {
-            prev.content.push(...next.content);
-            prev._listMeta.count += next._listMeta.count;
-            continue;
-          }
-        }
-      }
-      out.push(next);
-    }
-  }
-
-  // Limpiar metadatos internos antes de pasar por sanitizeDoc.
-  for (const block of out) {
-    delete block._meta;
-    delete block._listMeta;
-    delete block._visualRef;
+    if (!drawn.length && group.length < 4) continue;
+    if (segments < 3) continue;
+    // Las etiquetas que asoman por el borde se recortan enteras.
+    zone = intersect(union([grow(zone, 3), ...inside]), box(0, 0, page.width, page.height));
+    out.push({ kind: "drawing", ...zone, runs: inside, alt: text.map((line) => line.text).join(" ") || "Dibujo del PDF" });
   }
   return out;
 }
-
-// ---- Pipeline puro sobre páginas ya extraídas (testeable en Node sin DOM) ----
-
-export function convertExtractedPages(pages, options = {}) {
-  if (!pages.length) {
-    return { doc: sanitizeDoc({ type: "doc", content: [{ type: "paragraph" }] }), stats: { pages: 0, headings: 0, tables: 0, images: 0, lists: 0, multiColumnPages: 0 } };
-  }
-
-  const bodySize = computeBodyFontSize(pages);
-  const excludedHeaders = detectRepeatedHeadersFooters(pages, bodySize);
-
-  // Recoger niveles de tamaño de título en todo el documento para coherencia global.
-  const headingSizeCandidates = [];
-  for (let p = 0; p < pages.length; p++) {
-    const filtered = pages[p].runs.filter((r) => !excludedHeaders[p].has(r.id));
-    for (const line of groupRunsIntoLines(filtered)) {
-      if (line.size >= bodySize * 1.15 && line.text.length < 160) headingSizeCandidates.push(line.size);
-    }
-  }
-  const headingTiers = clusterValues(headingSizeCandidates, 1.2).sort((a, b) => b - a);
-
-  const blockGroups = [];
-  const stats = {
-    pages: pages.length,
-    bodySize,
-    headings: 0,
-    tables: 0,
-    images: 0,
-    complexRegions: 0,
-    lists: 0,
-    removedHeaderFooterRuns: 0,
-    multiColumnPages: 0,
-  };
-
-  for (let p = 0; p < pages.length; p++) {
-    const page = pages[p];
-    const visuals = page.visuals || { images: [], hLines: [], vLines: [], shadedRects: [], vectorPrimitives: [], hasFullPageImage: false };
-    const excluded = excludedHeaders[p];
-    stats.removedHeaderFooterRuns += excluded.size;
-
-    const activeRuns = page.runs.filter((r) => !excluded.has(r.id));
-
-    // 1. Tablas con bordes.
-    const borderedTables = detectBorderedTables(activeRuns, visuals.hLines, visuals.vLines, visuals.shadedRects, page.width, bodySize);
-    const tableRunIds = new Set();
-    for (const t of borderedTables) for (const id of t.consumedRunIds) tableRunIds.add(id);
-
-    const afterTablesRuns = activeRuns.filter((r) => !tableRunIds.has(r.id));
-
-    // 2. Zonas complejas (dibujos vectoriales y fórmulas multinivel).
-    const { regions: complexRegions, consumedRunIds: complexRunIds } = detectComplexRegions(
-      afterTablesRuns,
-      visuals,
-      borderedTables,
-      page.width,
-      page.height,
-      bodySize,
-    );
-    const textRuns = afterTablesRuns.filter((r) => !complexRunIds.has(r.id));
-
-    // 3. Imágenes embebidas (descartando las que ya queden dentro de una tabla o zona compleja, o portadas/fondos con texto encima).
-    const embeddedImages = visuals.images
-      .filter((img) => {
-        if (borderedTables.some((t) => overlapArea(img, t) > img.area * 0.5)) return false;
-        if (complexRegions.some((rg) => overlapArea(img, rg) > img.area * 0.5)) return false;
-        // Si la imagen está debajo de mucho texto (fondo decorativo), no insertarla como foto suelta.
-        const coveredRuns = textRuns.filter((r) => {
-          const cx = (r.left + r.right) / 2;
-          const cy = (r.top + r.bottom) / 2;
-          return cx >= img.left && cx <= img.right && cy >= img.top && cy <= img.bottom;
-        });
-        const coveredChars = coveredRuns.reduce((sum, r) => sum + r.text.trim().length, 0);
-        if (coveredChars > 40) return false;
-        return true;
-      })
-      .map((img) => ({
-        kind: "image",
-        ...img,
-        imageId: img.imageId || options.allocateVisual?.(p, img, "image") || "",
-        alt: img.alt || `Imagen de la página ${page.pageNumber || p + 1}`,
-      }))
-      .filter((img) => img.imageId);
-
-    const complexBlocks = complexRegions
-      .map((rg) => ({
-        ...rg,
-        imageId: rg.imageId || options.allocateVisual?.(p, rg, rg.kind) || "",
-      }))
-      .filter((rg) => rg.imageId);
-
-    // Página parcialmente escaneada (sin texto útil pero con imagen de página entera).
-    if (!textRuns.length && !borderedTables.length && !embeddedImages.length && !complexBlocks.length && visuals.hasFullPageImage) {
-      const fullRect = { left: 0, top: 0, right: page.width, bottom: page.height, width: page.width, height: page.height };
-      const imageId = options.allocateVisual?.(p, fullRect, "scanned-page") || "";
-      if (imageId) {
-        embeddedImages.push({ kind: "image", ...fullRect, imageId, alt: `Página ${page.pageNumber || p + 1} (imagen)` });
+const MATH_SIGN = /[∑∏∫∮√∂∇≤≥≠≈≡∈∉⊂⊃∪∩∀∃±×÷=+−^α-ωΓΔΘΛΞΠΣΦΨΩ]/gu;
+const longWords = (text) => text.split(/\s+/).filter((word) => /^\p{L}{4,}[,.;:]?$/u.test(word)).length;
+// Fórmulas de varios pisos (fracciones, sumatorios con límites): en líneas de
+// texto no se entienden, así que entran como imagen. Las de una línea son texto.
+export function formulas(runs, shapes, body) {
+  const out = [];
+  const used = new Set();
+  const free = () => runs.filter((run) => !used.has(run) && !run.angle);
+  const add = (zone, inside) => {
+    // Lo que sigue en la misma fila sin un hueco grande es la misma fórmula.
+    const rest = free();
+    for (let grew = true; grew; ) {
+      grew = false;
+      for (const run of rest) {
+        if (inside.includes(run) || middle(run) < zone.top || middle(run) > zone.bottom || run.left > zone.right + body * 2.2 || run.right < zone.left - body * 2.2) continue;
+        inside.push(run);
+        zone = union([zone, run]);
+        grew = true;
       }
     }
+    const text = groupLines(inside).map((line) => line.text).join(" ");
+    if (longWords(text) > 3 || !(text.match(MATH_SIGN) || inside.some((run) => run.math) || !longWords(text))) return;
+    for (const run of inside) used.add(run);
+    out.push({ kind: "formula", ...grow(zone, 3), runs: inside, alt: text });
+  };
+  for (const bar of shapes.rows) {
+    const width = bar.right - bar.left;
+    if (width < 6 || width > body * 22) continue;
+    const near = free().filter((run) => run.left >= bar.left - 3 && run.right <= bar.right + 3);
+    const over = near.filter((run) => bar.y - run.base >= -1 && bar.y - run.base < body * 1.3);
+    const under = near.filter((run) => run.base > bar.y && Math.abs(run.top - bar.y) < body * 0.9);
+    // En un subrayado, el texto de abajo no queda centrado bajo la raya.
+    const centered = (group) => group.length && Math.abs(center(union(group)) - (bar.left + bar.right) / 2) < Math.max(3, width * 0.12);
+    if (centered(over) && centered(under)) add(union([...over, ...under]), [...over, ...under]);
+  }
+  let band = [];
+  const flush = () => {
+    const inside = band.flatMap((line) => line.runs);
+    const text = band.map((line) => line.text).join(" ");
+    const signs = Math.max(inside.filter((run) => run.math).length, (text.match(MATH_SIGN) || []).length);
+    if (band.length > 1 && band.length < 9 && signs >= 3 && !longWords(text) && inside.some((run) => run.size < body * 0.85 || run.size > body * 1.2)) add(union(band), inside);
+    band = [];
+  };
+  for (const line of groupLines(free())) {
+    if (band.length && line.top - union(band).bottom > body * 0.3) flush();
+    band.push(line);
+  }
+  flush();
+  return out;
+}
 
-    const visualBlocks = [...borderedTables, ...embeddedImages, ...complexBlocks];
-    const { sections, multiColumn } = segmentPageIntoColumns(textRuns, visualBlocks, page.width);
-    if (multiColumn) stats.multiColumnPages++;
+// ---- 4. Orden de lectura ----
+// Busca un pasillo vertical con texto corrido a los dos lados.
+function findGutter(lines, body) {
+  const zone = union(lines);
+  if (zone.width < body * 24) return null;
+  const pieces = lines.map((line) => {
+    const out = [];
+    for (const run of [...line.runs].sort((a, b) => a.left - b.left)) {
+      const last = out.at(-1);
+      if (last && run.left - last.right < Math.max(6, body * 0.75)) {
+        last.right = Math.max(last.right, run.right);
+        last.length += run.text.length;
+      } else out.push({ left: run.left, right: run.right, length: run.text.length, top: line.top, bottom: line.bottom });
+    }
+    return out;
+  });
+  let best = null;
+  for (let x = zone.left + zone.width * 0.18; x <= zone.left + zone.width * 0.82; x += 3) {
+    const left = [], right = [];
+    for (const line of pieces) {
+      if (line.some((piece) => piece.left < x && piece.right > x)) continue;
+      for (const piece of line) (piece.right <= x ? left : right).push(piece);
+    }
+    if (left.length < 3 || right.length < 3) continue;
+    const a = union(left), b = union(right);
+    if (b.left - a.right < Math.max(6, body * 0.7)) continue;
+    const together = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+    if (together < Math.max(body * 3, (Math.max(a.bottom, b.bottom) - Math.min(a.top, b.top)) * 0.25)) continue;
+    // Texto corrido a los dos lados, no una tabla ni una lista de datos.
+    const prose = (side, width) => median(side.map((piece) => piece.length), 0) >= 14 && median(side.map((piece) => piece.right - piece.left), 0) > width * 0.45;
+    if (!prose(left, a.width) || !prose(right, b.width)) continue;
+    const score = left.length + right.length;
+    if (!best || score > best.score) best = { score, x: (a.right + b.left) / 2 };
+  }
+  return best?.x ?? null;
+}
+// Las líneas que cruzan el pasillo (títulos, resúmenes, figuras anchas) parten
+// la página en franjas; dentro de cada franja se lee una columna entera y luego
+// la otra. Se repite dentro de cada columna, así que valen también tres.
+export function splitColumns(runs, visuals, body, depth = 0) {
+  if (!runs.length && !visuals.length) return [];
+  const lines = groupLines(runs);
+  const x = depth < 3 && lines.length >= 5 ? findGutter(lines, body) : null;
+  if (x === null) return [{ runs, visuals }];
+  const across = (item) => item.left < x - 4 && item.right > x + 4;
+  const bars = [...lines.filter((line) => line.runs.some(across)).map((line) => ({ at: middle(line), runs: line.runs })), ...visuals.filter(across).map((visual) => ({ at: middle(visual), visual }))].sort((a, b) => a.at - b.at);
+  const taken = new Set(bars.flatMap((bar) => bar.runs || [bar.visual]));
+  // Cada trozo va a la franja que le toca por su centro: ninguno se queda fuera.
+  const bands = Array.from({ length: bars.length + 1 }, () => ({ runs: [[], []], visuals: [[], []] }));
+  const put = (item, kind) => bands[bars.findLastIndex((bar) => bar.at <= middle(item)) + 1][kind][center(item) < x ? 0 : 1].push(item);
+  for (const run of runs) if (!taken.has(run)) put(run, "runs");
+  for (const visual of visuals) if (!taken.has(visual)) put(visual, "visuals");
+  const out = [];
+  bands.forEach((band, index) => {
+    for (const side of [0, 1]) out.push(...splitColumns(band.runs[side], band.visuals[side], body, depth + 1).map((section) => ({ ...section, column: true })));
+    const bar = bars[index];
+    if (!bar) return;
+    // Varias líneas a lo ancho seguidas forman una sola sección.
+    if (!out.at(-1)?.wide) out.push({ runs: [], visuals: [], wide: true, column: true });
+    if (bar.visual) out.at(-1).visuals.push(bar.visual);
+    else out.at(-1).runs.push(...bar.runs);
+  });
+  return out;
+}
 
-    for (const section of sections) {
-      const built = buildBlocksForSection(section, bodySize, headingTiers, page.width, !multiColumn);
-      if (built.length) blockGroups.push(built);
+// ---- 5. Bloques ----
+export function inlineNodes(spans) {
+  const out = [];
+  for (const { text, bold, italic, mono, link } of spans) {
+    const href = link ? safeLink(link) : "";
+    // En el editor, el código no admite otras marcas.
+    const marks = [...(bold ? [{ type: "bold" }] : []), ...(italic ? [{ type: "italic" }] : []), ...(mono && !bold && !italic && !href ? [{ type: "code" }] : []), ...(href ? [{ type: "link", attrs: { href } }] : [])];
+    text.split("\n").forEach((part, index) => {
+      if (index) out.push({ type: "hardBreak" });
+      if (part) out.push(marks.length ? { type: "text", text: part, marks } : { type: "text", text: part });
+    });
+  }
+  return out;
+}
+const CUT_WORD = /\p{L}[-­‐]$/u;
+// Une una línea con la siguiente. `hyphenated` son las palabras que el propio
+// PDF escribe con guion en mitad de una línea: esas lo conservan.
+export function joinSpans(before, after, { hyphenated = null, lineBreak = false } = {}) {
+  const a = before.map((item) => ({ ...item })), b = after.map((item) => ({ ...item }));
+  if (!a.length || !b.length) return [...a, ...b];
+  const last = a.at(-1), first = b[0];
+  const head = textOf(b).match(/^[\p{L}\p{N}]+/u)?.[0] || "";
+  const tail = textOf(a).match(/\S+$/)?.[0] || "";
+  let glue = " ";
+  if (lineBreak) glue = "\n";
+  else if (tail.endsWith("­") && head) {
+    last.text = last.text.slice(0, -1);
+    glue = "";
+  } else if (/[\p{L}\p{N}][-‐‑]$/u.test(tail) && head) {
+    glue = "";
+    const word = tail.match(/\p{L}{2,}[-‐]$/u)?.[0];
+    if (word && /^\p{Ll}/u.test(head) && !/[/@_]|\.\p{L}/u.test(tail) && !hyphenated?.has(`${word.slice(0, -1)}-${head}`.toLowerCase())) last.text = last.text.slice(0, -1);
+  } else if (last.link && last.link === first.link && /^(https?:|www\.)/i.test(tail)) glue = "";
+  if (sameLook(last, first)) {
+    last.text += glue + first.text;
+    b.shift();
+  } else if (plainLook(last)) last.text += glue;
+  else if (glue && plainLook(first)) first.text = glue + first.text;
+  else if (glue) b.unshift(plainSpan(glue));
+  return [...a.filter((item) => item.text), ...b];
+}
+function cutStart(spans, count) {
+  const out = [];
+  for (const item of spans) {
+    if (item.text.length > count) out.push({ ...item, text: item.text.slice(count) });
+    count = Math.max(0, count - item.text.length);
+  }
+  return tidySpans(out);
+}
+const LEADERS = /(\.\s?){5,}|…{2,}|_{6,}/;
+const ENDS = /[.!?:…»”")]\s*$/;
+const BULLET = /^([•●○▪▫◦‣⁃∙◆■□▸►❖➢➤✓✔]|[-–*](?= ))\s*(?=\S)/u;
+const NUMBER = /^(\d{1,3})[.)]\s+(?=\S)/;
+const LETTER = /^\(?(\p{L}|[ivx]{2,4}|\d{1,2})\)\s/u;
+// Un salto de línea es querido (dirección, verso, línea de índice) si la
+// primera palabra de la siguiente habría cabido.
+function endsEarly(line, next, right) {
+  const first = next.text.split(/\s/)[0].length;
+  return line.right + (next.width * (first + 1)) / Math.max(first, next.text.length) < right - line.size * 0.5;
+}
+function headingLevel(line, body) {
+  const ratio = line.size / body;
+  if (line.text.length > 200 || !/\p{L}{2}/u.test(line.text) || BULLET.test(line.text) || LEADERS.test(line.text)) return 0;
+  // Proporciones de la hoja del editor: 22, 16 y 13 sobre 11.
+  if (ratio >= 1.6) return 1;
+  if (ratio >= 1.28) return 2;
+  if (ratio >= 1.13) return 3;
+  return line.bold && ratio >= 0.95 && line.text.length <= 110 && !/[,;.]$/.test(line.text) ? 3 : 0;
+}
+// La letra capital de un capítulo va con la primera línea, no con la tercera.
+function settleDropCaps(runs, body) {
+  for (const cap of runs) {
+    if (cap.size < body * 1.8 || !/^\p{Lu}$/u.test(cap.text.trim())) continue;
+    const beside = runs.filter((run) => run !== cap && Math.abs(run.size - body) < body * 0.2 && run.left >= cap.right - 2 && run.left < cap.right + body * 2 && run.base > cap.top && run.base <= cap.base + body * 0.4);
+    if (new Set(beside.map((run) => Math.round(run.base))).size < 2) continue;
+    const first = beside.reduce((a, b) => (b.base < a.base ? b : a));
+    Object.assign(cap, { text: cap.text.trim(), base: first.base, size: first.size, top: first.top, bottom: first.bottom, right: first.left, bold: first.bold });
+  }
+}
+const listNode = (list) => ({
+  type: list.ordered ? "orderedList" : "bulletList",
+  ...(list.ordered ? { attrs: { start: list.start, type: null } } : {}),
+  content: list.items.map((item) => ({ type: "listItem", content: [{ type: "paragraph", content: inlineNodes(item.spans) }, ...item.lists.map(listNode)] })),
+});
+const deepest = (list) => {
+  const path = [list];
+  while (path.at(-1).items.at(-1).lists.length) path.push(path.at(-1).items.at(-1).lists.at(-1));
+  return path;
+};
+function buildBlocks(section, { body, page, hyphenated, visualNode }) {
+  settleDropCaps(section.runs, body);
+  const every = groupLines(section.runs);
+  const tables = borderlessTables(every, body);
+  const lines = every.filter((line) => !tables.some((table) => table.lines.has(line)));
+  // Viñetas dibujadas: un punto suelto justo a la izquierda de la línea.
+  for (const line of lines) line.dot = page.shapes.dots.find((dot) => middle(dot) > line.top && middle(dot) < line.bottom && line.left - dot.right > 1 && line.left - dot.right < line.size * 2.2);
+  const visuals = [...section.visuals, ...tables];
+  const usual = lines.filter((line) => Math.abs(line.size - body) < body * 0.25 && line.text.length > 12);
+  const edges = usual.length || lines.length ? union(usual.length ? usual : lines) : box(page.width * 0.12, 0, page.width * 0.88, 0);
+  const pitch = median(lines.slice(1).map((line, i) => line.base - lines[i].base).filter((step) => step > body * 0.8 && step < body * 2.6), body * 1.3);
+  const alignOf = (line) => {
+    const left = line.left - edges.left, right = edges.right - line.right;
+    if (edges.width < body * 14 || line.width > edges.width * 0.86) return null;
+    if (left > 14 && right > 14 && Math.abs(left - right) < Math.max(6, edges.width * 0.03)) return "center";
+    return left > edges.width * 0.4 && right < 8 ? "right" : null;
+  };
+  // Al lado de una imagen la línea acaba donde empieza la imagen.
+  const rightOf = (line) => Math.min(edges.right, ...visuals.filter((visual) => visual.left > line.right - 2 && visual.top < line.bottom && visual.bottom > line.top).map((visual) => visual.left));
+
+  const blocks = [];
+  let open = null; // bloque que se está formando: párrafo, título, lista o código
+  const close = () => {
+    if (!open) return;
+    const { type, spans } = open;
+    if (type === "heading") {
+      const long = textOf(spans).length > 220;
+      blocks.push({ node: { type: long ? "paragraph" : "heading", attrs: { textAlign: open.align, ...(long ? {} : { level: open.level }) }, content: inlineNodes(long ? spans : spans.map((item) => ({ ...item, bold: false }))) } });
+    } else if (type === "code") {
+      const left = union(open.lines).left;
+      const char = median(open.lines.map((line) => line.width / line.text.length), 6);
+      blocks.push({ node: { type: "codeBlock", content: [{ type: "text", text: open.lines.map((line) => " ".repeat(Math.max(0, Math.round((line.left - left) / char))) + line.text).join("\n") }] } });
+    } else if (type === "list") blocks.push({ node: listNode(open), list: open });
+    else {
+      const full = textOf(spans);
+      blocks.push({
+        node: { type: "paragraph", ...(open.align ? { attrs: { textAlign: open.align } } : {}), content: inlineNodes(spans) },
+        paragraph: { spans, align: open.align, small: open.size < body * 0.9, indented: open.indented, ends: ENDS.test(full), full: open.last.right > edges.right - Math.max(body * 4, edges.width * 0.2), cut: CUT_WORD.test(full), lower: /^[^\p{L}]*\p{Ll}/u.test(full) && !LETTER.test(full) },
+      });
+    }
+    open = null;
+  };
+
+  const stream = [...lines.map((line) => ({ at: line.base - line.size * 0.35, line })), ...visuals.map((visual) => ({ at: Math.min(middle(visual), visual.top + body), visual }))].sort((a, b) => a.at - b.at);
+  stream.forEach(({ line, visual }, index) => {
+    if (visual) {
+      close();
+      blocks.push(visual.kind === "table" ? { node: visual.node, table: visual } : { node: visualNode(visual, edges) });
+      return;
+    }
+    const previous = stream[index - 1]?.line, next = stream[index + 1]?.line;
+    const step = previous ? line.base - previous.base : Infinity;
+    const after = next ? next.base - line.base : Infinity;
+    const align = alignOf(line);
+    const follows = step < Math.max(pitch, line.size * 1.15) * 1.35;
+
+    if (line.mono && (open?.type === "code" ? step < pitch * 2.6 : next?.mono && after < pitch * 1.8)) {
+      if (open?.type !== "code") {
+        close();
+        open = { type: "code", lines: [] };
+      }
+      open.lines.push(line);
+      return;
     }
 
-    stats.tables += borderedTables.length;
-    stats.images += embeddedImages.length;
-    stats.complexRegions += complexBlocks.length;
-  }
-
-  const merged = mergeBlocksAcrossBoundaries(blockGroups);
-  if (Array.isArray(options.appendBlocks) && options.appendBlocks.length) {
-    merged.push(...options.appendBlocks);
-  }
-
-  // Contar estadísticas finales sobre el árbol limpio.
-  const doc = sanitizeDoc({ type: "doc", content: merged });
-  for (const node of doc.content) {
-    if (node.type === "heading") stats.headings++;
-    else if (node.type === "table") stats.tables++;
-    else if (node.type === "bulletList" || node.type === "orderedList") stats.lists++;
-  }
-
-  return { doc, stats };
-}
-
-// ---- Adaptador para documentos de pdf.js (navegador y Node) ----
-
-async function yieldTick() {
-  await new Promise((resolve) => setTimeout(resolve, 0));
-}
-
-function checkAbort(signal) {
-  if (signal?.aborted) throw new ConversionCancelledError();
-}
-
-function resolveFontInfoMap(page, styles, fontNames) {
-  const map = new Map();
-  const all = new Set([...Object.keys(styles || {}), ...(fontNames || [])]);
-  for (const name of all) {
-    let fontObj = null;
-    try {
-      if (page.commonObjs?.has(name)) fontObj = page.commonObjs.get(name);
-    } catch {}
-    map.set(name, classifyFont(name, styles?.[name] || null, fontObj));
-  }
-  return map;
-}
-
-async function extractPageFromPdf(pdfDoc, pageNumber, { pdfjsOps = DEFAULT_OPS, includeVisuals = true, getPageOcr = null } = {}) {
-  const page = await pdfDoc.getPage(pageNumber);
-  const viewport = page.getViewport({ scale: 1 });
-  const [textContent, annotations, opList] = await Promise.all([
-    page.getTextContent({ includeMarkedContent: false }),
-    page.getAnnotations({ intent: "display" }).catch(() => []),
-    includeVisuals ? page.getOperatorList().catch(() => null) : Promise.resolve(null),
-  ]);
-
-  const links = [];
-  let hasFormWidgets = false;
-  for (const annot of annotations || []) {
-    if (annot.subtype === "Widget") hasFormWidgets = true;
-    if (annot.subtype === "Link" && (annot.url || annot.unsafeUrl) && Array.isArray(annot.rect)) {
-      const href = safeLink(annot.url || annot.unsafeUrl);
-      if (!href) continue;
-      const vr = viewport.convertToViewportRectangle(annot.rect);
-      links.push({ ...normalizeRect(vr[0], vr[1], vr[2], vr[3]), href });
+    let level = line.dot ? 0 : headingLevel(line, body);
+    if (level === 3 && line.size < body * 1.13) {
+      // Del tamaño del texto y en negrita: solo es un título si va suelto.
+      const before = !previous || step > pitch * 1.25 || previous.size > body * 1.13;
+      const alone = before && (!next || !next.bold || after > pitch * 1.25);
+      const goesOn = open?.type === "heading" && open.level === 3 && follows && previous?.bold;
+      if (!alone && !goesOn) level = 0;
     }
-  }
+    if (level) {
+      const joins = open?.type === "heading" && open.level === level && step < line.size * 1.75 && !/^\d+(\.\d+)*\.?\s/.test(line.text) && (open.align === align || !endsEarly(previous, line, edges.right));
+      if (joins) open.spans = joinSpans(open.spans, line.spans, { hyphenated });
+      else {
+        close();
+        open = { type: "heading", level, align, spans: line.spans };
+      }
+      return;
+    }
+    if (open?.type === "heading" || open?.type === "code") close();
 
-  const visuals = opList
-    ? extractPageVisuals(opList, viewport.transform, viewport.width, viewport.height, pdfjsOps)
-    : { images: [], hLines: [], vLines: [], shadedRects: [], vectorPrimitives: [], fonts: new Set(), hasFullPageImage: false };
+    // «…en la página ⏎ 5. Además» no empieza una lista: la frase sigue abierta.
+    const broken = open?.type === "paragraph" && follows && !ENDS.test(textOf(open.spans));
+    const bullet = line.dot ? [""] : line.text.match(BULLET);
+    const number = bullet ? null : line.text.match(NUMBER);
+    const dash = !line.dot && /^[-–*]/.test(line.text);
+    const isItem = number ? !(broken && number[1] !== "1") : bullet && (!dash || open?.type === "list" || (!broken && (/^[-–*] /.test(next?.text || "") || line.left > edges.left + body * 0.6)));
+    if (isItem) {
+      const mark = line.dot ? line.dot.left : line.left;
+      const ordered = Boolean(number), start = ordered ? Number(number[1]) : 1;
+      const entry = { spans: cutStart(line.spans, (bullet || number)[0].length), mark, lists: [] };
+      if (open?.type === "list" && step < pitch * 3) {
+        const path = deepest(open);
+        // El número lo pone la lista: solo se junta si es el que toca.
+        const home = path.findLast((list) => list.ordered === ordered && Math.abs(list.items[0].mark - mark) < body * 0.8 && (!ordered || start === list.start + list.items.length));
+        if (home) return void home.items.push(entry);
+        const above = path.findLast((list) => list.items[0].mark < mark - body * 0.6);
+        if (above) return void above.items.at(-1).lists.push({ ordered, start, items: [entry] });
+      }
+      close();
+      open = { type: "list", ordered, start, items: [entry] };
+      return;
+    }
+    if (open?.type === "list") {
+      const entry = deepest(open).at(-1).items.at(-1);
+      if (follows && (line.left > entry.mark + body * 0.35 || (line.left > entry.mark - 2 && !ENDS.test(textOf(entry.spans)) && !endsEarly(previous, line, rightOf(previous))))) {
+        entry.spans = joinSpans(entry.spans, line.spans, { hyphenated });
+        return;
+      }
+      close();
+    }
 
-  const fontInfoMap = resolveFontInfoMap(page, textContent.styles, visuals.fonts);
-  let runs = extractTextRuns(textContent, fontInfoMap, viewport.transform, viewport.width, viewport.height, links);
+    const indented = !align && line.left > edges.left + body * 0.8;
+    if (open) {
+      const before = textOf(open.spans);
+      const cut = CUT_WORD.test(before);
+      const early = !cut && endsEarly(open.last, line, rightOf(open.last));
+      const shift = line.left - open.last.left;
+      const same = follows && (cut || (open.align === align && Math.abs(open.size - line.size) <= body * 0.12 && !LETTER.test(line.text) && !LEADERS.test(open.last.text) && !(ENDS.test(before) && (early || (indented && shift > body * 0.8)))));
+      if (same) {
+        open.spans = joinSpans(open.spans, line.spans, { hyphenated, lineBreak: early });
+        open.last = line;
+        return;
+      }
+      close();
+    }
+    open = { type: "paragraph", spans: line.spans, align, indented, size: line.size, last: line };
+  });
+  close();
+  return blocks;
+}
 
-  // Si la página no tiene capa de texto nativa pero Paper Reader ya la reconoció con OCR, reutilizarlo.
-  if (runs.reduce((sum, r) => sum + r.text.trim().length, 0) < 15 && getPageOcr) {
-    const ocr = getPageOcr(pageNumber);
-    if (ocr?.lines?.length) {
-      let id = 1;
-      const ocrRuns = [];
-      for (const entry of ocr.lines) {
-        if (!Array.isArray(entry)) continue;
-        const words = Array.isArray(entry[0]) ? entry : [entry];
-        for (const word of words) {
-          const [str, rx, ry, rw, rh] = word;
-          const text = cleanPdfText(str);
-          if (!text.trim()) continue;
-          const left = Number(rx) * viewport.width;
-          const top = Number(ry) * viewport.height;
-          const width = Math.max(1, Number(rw) * viewport.width);
-          const height = Math.max(6, Number(rh) * viewport.height);
-          ocrRuns.push({
-            id: id++,
-            text,
-            left,
-            top,
-            right: left + width,
-            bottom: top + height,
-            width,
-            height,
-            baselineY: top + height * 0.82,
-            size: Math.max(6, height * 0.85),
-            bold: false,
-            italic: false,
-            mono: false,
-            math: false,
-            rotated: false,
-            link: "",
-            hasEOL: false,
-          });
+// ---- 6. Unir columnas y páginas ----
+function mergeGroups(groups, hyphenated) {
+  const out = [];
+  for (const group of groups) {
+    group.forEach((block, index) => {
+      if (index) return void out.push(block);
+      const last = out.at(-1);
+      // Una nota al pie no corta el párrafo que sigue en la página siguiente.
+      let back = out.length - 1;
+      while (back > 0 && back > out.length - 8 && out[back].paragraph?.small && !block.paragraph?.small) back--;
+      const before = out[back]?.paragraph, now = block.paragraph;
+      if (before && now && !before.align && !now.align && before.small === now.small && (before.cut || (!before.ends && (now.lower || (before.full && !now.indented))))) {
+        const spans = joinSpans(before.spans, now.spans, { hyphenated });
+        out[back].node.content = inlineNodes(spans);
+        out[back].paragraph = { ...now, spans };
+        return;
+      }
+      if (last?.list && block.list && last.list.ordered === block.list.ordered && (!block.list.ordered || block.list.start === last.list.start + last.list.items.length)) {
+        last.list.items.push(...block.list.items);
+        last.node = listNode(last.list);
+        return;
+      }
+      if (last?.table && block.table && last.table.columns === block.table.columns) {
+        const [first, ...rest] = block.node.content;
+        const same = JSON.stringify(first) === JSON.stringify(last.node.content[0]);
+        if (same || !block.table.header) {
+          last.node.content.push(...(same ? rest : block.node.content));
+          return;
         }
       }
-      if (ocrRuns.length) runs = ocrRuns;
-    }
+      out.push(block);
+    });
   }
-
-  return {
-    pageNumber,
-    width: viewport.width,
-    height: viewport.height,
-    runs,
-    visuals,
-    hasFormWidgets,
-    page,
-  };
+  return out.map((block) => block.node);
 }
 
-// Recorte de una zona de página PDF a PNG/JPEG usando un canvas temporal en el navegador.
-async function defaultBrowserCropper(pdfDoc, pageNumber, rect, kind) {
-  if (typeof document === "undefined") return null;
-  const page = await pdfDoc.getPage(pageNumber);
-  const baseVp = page.getViewport({ scale: 1 });
-  // Escala nítida (~2x, limitada a 1600 px de ancho para controlar memoria y peso del .paperdoc).
-  const targetScale = Math.min(2.2, Math.max(1.4, 1400 / Math.max(1, baseVp.width)));
-  const vp = page.getViewport({ scale: targetScale });
+// ---- Conversión ----
+const KIND_COUNT = { image: "images", drawing: "drawings", formula: "formulas" };
+// Trabaja con páginas ya leídas. `cut(página, zona)` devuelve el id de la imagen
+// de una zona; `rest()` cede el hilo.
+export async function convertPages(pages, { cut = null, rest = null } = {}) {
+  const body = bodySizeOf(pages);
+  const stats = { pages: pages.length, bodySize: body, headings: 0, lists: 0, tables: 0, images: 0, drawings: 0, formulas: 0, columnPages: 0, dropped: [] };
+  const drop = repeatedLines(pages, body);
+  await rest?.();
+  const hyphenated = new Set();
+  for (const page of pages) for (const run of page.runs) for (const word of run.text.match(/\p{L}{2,}-\p{L}{2,}/gu) || []) hyphenated.add(word.toLowerCase());
+  const groups = [];
+  const logos = new Map(); // imágenes repetidas en el margen: solo la primera vez
+  for (const [index, page] of pages.entries()) {
+    const { shapes } = page;
+    stats.dropped.push(...groupLines(page.runs.filter((run) => drop[index].has(run.id))).map((line) => line.text));
+    let runs = page.runs.filter((run) => !drop[index].has(run.id));
+    const take = (visuals) => {
+      const used = new Set(visuals.flatMap((visual) => visual.runs));
+      if (used.size) runs = runs.filter((run) => !used.has(run));
+      return visuals;
+    };
+    const tables = take(borderedTables(runs, shapes));
+    const visuals = [...tables, ...take(drawings(runs, shapes, tables, page, body))];
+    for (const image of shapes.images) {
+      if (visuals.some((visual) => overlap(image, visual) > area(image) * 0.6)) continue;
+      const inside = runs.filter((run) => centerIn(run, image));
+      const text = groupLines(inside.filter((run) => !run.angle));
+      // Un fondo con texto encima no es una ilustración; una foto con rótulos, sí.
+      const cover = area(image) > page.width * page.height * 0.7;
+      if (inside.length && (isProse(text) || chars(inside) > (cover ? 120 : 300))) continue;
+      visuals.push(...take([{ kind: "image", ...image, runs: inside, alt: text.map((line) => line.text).join(" ") || `Imagen de la página ${page.number}` }]));
+    }
+    const shown = visuals.filter((visual) => {
+      if (visual.kind === "table" || visual.runs.length || (visual.bottom > page.height * 0.16 && visual.top < page.height * 0.84)) return true;
+      const place = [visual.left, visual.top, visual.width, visual.height].map((value) => Math.round(value / 6)).join();
+      logos.set(place, (logos.get(place) || 0) + 1);
+      return logos.get(place) === 1;
+    });
+    const sections = splitColumns(runs.filter((run) => !run.angle), shown, body);
+    if (sections.some((section) => section.column)) stats.columnPages++;
+    for (const section of sections) {
+      const math = formulas(section.runs, shapes, body);
+      const inFormula = new Set(math.flatMap((visual) => visual.runs));
+      const all = [...section.visuals, ...math];
+      for (const visual of all) if (visual.kind !== "table") stats[KIND_COUNT[visual.kind]]++;
+      const visualNode = (visual, edges) => {
+        const room = Math.max(edges.width, page.width * (section.column && !section.wide ? 0.3 : 0.6));
+        const width = Math.round(Math.min(100, Math.max(6, (visual.width / room) * 100)));
+        const left = visual.left - edges.left, right = edges.right - visual.right;
+        return { type: "image", attrs: { image: cut?.(page, visual) || "", alt: visual.alt.slice(0, 1000), width, align: width > 82 || Math.abs(left - right) < 30 ? "center" : left < right ? "left" : "right" } };
+      };
+      groups.push(buildBlocks({ runs: section.runs.filter((run) => !inFormula.has(run)), visuals: all }, { body, page, hyphenated, visualNode }));
+    }
+    // Texto de lado (ejes, sellos, marcas de agua): al final de su página.
+    const turned = new Map();
+    for (const run of runs) if (run.angle) turned.set(run.angle, [...(turned.get(run.angle) || []), { ...run, ...run.turned }]);
+    for (const group of turned.values()) groups.push(groupLines(group).map((line) => ({ node: { type: "paragraph", content: inlineNodes(line.spans) } })));
+    await rest?.();
+  }
+  const content = mergeGroups(groups.filter((group) => group.length), hyphenated);
+  for (const node of content) {
+    if (node.type === "heading") stats.headings++;
+    else if (node.type === "table") stats.tables++;
+    else if (/List$/.test(node.type)) stats.lists++;
+  }
+  return { content, stats };
+}
 
-  const sx = Math.max(0, Math.floor(rect.left * targetScale));
-  const sy = Math.max(0, Math.floor(rect.top * targetScale));
-  const sw = Math.max(2, Math.min(Math.ceil(vp.width) - sx, Math.ceil(rect.width * targetScale)));
-  const sh = Math.max(2, Math.min(Math.ceil(vp.height) - sy, Math.ceil(rect.height * targetScale)));
-
-  // Renderizar directamente la zona recortada desplazando el contexto (evita un canvas gigante de página entera).
+// Cede el hilo cada 12 ms de trabajo. setTimeout se frena a un segundo en una
+// pestaña de fondo; un MessageChannel, no.
+function breather(signal) {
+  let since = performance.now();
+  return async (force = false) => {
+    if (signal?.aborted) throw new ConversionCancelledError();
+    if (!force && performance.now() - since < 12) return;
+    await new Promise((resolve) => {
+      const { port1, port2 } = new MessageChannel();
+      port1.onmessage = () => {
+        port1.close();
+        resolve();
+      };
+      port2.postMessage(0);
+    });
+    since = performance.now();
+    if (signal?.aborted) throw new ConversionCancelledError();
+  };
+}
+// Recorta las zonas de una página dibujándola una sola vez.
+async function browserCutter(pdf, page, zones) {
+  const source = await pdf.getPage(page.number);
+  const viewport = source.getViewport({ scale: Math.min(3, 1700 / Math.max(page.width, page.height * 0.7)), rotation: page.rotation });
+  const { scale } = viewport;
   const canvas = document.createElement("canvas");
-  canvas.width = sw;
-  canvas.height = sh;
-  const ctx = canvas.getContext("2d");
-  ctx.fillStyle = "#ffffff";
-  ctx.fillRect(0, 0, sw, sh);
-
-  const task = page.render({
-    canvasContext: ctx,
-    viewport: vp,
-    transform: [1, 0, 0, 1, -sx, -sy],
-  });
-  await task.promise;
-
-  // Fórmulas y diagramas en PNG (nítidos); fotos grandes en JPEG para reducir tamaño.
-  const useJpeg = kind === "image" && sw * sh > 90_000;
-  const mime = useJpeg ? "image/jpeg" : "image/png";
-  const quality = useJpeg ? 0.88 : undefined;
-  const blob = await new Promise((resolve) => canvas.toBlob(resolve, mime, quality));
-  // Liberar memoria del canvas cuanto antes.
-  canvas.width = 0;
-  canvas.height = 0;
-  return blob;
+  canvas.width = Math.ceil(viewport.width);
+  canvas.height = Math.ceil(viewport.height);
+  const context = canvas.getContext("2d");
+  context.fillStyle = "#fff";
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  const blobs = [];
+  try {
+    await source.render({ canvasContext: context, viewport }).promise;
+    for (const zone of zones) {
+      const part = document.createElement("canvas");
+      part.width = Math.max(1, Math.round(zone.width * scale));
+      part.height = Math.max(1, Math.round(zone.height * scale));
+      part.getContext("2d").drawImage(canvas, -Math.round(zone.left * scale), -Math.round(zone.top * scale));
+      const photo = zone.kind === "image" && part.width * part.height > 90000;
+      blobs.push(await new Promise((resolve) => part.toBlob(resolve, photo ? "image/jpeg" : "image/png", 0.9)));
+      part.width = part.height = 0;
+    }
+  } finally {
+    canvas.width = canvas.height = 0;
+    source.cleanup();
+  }
+  return blobs;
 }
 
-// ---- Análisis previo (antes de convertir) ----
-// Muestrea unas pocas páginas rápidamente para avisar si el PDF es escaneado,
-// un formulario o tiene un diseño complejo, y explicar qué cambiará.
-export async function analyzePdfForConversion(pdfDoc, pageNumbers, { pdfjsOps = DEFAULT_OPS, signal = null, getPageOcr = null } = {}) {
-  const total = pageNumbers.length;
-  // Muestrear hasta 10 páginas representativas (inicio, medio y final).
-  const sample = [];
-  if (total <= 10) {
-    sample.push(...pageNumbers);
-  } else {
-    const picks = new Set([0, 1, 2, 3, Math.floor(total * 0.25), Math.floor(total * 0.5), Math.floor(total * 0.75), total - 2, total - 1]);
-    for (const idx of picks) if (idx >= 0 && idx < total) sample.push(pageNumbers[idx]);
-  }
-
-  let totalChars = 0;
-  let emptyTextPages = 0;
-  let scannedLikePages = 0;
-  let hasForms = Boolean(pdfDoc.isPureXfa);
-  const isXfa = Boolean(pdfDoc.isPureXfa);
-  let hasMultiColumn = false;
-  let hasTables = false;
-  let hasComplexGraphics = false;
-  let hasImages = false;
-
-  const sampledPages = [];
-  for (const num of sample) {
-    checkAbort(signal);
-    const extracted = await extractPageFromPdf(pdfDoc, num, { pdfjsOps, includeVisuals: true, getPageOcr });
-    sampledPages.push(extracted);
-    const chars = extracted.runs.reduce((sum, r) => sum + r.text.trim().length, 0);
-    totalChars += chars;
-    if (chars < 15) {
-      emptyTextPages++;
-      if (extracted.visuals.hasFullPageImage || extracted.visuals.images.length > 0) scannedLikePages++;
-    }
-    if (extracted.hasFormWidgets) hasForms = true;
-    if (extracted.visuals.images.length > 0) hasImages = true;
-  }
-
-  const bodySize = computeBodyFontSize(sampledPages);
-  for (const page of sampledPages) {
-    const bordered = detectBorderedTables(page.runs, page.visuals.hLines, page.visuals.vLines, page.visuals.shadedRects, page.width, bodySize);
-    if (bordered.length) hasTables = true;
-    const { regions } = detectComplexRegions(page.runs, page.visuals, bordered, page.width, page.height, bodySize);
-    if (regions.length) hasComplexGraphics = true;
-    const seg = segmentPageIntoColumns(page.runs, [], page.width);
-    if (seg.multiColumn) hasMultiColumn = true;
-  }
-
-  const isScanned = sampledPages.length > 0 && emptyTextPages === sampledPages.length && totalChars < 20;
-  const partiallyScanned = !isScanned && scannedLikePages > 0;
-  const complexLayout = hasMultiColumn || hasComplexGraphics || hasTables;
-
-  const warnings = [];
-  if (isScanned) {
-    warnings.push({
-      level: "error",
-      code: "scanned",
-      text: "Este PDF parece escaneado y no tiene texto seleccionable. No se creará un documento vacío: ejecuta primero «Reconocer texto (OCR)» para poder convertirlo.",
-    });
-  } else {
-    if (isXfa) {
-      warnings.push({
-        level: "warn",
-        code: "xfa",
-        text: "Es un formulario XFA dinámico: los campos rellenables se convertirán en texto o diseño simplificado y no seguirán siendo un formulario interactivo.",
-      });
-    } else if (hasForms) {
-      warnings.push({
-        level: "warn",
-        code: "form",
-        text: "Contiene campos de formulario: se pasará el texto base al documento, pero los campos interactivos y casillas dejarán de ser rellenables.",
-      });
-    }
-    if (hasMultiColumn) {
-      warnings.push({
-        level: "info",
-        code: "columns",
-        text: "Tiene texto en varias columnas: se reunirá en una sola columna editable siguiendo el orden de lectura.",
-      });
-    }
-    if (hasComplexGraphics) {
-      warnings.push({
-        level: "info",
-        code: "complex",
-        text: "Incluye dibujos vectoriales o fórmulas complejas: esas zonas entrarán como imágenes en su sitio para que no se pierdan.",
-      });
-    }
-    if (hasTables) {
-      warnings.push({
-        level: "info",
-        code: "tables",
-        text: "Incluye tablas: se conservarán cuando su estructura sea clara y, en caso de duda, pasarán como texto ordenado.",
-      });
-    }
-    if (partiallyScanned) {
-      warnings.push({
-        level: "warn",
-        code: "partial-scan",
-        text: "Algunas páginas no tienen texto (solo imagen): entrarán como imagen en el documento. Si quieres editar su texto, usa antes «Reconocer texto (OCR)».",
-      });
-    }
-  }
-
-  return {
-    isScanned,
-    partiallyScanned,
-    isXfa,
-    hasForms,
-    hasMultiColumn,
-    hasTables,
-    hasComplexGraphics,
-    hasImages,
-    complexLayout,
-    sampledCount: sampledPages.length,
-    totalSelected: total,
-    estimatedChars: sampledPages.length ? Math.round((totalChars / sampledPages.length) * total) : 0,
-    warnings,
-  };
-}
-
-// ---- Conversión completa desde pdf.js a { doc, images, stats } ----
-
-export async function convertPdfToDocument(
-  pdfDoc,
-  pageNumbers,
-  { pdfjsOps = DEFAULT_OPS, signal = null, onProgress = null, renderRegion = null, appendBlocks = null, getPageOcr = null } = {},
-) {
-  const total = pageNumbers.length;
+export async function convertPdfToDocument(pdf, numbers, { signal = null, onProgress = null, renderRegion = null, extra = [], getPageOcr = null } = {}) {
+  const rest = breather(signal);
   const pages = [];
-
-  for (let i = 0; i < total; i++) {
-    checkAbort(signal);
-    const pageNumber = pageNumbers[i];
-    onProgress?.({ phase: "extract", done: i, total, pageNumber, message: `Leyendo página ${i + 1} de ${total}…` });
-    const extracted = await extractPageFromPdf(pdfDoc, pageNumber, { pdfjsOps, includeVisuals: true, getPageOcr });
-    // No retener referencia a `page` en memoria durante documentos de 200 páginas.
-    pages.push({
-      pageNumber: extracted.pageNumber,
-      width: extracted.width,
-      height: extracted.height,
-      runs: extracted.runs,
-      visuals: extracted.visuals,
-    });
-    // Ceder el hilo para que la interfaz siga viva y se pueda cancelar al instante.
-    if (i % 2 === 1 || total <= 15) await yieldTick();
+  for (const [index, number] of numbers.entries()) {
+    onProgress?.({ part: (index / numbers.length) * 0.7, message: `Leyendo la página ${index + 1} de ${numbers.length}…` });
+    pages.push(await readPage(pdf, number, { getPageOcr }));
+    await rest(true);
   }
-
-  checkAbort(signal);
-  onProgress?.({ phase: "structure", done: total, total, message: "Ordenando texto, títulos y párrafos…" });
-  await yieldTick();
-
-  const pendingCrops = [];
-  const allocateVisual = (pageIdx, rect, kind) => {
+  if (!pages.some((page) => page.runs.length)) throw new NoTextError();
+  onProgress?.({ part: 0.72, message: "Ordenando el texto…" });
+  await rest(true);
+  const zones = new Map(); // página → zonas que recortar
+  const byId = new Map();
+  const cut = (page, zone) => {
     const id = randomId();
-    pendingCrops.push({ id, pageNumber: pages[pageIdx].pageNumber, rect, kind });
+    if (!zones.has(page)) zones.set(page, []);
+    zones.get(page).push({ ...zone, id });
+    byId.set(id, zone);
     return id;
   };
-
-  const { doc, stats } = convertExtractedPages(pages, { allocateVisual, appendBlocks });
+  const { content, stats } = await convertPages(pages, { cut, rest });
   const images = new Map();
+  let done = 0;
+  for (const [page, list] of zones) {
+    await rest(true);
+    onProgress?.({ part: 0.75 + (done / byId.size) * 0.25, message: `Copiando imágenes: ${done + 1} de ${byId.size}…` });
+    try {
+      const blobs = renderRegion ? await Promise.all(list.map((zone) => renderRegion(page.number, zone))) : await browserCutter(pdf, page, list);
+      list.forEach((zone, index) => blobs[index]?.size && images.set(zone.id, blobs[index]));
+    } catch (error) {
+      console.warn(`No se pudieron copiar las imágenes de la página ${page.number}`, error);
+    }
+    done += list.length;
+  }
+  if (signal?.aborted) throw new ConversionCancelledError();
+  // Si una zona no se pudo copiar, vuelve su texto: no se pierde sin avisar.
+  stats.lostImages = byId.size - images.size;
+  const whole = content.flatMap((node) => {
+    if (node.type !== "image" || images.has(node.attrs.image)) return [node];
+    const runs = byId.get(node.attrs.image)?.runs.filter((run) => !run.angle) || [];
+    return groupLines(runs).map((line) => ({ type: "paragraph", content: inlineNodes(line.spans) }));
+  });
+  onProgress?.({ part: 1, message: "Documento listo" });
+  return { doc: sanitizeDoc({ type: "doc", content: [...whole, ...extra] }), images, stats };
+}
 
-  // Recortar solo las zonas que realmente se han incluido como imagen (en PDFs de solo texto: 0 recortes).
-  if (pendingCrops.length) {
-    const cropper = renderRegion || ((num, rect, kind) => defaultBrowserCropper(pdfDoc, num, rect, kind));
-    for (let i = 0; i < pendingCrops.length; i++) {
-      checkAbort(signal);
-      const crop = pendingCrops[i];
-      onProgress?.({
-        phase: "images",
-        done: i,
-        total: pendingCrops.length,
-        message: `Extrayendo imagen ${i + 1} de ${pendingCrops.length}…`,
-      });
-      try {
-        const blob = await cropper(crop.pageNumber, crop.rect, crop.kind);
-        if (blob && blob.size > 0) images.set(crop.id, blob);
-      } catch (error) {
-        console.warn("No se pudo recortar una zona del PDF", crop.pageNumber, error);
-      }
-      await yieldTick();
+// ---- Avisos antes de convertir ----
+// Mira unas pocas páginas repartidas. Solo dice que un PDF está escaneado
+// después de comprobar que ninguna de las elegidas tiene texto.
+export async function analyzePdf(pdf, numbers, { signal = null, getPageOcr = null } = {}) {
+  const rest = breather(signal);
+  const count = Math.min(numbers.length, 9);
+  const sample = [...new Set(Array.from({ length: count }, (_, i) => numbers[Math.round((i * (numbers.length - 1)) / Math.max(1, count - 1))]))];
+  const pages = [];
+  for (const number of sample) {
+    pages.push(await readPage(pdf, number, { getPageOcr }));
+    await rest(true);
+  }
+  let scanned = pages.every((page) => !page.form && chars(page.runs) < 15);
+  for (const number of scanned ? numbers.filter((other) => !sample.includes(other)) : []) {
+    const { items } = await (await pdf.getPage(number)).getTextContent();
+    await rest();
+    if (items.reduce((sum, item) => sum + (item.str || "").trim().length, 0) >= 15 || getPageOcr?.(number)?.lines?.length) {
+      scanned = false;
+      break;
     }
   }
-
-  checkAbort(signal);
-  // Quitar nodos de imagen cuyo recorte falló (para no dejar huecos rotos).
-  const finalDoc = sanitizeDoc({
-    type: "doc",
-    content: doc.content.filter((node) => node.type !== "image" || images.has(node.attrs?.image)),
-  });
-
-  onProgress?.({ phase: "done", done: total, total, message: "Documento listo" });
-  return { doc: finalDoc, images, stats };
+  const found = { scanned, columns: false, tables: false, drawings: false, design: false, form: Boolean(pdf.isPureXfa), notes: 0, imagePages: 0, notices: [] };
+  const add = (level, code, text) => found.notices.push({ level, code, text });
+  if (scanned) {
+    add("error", "scanned", "Estas páginas están escaneadas: son fotos, sin texto que se pueda editar. Reconoce antes el texto (OCR) y vuelve a convertir.");
+    return found;
+  }
+  const body = bodySizeOf(pages);
+  for (const page of pages) {
+    const tables = borderedTables(page.runs, page.shapes);
+    const inTables = new Set(tables.flatMap((table) => table.runs));
+    const runs = page.runs.filter((run) => !run.angle && !inTables.has(run));
+    if (tables.length) found.tables = true;
+    const drawn = drawings(runs, page.shapes, tables, page, body);
+    if (drawn.length || formulas(runs, page.shapes, body).length) found.drawings = true;
+    if (drawn.skipped) found.design = true;
+    if (splitColumns(runs, [], body).length > 1) found.columns = true;
+    if (chars(page.runs) < 15 && page.shapes.images.length) found.imagePages++;
+    if (page.form) found.form = true;
+    found.notes += page.notes;
+    await rest();
+  }
+  if (found.form) add("warn", "form", "Es un formulario: lo que ya está escrito en el PDF pasa al documento como texto, pero los campos y las casillas dejan de poder rellenarse.");
+  if (found.imagePages) add("warn", "partial-scan", "Hay páginas escaneadas, sin texto: entrarán como imagen. Para poder editarlas, reconoce antes su texto (OCR).");
+  if (found.notes) add("warn", "notes", "El PDF trae anotaciones hechas con otro programa: no pasan al documento.");
+  if (found.design) add("warn", "design", "Tiene un diseño complicado, con texto sobre dibujos: pasará el texto, pero no los adornos. Revisa el orden al terminar.");
+  if (found.columns) add("info", "columns", "El texto a varias columnas pasará a una sola, en orden de lectura.");
+  if (found.tables) add("info", "tables", "Las tablas que se reconozcan con seguridad seguirán siendo tablas; las demás pasarán como texto en orden.");
+  if (found.drawings) add("info", "drawings", "Los dibujos y las fórmulas de varias líneas entrarán como imagen: se ven, pero su texto no se edita.");
+  return found;
 }
