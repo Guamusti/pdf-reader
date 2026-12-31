@@ -1,0 +1,24 @@
+{
+  "name": "paper-reader-editor",
+  "private": true,
+  "type": "module",
+  "description": "Editor de documentos de Paper Reader (TipTap/ProseMirror + KaTeX). Genera ../editor/ con «npm ci && npm run build». La app no necesita este paso: el resultado está en el repositorio.",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "dependencies": {
+    "@tiptap/core": "3.35.4",
+    "@tiptap/extension-highlight": "3.35.4",
+    "@tiptap/extension-list": "3.35.4",
+    "@tiptap/extension-table": "3.35.4",
+    "@tiptap/extension-text-align": "3.35.4",
+    "@tiptap/extension-text-style": "3.35.4",
+    "@tiptap/extensions": "3.35.4",
+    "@tiptap/pm": "3.35.4",
+    "@tiptap/starter-kit": "3.35.4",
+    "katex": "0.16.22"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}
