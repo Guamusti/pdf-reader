@@ -4,6 +4,11 @@
   "description": "Permisos mínimos para la ventana principal de Paper Reader",
   "windows": ["main"],
   "permissions": [
-    "core:default"
+    "core:default",
+    "allow-archivos-pendientes",
+    "allow-leer-archivo-autorizado",
+    "allow-hay-actualizacion-pendiente",
+    "allow-reiniciar-para-actualizar",
+    "allow-crear-pdf"
   ]
 }

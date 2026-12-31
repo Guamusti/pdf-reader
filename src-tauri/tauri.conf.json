@@ -24,6 +24,7 @@
       }
     ],
     "security": {
+      "dangerousDisableAssetCspModification": ["style-src"],
       "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; worker-src 'self' blob:; connect-src 'self' blob: data: ipc: http://ipc.localhost https://pdf-reader-beta-orcin.vercel.app wss://pdf-reader-beta-orcin.vercel.app https://doi.org https://arxiv.org http://localhost:* http://127.0.0.1:*; frame-src blob: data:; object-src 'none'; base-uri 'self'"
     }
   },

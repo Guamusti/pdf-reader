@@ -8,6 +8,8 @@
 
 mod actualizacion;
 mod instancia;
+mod pdf;
+mod respaldo;
 
 use std::collections::HashMap;
 use std::fs;
@@ -31,8 +33,11 @@ const EXTENSIONES_ADMITIDAS: &[&str] = &[
     "pdf", "epub", "md", "markdown", "html", "htm", "xhtml", "tex", "sty", "cls", "bib", "txt",
     "csv", "tsv", "json", "yaml", "yml", "xml", "toml", "ini", "sql", "py", "pyw", "c", "h", "cpp",
     "cc", "cxx", "hpp", "hh", "java", "cs", "go", "rs", "js", "mjs", "cjs", "jsx", "ts", "tsx",
-    "css", "scss", "sh", "bash", "zsh", "ps1", "paperbackup",
+    "css", "scss", "sh", "bash", "zsh", "ps1", "paperbackup", "paperdoc",
 ];
+
+/// Imágenes que se pueden soltar sobre un documento abierto en el editor.
+const EXTENSIONES_IMAGEN: &[&str] = &["png", "jpg", "jpeg", "gif", "webp"];
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -41,6 +46,14 @@ pub struct ArchivoAutorizado {
     pub nombre: String,
     pub tipo: String,
     pub tamano: u64,
+}
+
+/// Imágenes soltadas sobre la ventana y punto donde se soltaron, en píxeles físicos.
+#[derive(Clone, Debug, Serialize)]
+struct ImagenesSoltadas {
+    archivos: Vec<ArchivoAutorizado>,
+    x: f64,
+    y: f64,
 }
 
 struct EstadoApp {
@@ -66,6 +79,10 @@ impl EstadoApp {
     }
 
     fn autorizar_rutas(&self, rutas: &[PathBuf]) -> Vec<ArchivoAutorizado> {
+        self.autorizar(rutas, EXTENSIONES_ADMITIDAS)
+    }
+
+    fn autorizar(&self, rutas: &[PathBuf], extensiones: &[&str]) -> Vec<ArchivoAutorizado> {
         let mut lista = Vec::new();
         for ruta in rutas {
             let Ok(canon) = fs::canonicalize(ruta) else {
@@ -77,7 +94,7 @@ impl EstadoApp {
             if !meta.is_file() || meta.len() > MAX_TAMANO_ARCHIVO {
                 continue;
             }
-            if !extension_admitida(&canon) {
+            if !extension_en(&canon, extensiones) {
                 continue;
             }
             let Some(nombre) = canon.file_name().and_then(|n| n.to_str()).map(str::to_string) else {
@@ -120,12 +137,12 @@ impl EstadoApp {
     }
 }
 
-fn extension_admitida(ruta: &Path) -> bool {
+fn extension_en(ruta: &Path, extensiones: &[&str]) -> bool {
     let Some(ext) = ruta.extension().and_then(|e| e.to_str()) else {
         return false;
     };
     let lower = ext.to_ascii_lowercase();
-    EXTENSIONES_ADMITIDAS.contains(&lower.as_str())
+    extensiones.contains(&lower.as_str())
 }
 
 fn mime_por_extension(ruta: &Path) -> &'static str {
@@ -143,6 +160,11 @@ fn mime_por_extension(ruta: &Path) -> &'static str {
         "json" => "application/json",
         "csv" => "text/csv",
         "txt" => "text/plain",
+        "paperdoc" => "application/vnd.paper-reader.document+json",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
         _ => "application/octet-stream",
     }
 }
@@ -232,6 +254,13 @@ async fn leer_archivo_autorizado(
     Ok(tauri::ipc::Response::new(bytes))
 }
 
+/// Bytes del PDF de lo que la ventana tiene preparado para imprimir. No recibe rutas ni opciones:
+/// quien decide dónde se guarda es la propia biblioteca de la app.
+#[tauri::command]
+async fn crear_pdf(ventana: tauri::WebviewWindow) -> Result<tauri::ipc::Response, String> {
+    pdf::imprimir(ventana).await.map(tauri::ipc::Response::new)
+}
+
 /// Indica si `npm run actualizar` ha dejado una versión nueva lista junto al ejecutable.
 #[tauri::command]
 fn hay_actualizacion_pendiente() -> bool {
@@ -264,6 +293,8 @@ pub fn run() {
     let args = leer_argumentos();
     if let Some(pid) = args.esperar_pid {
         actualizacion::esperar_proceso_anterior(pid);
+        // Recién actualizada desde una versión sin editor: copia de la biblioteca antes de abrirla.
+        respaldo::copiar_biblioteca_una_vez();
     }
     actualizacion::limpiar_anterior();
 
@@ -314,12 +345,17 @@ pub fn run() {
             WindowEvent::DragDrop(DragDropEvent::Leave) => {
                 let _ = window.emit("paper:arrastre-sobre", false);
             }
-            WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) => {
+            WindowEvent::DragDrop(DragDropEvent::Drop { paths, position }) => {
                 let _ = window.emit("paper:arrastre-sobre", false);
                 let estado = window.state::<EstadoApp>();
                 let autorizados = estado.autorizar_rutas(paths);
                 if !autorizados.is_empty() {
                     let _ = window.emit("paper:abrir-archivos", autorizados);
+                }
+                let archivos = estado.autorizar(paths, EXTENSIONES_IMAGEN);
+                if !archivos.is_empty() {
+                    let soltadas = ImagenesSoltadas { archivos, x: position.x, y: position.y };
+                    let _ = window.emit("paper:soltar-imagenes", soltadas);
                 }
             }
             WindowEvent::Focused(true) if actualizacion::hay_actualizacion_pendiente() => {
@@ -332,6 +368,7 @@ pub fn run() {
             leer_archivo_autorizado,
             hay_actualizacion_pendiente,
             reiniciar_para_actualizar,
+            crear_pdf,
         ])
         .run(tauri::generate_context!())
         .expect("error al iniciar Paper Reader");

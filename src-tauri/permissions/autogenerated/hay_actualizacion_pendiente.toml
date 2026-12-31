@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-hay-actualizacion-pendiente"
+description = "Enables the hay_actualizacion_pendiente command without any pre-configured scope."
+commands.allow = ["hay_actualizacion_pendiente"]
+
+[[permission]]
+identifier = "deny-hay-actualizacion-pendiente"
+description = "Denies the hay_actualizacion_pendiente command without any pre-configured scope."
+commands.deny = ["hay_actualizacion_pendiente"]

@@ -123,6 +123,66 @@
       "description": "Permission identifier",
       "oneOf": [
         {
+          "description": "Enables the archivos_pendientes command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-archivos-pendientes",
+          "markdownDescription": "Enables the archivos_pendientes command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the crear_pdf command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-crear-pdf",
+          "markdownDescription": "Enables the crear_pdf command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the hay_actualizacion_pendiente command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-hay-actualizacion-pendiente",
+          "markdownDescription": "Enables the hay_actualizacion_pendiente command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the leer_archivo_autorizado command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-leer-archivo-autorizado",
+          "markdownDescription": "Enables the leer_archivo_autorizado command without any pre-configured scope."
+        },
+        {
+          "description": "Enables the reiniciar_para_actualizar command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-reiniciar-para-actualizar",
+          "markdownDescription": "Enables the reiniciar_para_actualizar command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the archivos_pendientes command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-archivos-pendientes",
+          "markdownDescription": "Denies the archivos_pendientes command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the crear_pdf command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-crear-pdf",
+          "markdownDescription": "Denies the crear_pdf command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the hay_actualizacion_pendiente command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-hay-actualizacion-pendiente",
+          "markdownDescription": "Denies the hay_actualizacion_pendiente command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the leer_archivo_autorizado command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-leer-archivo-autorizado",
+          "markdownDescription": "Denies the leer_archivo_autorizado command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the reiniciar_para_actualizar command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-reiniciar-para-actualizar",
+          "markdownDescription": "Denies the reiniciar_para_actualizar command without any pre-configured scope."
+        },
+        {
           "description": "Default core plugins set.\n#### This default permission set includes:\n\n- `core:path:default`\n- `core:event:default`\n- `core:window:default`\n- `core:webview:default`\n- `core:app:default`\n- `core:image:default`\n- `core:resources:default`\n- `core:menu:default`\n- `core:tray:default`",
           "type": "string",
           "const": "core:default",

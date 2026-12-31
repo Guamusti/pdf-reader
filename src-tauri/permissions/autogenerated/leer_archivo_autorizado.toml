@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-leer-archivo-autorizado"
+description = "Enables the leer_archivo_autorizado command without any pre-configured scope."
+commands.allow = ["leer_archivo_autorizado"]
+
+[[permission]]
+identifier = "deny-leer-archivo-autorizado"
+description = "Denies the leer_archivo_autorizado command without any pre-configured scope."
+commands.deny = ["leer_archivo_autorizado"]

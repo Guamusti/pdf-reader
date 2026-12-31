@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-reiniciar-para-actualizar"
+description = "Enables the reiniciar_para_actualizar command without any pre-configured scope."
+commands.allow = ["reiniciar_para_actualizar"]
+
+[[permission]]
+identifier = "deny-reiniciar-para-actualizar"
+description = "Denies the reiniciar_para_actualizar command without any pre-configured scope."
+commands.deny = ["reiniciar_para_actualizar"]
