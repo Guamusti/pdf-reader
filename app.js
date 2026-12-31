@@ -12984,6 +12984,7 @@ async function correctText() {
         setStickyPlacement(false);
         setAutoScroll(false);
       },
+      conNotas: () => annotations().length > 0,
       nombres: async () => (await dbAllReadonly()).map((book) => book.name),
       guardarCopia(file, pages, originalId) {
         // Una carpeta vinculada solo enseña archivos del disco.

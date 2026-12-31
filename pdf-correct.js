@@ -677,14 +677,16 @@ export function crearCorrector(app) {
       showLoader(false);
     }
     if (!id) return;
+    const conNotas = app.conNotas();
     if (sesion === mia) desmontar();
     await app.abrirCopia(id, pagina, original.id);
     const notas = [];
     if (hecho.restos.length) notas.push(`Alguna palabra del texto antiguo aparece también ${hecho.restos.join(" y ")}. En las páginas corregidas ya no está.`);
     if (hecho.adjuntos) notas.push("El PDF lleva archivos adjuntos, que no se han cambiado.");
+    if (conNotas) notas.push("Tus anotaciones se quedan en el original; la copia sale sin ellas.");
     if (hecho.repetida) notas.push("El texto antiguo sigue en las otras páginas donde se repite.");
     if (notas.length) await aviso("Copia corregida guardada", notas.join(" "));
-    toast("Copia corregida guardada. Tus notas siguen en el original", 6000, { label: "Ver el original", run: () => app.abrirOriginal(original.id) });
+    toast("Copia corregida guardada", 6000, { label: "Ver el original", run: () => app.abrirOriginal(original.id) });
   }
 
   // La copia se abre con pdf.js, que no tiene nada que ver con quien la ha
