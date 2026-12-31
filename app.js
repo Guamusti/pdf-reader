@@ -253,7 +253,9 @@ function updateCurrentInkToolStyle(patch) {
 
 // `action` ({ label, run }) añade un botón al aviso: deshacer un borrado, copiar
 // de otra forma… Entonces dura lo suficiente para poder pulsarlo.
-function toast(msg, duration = 1600, action = null) {
+// Los avisos de fallo se quedan más rato: hay que poder leerlos enteros.
+const TOAST_FAILURE = /^No (?:se pud|queda)/;
+function toast(msg, duration = TOAST_FAILURE.test(msg) ? 4500 : 1600, action = null) {
   const e = $("toast");
   e.textContent = msg;
   e.classList.toggle("has-action", Boolean(action));
@@ -2823,8 +2825,11 @@ function closeLibrary() {
 async function addFiles(files) {
   const list = [...(files || [])].filter(Boolean);
   if (!list.length) return;
-  for (const [index, file] of list.entries()) await addFile(file, index === list.length - 1);
-  if (list.length > 1) toast(`${list.length} documentos añadidos`);
+  const failed = [];
+  for (const [index, file] of list.entries()) if (!(await addFile(file, index === list.length - 1))) failed.push(file.name);
+  if (list.length < 2) return;
+  if (!failed.length) toast(`${list.length} documentos añadidos`);
+  else toast(`${list.length - failed.length} de ${list.length} documentos añadidos. No se pudo con ${failed.slice(0, 2).map((name) => `«${name}»`).join(" y ")}${failed.length > 2 ? ` y ${failed.length - 2} más` : ""}`, 6000);
 }
 function bindLibrary() {
   setIcon("closeLibrary", "close");
@@ -3017,6 +3022,15 @@ function escapeHtml(s) {
   return String(s ?? "").replace(/[&<>"']/g, (ch) => HTML_ESCAPE[ch]);
 }
 
+// Qué hacer con un archivo que la app no abre, según lo que sea.
+function unsupportedFileMessage(name) {
+  const ext = name.match(/\.([a-z0-9]{1,8})$/i)?.[1].toLowerCase() || "";
+  if (/^(docx?|odt|rtf|pages|pptx?|odp|key|xlsx?|ods|numbers)$/.test(ext)) return `Los archivos .${ext} no se abren aquí: guarda el tuyo como PDF desde su programa y añade ese PDF`;
+  return `${ext ? `Los archivos .${ext}` : "Los archivos sin extensión"} no se abren aquí. Puedes añadir PDF, EPUB, HTML, Markdown, texto o código`;
+}
+const saveFailureMessage = (error, name) => (error?.name === "QuotaExceededError"
+  ? `No queda espacio para guardar «${libraryDisplayName(name)}»: borra documentos que ya no uses o libera sitio en el dispositivo`
+  : `No se pudo guardar «${libraryDisplayName(name)}». Recarga la página y vuelve a añadirlo`);
 async function addFile(file, open = true, { pages = null, folderId = null, initialMode = null, fresh = false } = {}) {
   if (!file) return;
   if (DOC_FILE_RE.test(file.name) || file.type === DOC_MIME) return importPaperDocument(file, { open, folderId });
@@ -3034,7 +3048,8 @@ async function addFile(file, open = true, { pages = null, folderId = null, initi
       isCode
     )
   )
-    return toast("Selecciona un PDF, EPUB, HTML, Markdown o archivo de código/texto");
+    return toast(unsupportedFileMessage(file.name), 6000);
+  if (!file.size && !fresh && !isMarkdown && !isHtml && !isCode) return toast(`«${file.name}» está vacío (0 bytes): descárgalo otra vez, o ábrelo antes en tu nube para que termine de bajar`, 6000);
   if (!isMarkdown && !isEpub && !isHtml && !isCode) loadPdfEngine().catch(() => {});
   showLoader(true, `Guardando ${isEpub ? "libro" : isMarkdown ? "Markdown" : isHtml ? "HTML" : isCode ? "archivo" : "PDF"}…`, "Se queda solo en este dispositivo");
   try {
@@ -3069,7 +3084,7 @@ async function addFile(file, open = true, { pages = null, folderId = null, initi
       if (open && file.size >= 3 * 1024 * 1024) {
         savePromise = dbPut(record).catch((error) => {
           console.error("No se pudo guardar el documento", error);
-          toast("No se pudo guardar el documento");
+          toast(saveFailureMessage(error, file.name), 6000);
           throw error;
         });
         pendingDbPuts.set(id, savePromise);
@@ -3085,15 +3100,16 @@ async function addFile(file, open = true, { pages = null, folderId = null, initi
     if (!existing && targetFolder) setBookFolder(id, targetFolder);
     if (existing) toast(existing.name === file.name ? "Ya estaba en tu biblioteca: se conservan sus notas" : `Es el mismo documento que «${libraryDisplayName(existing.name)}»: se conservan sus notas`, 3200);
     requestPersistentStorage();
-    if (open) await openStored(id, { record, savePromise, initialMode });
-    else {
+    if (open) {
+      if ((await openStored(id, { record, savePromise, initialMode, justAdded: !existing })) === "damaged") return;
+    } else {
       if (!isMarkdown && !isHtml && !isCode) ensureBookCover(record);
       if (!$("libraryPanel").hidden) renderLibrary();
     }
     return id;
   } catch (e) {
     console.error(e);
-    toast("No se pudo guardar el documento");
+    toast(saveFailureMessage(e, file.name), 6000);
   } finally {
     showLoader(false);
   }
@@ -4775,7 +4791,7 @@ function openDocument(id) {
   if (id && id === requestedDocId && currentBook?.id === id) return Promise.resolve();
   return openStored(id);
 }
-async function openStored(id, { record = null, savePromise = null, initialMode = null } = {}) {
+async function openStored(id, { record = null, savePromise = null, initialMode = null, justAdded = false } = {}) {
   const openToken = ++openStoredToken;
   const superseded = () => openToken !== openStoredToken;
   requestedDocId = id;
@@ -4982,7 +4998,21 @@ async function openStored(id, { record = null, savePromise = null, initialMode =
     if (!superseded()) {
       requestedDocId = currentBook?.id || "";
       // El documento que se estaba escribiendo sigue siendo el actual.
-      toast(e instanceof DocumentError ? e.message : e instanceof PdfPasswordCancelled ? "Este PDF está protegido: hace falta su contraseña para abrirlo" : e?.name === "InvalidPDFException" ? "El archivo está dañado o no es un PDF válido" : "No se pudo abrir el PDF");
+      const damaged = e?.name === "InvalidPDFException";
+      const title = `«${libraryDisplayName((record || (await dbGet(id).catch(() => null)))?.name || "")}»`;
+      toast(
+        e instanceof DocumentError ? e.message
+          : e instanceof PdfPasswordCancelled ? "Este PDF está protegido: hace falta su contraseña para abrirlo"
+          : damaged ? `${title} está dañado o incompleto${justAdded ? " y no se ha añadido" : ""}. Descárgalo otra vez y vuelve a añadirlo`
+          : "No se pudo abrir el documento. Recarga la página y prueba otra vez",
+        damaged ? 6000 : 4500,
+      );
+      // Recién añadido y no se puede leer: no se queda en la biblioteca una ficha que nunca se abrirá.
+      if (damaged && justAdded) {
+        await savePromise?.catch(() => {});
+        await removeBook(id, { quiet: true });
+        return "damaged";
+      }
     }
   } finally {
     if (!superseded()) showLoader(false);
