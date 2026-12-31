@@ -1,6 +1,10 @@
 // Pruebas de navegador: cd tests/e2e && npm ci && npx playwright test
 import { defineConfig, devices } from "@playwright/test";
 
+// PORT cambia el puerto: sirve para probar dos copias del repositorio a la vez
+// (con el mismo, una acabaría probando el código de la otra).
+const PORT = Number(process.env.PORT || 8791);
+
 export default defineConfig({
   testDir: ".",
   testMatch: /.*\.spec\.mjs$/,
@@ -9,9 +13,9 @@ export default defineConfig({
   workers: process.env.CI ? 2 : 3,
   reporter: process.env.CI ? [["list"], ["github"]] : [["list"]],
   globalSetup: "./global-setup.mjs",
-  webServer: { command: "node server.mjs", port: 8791, reuseExistingServer: !process.env.CI },
+  webServer: { command: "node server.mjs", port: PORT, reuseExistingServer: !process.env.CI },
   use: {
-    baseURL: "http://localhost:8791",
+    baseURL: `http://localhost:${PORT}`,
     browserName: "chromium",
     // El service worker de la app haría él mismo las peticiones a los CDN y no
     // pasarían por las copias locales de las pruebas; solo la prueba de

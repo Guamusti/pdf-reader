@@ -17,6 +17,7 @@ export const CONVERT_FIXTURES = {
       { nivel: 2, texto: "Caracteres del español y estilos tipográficos" },
       { nivel: 3, texto: "Enlaces clicables y palabras partidas" },
       { nivel: 2, texto: "Continuidad del texto entre páginas" },
+      { nivel: 3, texto: "Notas finales de comprobación" },
     ],
     frasesClave: [
       "Guía práctica de conversión documental",

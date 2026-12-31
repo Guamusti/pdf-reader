@@ -609,6 +609,12 @@ export function createDocWorkspace(app) {
       });
       session.view = view;
       s = session;
+      // Si lo primero es una imagen, saldría seleccionada y escribir la borraría.
+      if (view.editor.state.selection.node) {
+        let first = 0;
+        view.editor.state.doc.descendants((node, pos) => (!first && node.isTextblock && (first = pos + 1), !first));
+        if (first) view.editor.commands.setTextSelection(first);
+      }
       host.hidden = false;
       host.classList.toggle("is-read-only", !session.editable);
       applyZoom();

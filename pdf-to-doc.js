@@ -128,7 +128,9 @@ export function fontTraits(name = "", style = null, font = null) {
   return {
     bold: Boolean(font?.bold || font?.black) || /bold|black|heavy|demi|cmbx|[-+,_](bd|bx)(?=$|[-+,_\d])/i.test(face),
     italic: Boolean(font?.italic) || /italic|oblique|slanted|cmti|cmsl|cmmi|[-+,_](it|sl)(?=$|[-+,_\d])/i.test(face),
-    mono: Boolean(font?.isMonospace) || style?.fontFamily === "monospace" || /mono(?!type|tone)|courier|consolas|menlo|cmtt|cascadia|firacode/i.test(face),
+    // Solo por el nombre: el PDF marca como «de ancho fijo» cualquier letra de la
+    // que haya incrustado un par de signos (Arial, Calibri, las de fórmulas…).
+    mono: (!font?.name && style?.fontFamily === "monospace") || /(?<!euro)mono(?!type|tone|gram)|courier|consolas|menlo|cmtt|sftt|cascadia|firacode/i.test(face),
     math: /cmmi|cmsy|cmex|msam|msbm|cambriamath|stix.*math|katex_|mathjax|xits|euclid/i.test(face),
   };
 }
@@ -1340,6 +1342,8 @@ export async function analyzePdf(pdf, numbers, { signal = null, getPageOcr = nul
     if (splitColumns(runs, [], body).length > 1) found.columns = true;
     if (chars(page.runs) < 15 && page.shapes.images.length) found.imagePages++;
     if (page.form) found.form = true;
+    // Texto corrido encima de una foto grande: una revista o un folleto.
+    for (const image of page.shapes.images) if (area(image) > page.width * page.height * 0.2 && chars(runs.filter((run) => centerIn(run, image))) > 300 && area(image) < page.width * page.height * 0.95) found.design = true;
     found.notes += page.notes;
     await rest();
   }

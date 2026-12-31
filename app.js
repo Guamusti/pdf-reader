@@ -3566,7 +3566,7 @@ async function openCodeStored(rec, superseded = () => false, options = {}) {
 const DRAFT_PREFIX = "doc-draft:";
 let docEditorModPromise = null;
 function loadDocEditorModule() {
-  docEditorModPromise ||= import("./doc-editor.js?v=1").catch((error) => {
+  docEditorModPromise ||= import("./doc-editor.js?v=2").catch((error) => {
     docEditorModPromise = null;
     throw error;
   });

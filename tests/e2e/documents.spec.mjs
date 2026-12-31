@@ -31,6 +31,9 @@ async function openData(page) {
   await page.click("#librarySettingsBtn");
   await page.locator("#libraryMenu button", { hasText: "Copia de seguridad" }).click();
 }
+// El navegador tarda un momento en soltar el candado de una pestaña cerrada;
+// hasta entonces, el documento se abriría solo para leer.
+const lockReleased = (page) => expect.poll(() => page.evaluate(async () => (await navigator.locks.query()).held.length)).toBe(0);
 const paste = (page, data) =>
   page.evaluate((data) => {
     const transfer = new DataTransfer();
@@ -121,10 +124,21 @@ test("si se cierra de golpe se recupera lo escrito", async ({ page, context }) =
   });
   await page.keyboard.type(" y esto llegó justo antes del corte");
   await page.waitForTimeout(700);
-  const cdp = await context.newCDPSession(page);
+  // El corte: a partir de aquí la pestaña ya no escribe nada, tampoco lo que
+  // intente al cerrarse. Matar el proceso (Page.crash) hace lo mismo, pero en
+  // GitHub el aviso de que ha muerto no siempre llega y la prueba se colgaba.
+  await page.evaluate(() => {
+    const cut = () => {
+      throw new DOMException("la pestaña ya no existe", "InvalidStateError");
+    };
+    for (const name of ["put", "add", "delete", "clear"]) IDBObjectStore.prototype[name] = cut;
+    IDBDatabase.prototype.transaction = cut;
+    for (const name of ["setItem", "removeItem", "clear"]) Storage.prototype[name] = cut;
+  });
   const other = await context.newPage();
-  cdp.send("Page.crash").catch(() => {});
-  await page.waitForEvent("crash");
+  await other.goto("/manifest.json");
+  await page.close({ runBeforeUnload: false });
+  await lockReleased(other);
   await other.goto("/");
   await expect(other.locator("#docWorkspace .pd-content")).toContainText("Texto guardado y esto llegó justo antes del corte");
   expect((await records(other))[0].text).toContain("justo antes del corte");
@@ -387,7 +401,7 @@ test("en el móvil la hoja ocupa el ancho y se puede escribir y compartir", asyn
   const context = await browser.newContext({ viewport: { width: 390, height: 780 }, isMobile: true, hasTouch: true, serviceWorkers: "block" });
   await offlineCdn(context);
   const page = await context.newPage();
-  await page.goto("http://localhost:8791/");
+  await page.goto(`http://localhost:${process.env.PORT || 8791}/`);
   await page.tap("#emptyNewDocBtn");
   await expect(sheet(page)).toBeVisible();
   await sheet(page).tap();
@@ -424,6 +438,7 @@ test("una segunda ventana solo lee; buscar encuentra el texto; AltGr escribe", a
   await expect(other.locator("#pdNote")).toContainText("otra ventana");
   await expect(other.locator(".pd-content")).toHaveAttribute("contenteditable", "false");
   await page.close();
+  await lockReleased(other);
   await other.click("#pdNote button");
   await expect(other.locator(".pd-content")).toHaveAttribute("contenteditable", "true");
 });
