@@ -9849,6 +9849,7 @@ async function resolveLinkTarget(dest) {
   return { page, top: typeof top === "number" ? top : null, left: typeof left === "number" ? left : null };
 }
 // Texto que hay bajo el rectángulo de un enlace («[2.1]», «Theorem 3»).
+let linkRuler = null;
 async function linkTextAt(pageNumber, rect) {
   try {
     const page = await pdfDoc.getPage(pageNumber);
@@ -9861,11 +9862,20 @@ async function linkTextAt(pageNumber, rect) {
         y = item.transform[5],
         width = item.width || 0;
       if (y < y1 - 3 || y > y2 + 1 || x > x2 || x + width < x1 || !width) continue;
-      // Solo los caracteres que caen dentro del enlace (anchura media).
-      const per = width / item.str.length;
-      const from = Math.max(0, Math.floor((x1 - x) / per + 0.3));
-      const to = Math.min(item.str.length, Math.ceil((x2 - x) / per - 0.3));
-      text += item.str.slice(from, to);
+      // Solo los caracteres cuyo centro cae dentro del enlace. Las anchuras se
+      // toman de una letra parecida: con la media, el punto que sigue al enlace
+      // (mucho más estrecho) se colaba en el nombre.
+      linkRuler ||= document.createElement("canvas").getContext("2d");
+      linkRuler.font = `100px ${content.styles?.[item.fontName]?.fontFamily || "sans-serif"}`;
+      const upTo = (length) => linkRuler.measureText(item.str.slice(0, length)).width;
+      const per = width / (upTo(item.str.length) || 1);
+      let edge = x;
+      for (let i = 0; i < item.str.length; i++) {
+        const next = x + upTo(i + 1) * per;
+        const middle = (edge + next) / 2;
+        if (middle >= x1 && middle <= x2) text += item.str[i];
+        edge = next;
+      }
     }
     return text.replace(/\s+/g, " ").trim();
   } catch {
@@ -19528,16 +19538,26 @@ async function toggleTapZoom(clientX, clientY) {
   const now = slot.getBoundingClientRect();
   $("viewer").scrollBy({ left: now.left + ((clientX - box.left) / box.width) * now.width - clientX, top: now.top + ((clientY - box.top) / box.height) * now.height - clientY, behavior: "auto" });
 }
+// Solo cuenta el desplazamiento del dedo y su inercia. El que hace la propia app
+// al pasar página también emite «scroll» y se comía el toque siguiente.
 let viewerScrolledAt = 0;
-$("viewer").addEventListener("scroll", () => {
+let fingerScroll = false;
+$("viewer").addEventListener("pointercancel", (event) => {
+  // El navegador cancela el puntero cuando toma el gesto para desplazar.
+  if (event.pointerType === "mouse") return;
+  fingerScroll = true;
   viewerScrolledAt = performance.now();
+});
+$("viewer").addEventListener("scroll", () => {
+  if (fingerScroll) viewerScrolledAt = performance.now();
   cancelDetailWork();
   scheduleDetail(220);
 }, { passive: true });
 window.addEventListener("resize", () => scheduleDetail(300), { passive: true });
 $("viewer").addEventListener("pointerdown", (event) => {
+  fingerScroll = false;
   if (event.button !== 0 || document.body.classList.contains("ink-drawing-mode") || !currentBook || docWorkspace?.active) return;
-  paperTap = { id: event.pointerId, x: event.clientX, y: event.clientY, time: performance.now(), selection: window.getSelection()?.toString() || "", editorOpen: !$("annotationEditor").hidden || Boolean($("annotationActions")?.classList.contains("show")) };
+  paperTap = { id: event.pointerId, x: event.clientX, y: event.clientY, time: event.timeStamp, selection: window.getSelection()?.toString() || "", editorOpen: !$("annotationEditor").hidden || Boolean($("annotationActions")?.classList.contains("show")) };
 });
 $("viewer").addEventListener("pointercancel", () => { paperTap = null; });
 $("viewer").addEventListener("pointerup", (event) => {
@@ -19546,7 +19566,7 @@ $("viewer").addEventListener("pointerup", (event) => {
   paperTap = null;
   const moved = Math.hypot(event.clientX - tap.x, event.clientY - tap.y);
   const touch = event.pointerType !== "mouse";
-  if (moved > (touch ? 12 : 8) || performance.now() - tap.time > 600 || markerMode || eraserMode || stickyPlacement) return;
+  if (moved > (touch ? 12 : 8) || event.timeStamp - tap.time > 600 || markerMode || eraserMode || stickyPlacement) return;
   if (document.body.classList.contains("ink-drawing-mode") || $("captureOverlay").classList.contains("show")) return;
   if (event.target.closest("a, button, input, textarea, select, label, .sticky-pin, .hover-preview, .annotation-actions, #annotationEditor, .annotation-object")) return;
   // Un toque sobre un resaltado o subrayado abre su editor (y no oculta la
@@ -19574,12 +19594,13 @@ $("viewer").addEventListener("pointerup", (event) => {
   const zoomable = touch && Boolean(pdfDoc) && !reflowMode && !presentationMode && !edge;
   const earlier = lastPageTap;
   lastPageTap = null;
-  if (zoomable && earlier && performance.now() - earlier.time < 330 && Math.hypot(event.clientX - earlier.x, event.clientY - earlier.y) < 36) {
+  if (zoomable && earlier && event.timeStamp - earlier.time < 330 && Math.hypot(event.clientX - earlier.x, event.clientY - earlier.y) < 36) {
     clearTimeout(earlier.timer);
     toggleTapZoom(event.clientX, event.clientY);
     return;
   }
-  const pageTap = { time: performance.now(), x: event.clientX, y: event.clientY, timer: 0 };
+  // La hora del propio evento: con el hilo ocupado dibujando, se atiende tarde.
+  const pageTap = { time: event.timeStamp, x: event.clientX, y: event.clientY, timer: 0 };
   if (zoomable) lastPageTap = pageTap;
   setTimeout(() => {
     const selection = window.getSelection();

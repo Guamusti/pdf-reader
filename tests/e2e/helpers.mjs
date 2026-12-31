@@ -117,7 +117,12 @@ export function wordRect(page, scope, word) {
 export function yellowPixels(page, selector) {
   return page.evaluate((selector) => {
     const canvas = document.querySelector(selector);
-    const data = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height).data;
+    // Se lee una copia: tras varias lecturas directas, Chrome pasa el lienzo de la
+    // GPU a la CPU, que suaviza los bordes de otra forma, y la cuenta cambiaba sola.
+    const copy = Object.assign(document.createElement("canvas"), { width: canvas.width, height: canvas.height });
+    const context = copy.getContext("2d", { willReadFrequently: true });
+    context.drawImage(canvas, 0, 0);
+    const data = context.getImageData(0, 0, copy.width, copy.height).data;
     let count = 0;
     for (let i = 0; i < data.length; i += 4) if (data[i] > 200 && data[i + 1] > 170 && data[i + 2] < 120) count++;
     return count;

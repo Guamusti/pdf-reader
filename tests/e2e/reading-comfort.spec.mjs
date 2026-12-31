@@ -138,6 +138,32 @@ test.describe("móvil: gestos juntos", () => {
   });
 });
 
+test.describe("móvil: toques y desplazamiento", () => {
+  test.use({ ...iphone });
+
+  test("un toque justo después de moverse la propia app cuenta; el que frena la inercia, no", async ({ page, context }) => {
+    await openSingleDoc(page, "refs.pdf");
+    await page.waitForTimeout(300);
+    const { width, height } = page.viewportSize();
+    const tapAfterScroll = () => page.evaluate(([x, y]) => new Promise((resolve) => {
+      const viewer = document.getElementById("viewer");
+      viewer.addEventListener("scroll", () => {
+        const target = document.elementFromPoint(x, y);
+        for (const type of ["pointerdown", "pointerup"]) target.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 7, pointerType: "touch", clientX: x, clientY: y, button: 0 }));
+        resolve();
+      }, { once: true });
+      viewer.scrollTop += viewer.scrollTop ? -4 : 4;
+    }), [width - 20, height / 2]);
+    await tapAfterScroll();
+    await expect(page.locator("#pageJump")).toHaveValue("2");
+    // El navegador toma el gesto para desplazar (pointercancel) y sigue la inercia.
+    await page.evaluate(() => document.getElementById("viewer").dispatchEvent(new PointerEvent("pointercancel", { pointerId: 8, pointerType: "touch" })));
+    await tapAfterScroll();
+    await page.waitForTimeout(400);
+    await expect(page.locator("#pageJump")).toHaveValue("2");
+  });
+});
+
 test("pegar un identificador de arXiv en la biblioteca lo descarga", async ({ page, context }) => {
   await context.route(/arxiv\.org\/pdf\/2004\.05150/, (route) => route.fulfill({ path: `${FIXTURES}/refs.pdf`, contentType: "application/pdf", headers: { "access-control-allow-origin": "*" } }));
   await context.route(/doi\.org/, (route) => route.abort());
