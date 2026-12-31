@@ -1082,3 +1082,27 @@ html.ui4 .lib-empty-actions .lib-new-folder { width: auto; min-height: 40px; pad
 html.ui4 .lib-empty-actions .lib-new-folder span { display: inline; }
 html.ui4 body.is-paper-doc #docMeta.is-error { color: var(--danger); font-weight: 650; }
 html.ui4 .split-paper-doc { width: 100%; max-width: 794px; margin: 0 auto; padding: 32px 36px 64px; box-sizing: border-box; background: #fff; }
+
+/* ---- 31. Conversión de PDF a documento editable --------------------------- */
+.p2d-dialog { z-index: 215 !important; }
+.p2d-dialog .lib-dialog-card { width: min(460px, 100%); max-height: calc(100dvh - 32px); overflow: auto; overscroll-behavior: contain; }
+.p2d-head { display: grid; gap: 3px; }
+.p2d-sub { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.4; overflow-wrap: anywhere; }
+.p2d-pages { display: grid; gap: 8px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--soft); }
+.p2d-radio { display: flex; align-items: center; gap: 9px; font-size: 13.5px; cursor: pointer; }
+.p2d-dialog .p2d-radio input[type="radio"] { flex: none; width: 17px; height: 17px; min-height: 0; margin: 0; accent-color: var(--accent); }
+.p2d-range-wrap { display: grid; gap: 5px; padding-left: 26px; }
+.p2d-range-wrap[hidden] { display: none; }
+.p2d-range-wrap input { min-height: 36px !important; font-size: 14px !important; }
+.p2d-range-err { margin: 0; color: var(--danger); font-size: 12.5px; }
+.p2d-notices { display: grid; gap: 8px; }
+.p2d-notice { margin: 0; padding: 9px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--soft); color: var(--text); font-size: 13px; line-height: 1.45; }
+.p2d-notice.is-warn { border-color: color-mix(in srgb, #f59e0b 45%, var(--line)); background: color-mix(in srgb, #f59e0b 12%, var(--surface-solid)); }
+.p2d-notice.is-error { border-color: color-mix(in srgb, var(--danger) 50%, var(--line)); background: color-mix(in srgb, var(--danger) 11%, var(--surface-solid)); color: var(--text); font-weight: 500; }
+.p2d-check { display: flex; align-items: flex-start; gap: 9px; padding: 8px 10px; border-radius: 10px; background: var(--soft); font-size: 13px; line-height: 1.4; cursor: pointer; }
+.p2d-dialog .p2d-check input[type="checkbox"] { flex: none; width: 17px; height: 17px; min-height: 0; margin: 2px 0 0; accent-color: var(--accent); }
+.p2d-progress-wrap { display: grid; gap: 10px; padding: 6px 0; }
+.p2d-bar { width: 100%; height: 8px; border-radius: 99px; overflow: hidden; background: var(--soft); }
+.p2d-bar-fill { height: 100%; width: 0%; border-radius: 99px; background: var(--accent); transition: width .16s ease-out; }
+.p2d-status { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.4; }
+.p2d-foot-note { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.4; }

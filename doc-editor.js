@@ -841,9 +841,11 @@ export function createDocWorkspace(app) {
   }
   function openPdfMenu(anchor) {
     const linked = app.linkedPdf(s.id);
+    const origin = app.originPdf?.(s.id);
     openMenu(anchor, [
       ...(s.editable ? [{ label: "Números de página", checked: s.page.numbers, run: () => (setNumbers(!s.page.numbers), toast(s.page.numbers ? "El PDF llevará números de página" : "El PDF irá sin números de página")) }] : []),
       ...(linked ? [{ label: "Abrir su PDF", icon: "pdf", run: () => app.openDocument(linked) }, { label: "Guardar como otro PDF", icon: "plus", run: () => savePdf({ separate: true }) }] : []),
+      ...(origin && origin !== linked ? [{ label: "Abrir el PDF original", icon: "pdf", run: () => app.openOriginPdf?.(s.id) }] : []),
       { label: "Imprimir…", icon: "page", run: () => print().catch(() => toast("No se pudo preparar la impresión")) },
       { label: "Compartir…", icon: "link", run: () => app.share(s.id) },
     ]);
