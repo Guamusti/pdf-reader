@@ -5,6 +5,7 @@ import { defineConfig, devices } from "@playwright/test";
 // (con el mismo, una acabaría probando el código de la otra).
 const PORT = Number(process.env.PORT || 8791);
 
+
 export default defineConfig({
   testDir: ".",
   testMatch: /.*\.spec\.mjs$/,
@@ -13,7 +14,7 @@ export default defineConfig({
   workers: process.env.CI ? 2 : 3,
   reporter: process.env.CI ? [["list"], ["github"]] : [["list"]],
   globalSetup: "./global-setup.mjs",
-  webServer: { command: "node server.mjs", port: PORT, reuseExistingServer: !process.env.CI },
+  webServer: { command: "node server.mjs", port: PORT, env: { PORT: String(PORT) }, reuseExistingServer: !process.env.CI },
   use: {
     baseURL: `http://localhost:${PORT}`,
     browserName: "chromium",
