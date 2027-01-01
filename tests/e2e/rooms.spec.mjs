@@ -6,7 +6,7 @@ import { offlineCdn, openDoc } from "./helpers.mjs";
 const { defaultBrowserType, ...iphone } = devices["iPhone 13"];
 
 async function person(browser, options = {}) {
-  const context = await browser.newContext({ viewport: { width: 1300, height: 900 }, serviceWorkers: "block", baseURL: "http://localhost:8791", permissions: ["clipboard-read", "clipboard-write"], ...options });
+  const context = await browser.newContext({ viewport: { width: 1300, height: 900 }, serviceWorkers: "block", baseURL: `http://localhost:${process.env.PORT || 8791}`, permissions: ["clipboard-read", "clipboard-write"], ...options });
   await offlineCdn(context);
   const page = await context.newPage();
   page.errors = [];

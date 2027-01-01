@@ -2402,10 +2402,12 @@ async function openMoveBookMenu(anchor, id) {
   // Unir con el PDF abierto: este documento a continuación del actual.
   const canMerge = !isTextBook(book) && pdfDoc && currentBook && !isTextBook(currentBook) && id !== currentBook.id;
   const merge = canMerge ? [{ label: "Unir a continuación del actual", icon: "merge", run: () => mergeBooks(currentBook.id, id).then(renderLibrary) }] : [];
+  const convertPdf = !isTextBook(book) ? [{ label: "Editar como documento…", icon: "pen", run: () => editPdfAsDocument(id) }] : [];
   openLibraryMenu(anchor, [
     { label: pinned ? "Quitar fijado" : "Fijar arriba", icon: pinned ? "pinOff" : "pin", run: () => toggleBookPinned(id) },
     { label: "Compartir…", icon: "share", run: () => shareDocument(id) },
     { label: "Renombrar…", icon: "pen", run: () => renameBook(id) },
+    ...convertPdf,
     ...documentLinkItems(id),
     ...sideBySide,
     ...merge,
@@ -3596,7 +3598,7 @@ async function openCodeStored(rec, superseded = () => false, options = {}) {
 const DRAFT_PREFIX = "doc-draft:";
 let docEditorModPromise = null;
 function loadDocEditorModule() {
-  docEditorModPromise ||= import("./doc-editor.js?v=1").catch((error) => {
+  docEditorModPromise ||= import("./doc-editor.js?v=2").catch((error) => {
     docEditorModPromise = null;
     throw error;
   });
@@ -3770,6 +3772,8 @@ async function ensureDocWorkspace() {
     openDocument,
     share: shareDocument,
     linkedPdf: linkedPdfId,
+    originPdf: originPdfId,
+    openOriginPdf,
     choosePdfMode,
     storePdf: storeDocumentPdf,
     desktopPdf: esEscritorio() ? () => desktopBridge.imprimirPdf() : null,
@@ -3861,9 +3865,25 @@ async function openPaperDocument(rec, superseded = () => false) {
 
 // ---- El PDF de un documento ----
 // `paper.<documento>.pdf` y `paper.<pdf>.source` los enlazan en los dos sentidos.
+// Un documento sacado de un PDF («Editar como documento») recuerda de cuál con
+// otras claves, `origin-pdf` y `converted-doc`: «Guardar como PDF» actualiza el
+// PDF enlazado con las primeras, así que el original nunca se sustituye.
+function originPdfId(id) {
+  return id ? kv.getItem(key(id, "origin-pdf")) || "" : "";
+}
+function convertedDocId(id) {
+  return id ? kv.getItem(key(id, "converted-doc")) || "" : "";
+}
+async function openOriginPdf(docId) {
+  const target = originPdfId(docId);
+  if (!target || !(await dbGet(target))) return toast("El PDF original ya no está en la biblioteca");
+  closeLibrary();
+  openDocument(target);
+}
 function linkedPdfId(id) {
   const pdf = id ? kv.getItem(key(id, "pdf")) || "" : "";
-  return pdf && kv.getItem(key(pdf, "source")) === id ? pdf : "";
+  if (!pdf || pdf === originPdfId(id)) return "";
+  return kv.getItem(key(pdf, "source")) === id ? pdf : "";
 }
 function sourceDocumentId(id) {
   return id ? kv.getItem(key(id, "source")) || "" : "";
@@ -3871,12 +3891,19 @@ function sourceDocumentId(id) {
 function documentLinkItems(id) {
   const pdf = linkedPdfId(id);
   const source = sourceDocumentId(id);
+  const origin = originPdfId(id);
+  const converted = convertedDocId(id);
   const go = (target) => async () => {
     if (!(await dbGet(target))) return toast("Ese documento ya no está en la biblioteca");
     closeLibrary();
     openDocument(target);
   };
-  return [...(pdf ? [{ label: "Abrir su PDF", icon: "file", run: go(pdf) }] : []), ...(source ? [{ label: "Abrir el original editable", icon: "pen", run: go(source) }] : [])];
+  return [
+    ...(pdf ? [{ label: "Abrir su PDF", icon: "file", run: go(pdf) }] : []),
+    ...(origin ? [{ label: "Abrir el PDF original", icon: "file", run: go(origin) }] : []),
+    ...(source ? [{ label: "Abrir el original editable", icon: "pen", run: go(source) }] : []),
+    ...(converted ? [{ label: "Abrir el documento sacado de él", icon: "pen", run: go(converted) }] : []),
+  ];
 }
 // Lo que se perdería de sitio al cambiar un PDF por su versión nueva.
 function addedToLinkedPdf(id) {
@@ -3911,6 +3938,8 @@ async function storeDocumentPdf(docId, blob, mode) {
   const existing = await dbGet(id);
   if (old && old.id !== id) {
     moveDocumentData(old.id, id);
+    // Si de la versión anterior se sacó otro documento, su original es ahora esta.
+    if (originPdfId(convertedDocId(id)) === old.id) kv.setItem(key(convertedDocId(id), "origin-pdf"), id);
     // Lo calculado a partir de las páginas anteriores ya no vale.
     for (const suffix of ["structure", "reading-stats"]) kv.removeItem(key(id, suffix));
     await kv.flush();
@@ -3951,6 +3980,58 @@ async function sharePaperDocument(id) {
   if (choice === "source") return shareToast(await shareFile(`${title}${DOC_EXT}`, record.blob));
   const { documentHtml } = await loadDocEditorModule();
   shareToast(await shareFile(`${title}.html`, await documentHtml(record.blob, title)));
+}
+
+// ---- «Editar como documento» ----
+// El diálogo (pdf-to-doc-ui.js) y el conversor (pdf-to-doc.js) se cargan al
+// usarlos. Sale un documento nuevo; el PDF no se modifica.
+async function editPdfAsDocument(id = currentBook?.id) {
+  const record = id ? (currentBook?.id === id ? currentBook : await dbGet(id)) : null;
+  if (!record || isTextBook(record)) return toast("Abre un PDF primero");
+  try {
+    const { editAsDocument } = await import("./pdf-to-doc-ui.js?v=1");
+    return await editAsDocument(record, {
+      toast, parsePageRange, pageOcr, title: bookDisplayTitle, loader: showLoader, save: saveConvertedPdf,
+      currentPage: currentBook?.id === id ? currentPage : 1,
+      openPdf: async (rec) => openPdfBlob(rec.blob || (await linkedFile(rec, { interactive: true })), { askPassword: (retry) => askPdfPassword(rec, retry) }),
+      additions: (doc) => ({
+        marks: getJSON(key(doc, "annotations"), []),
+        pageNotes: getJSON(key(doc, "page-notes"), {}),
+        docNote: kv.getItem(key(doc, "doc-note")) || "",
+        board: [currentBook?.id === doc ? board.data : getJSON(key(doc, "board"), null)].some((drawn) => drawn?.strokes?.length || drawn?.items?.length),
+        form: ["form-values", "xfa-values"].some((name) => Object.keys(getJSON(key(doc, name), null) || {}).length),
+      }),
+      open: async (target) => {
+        if (!$("libraryPanel").hidden) closeLibrary();
+        await openStored(target);
+      },
+      recognize: async (doc, pages) => {
+        if (!$("libraryPanel").hidden) closeLibrary();
+        if (currentBook?.id !== doc) await openStored(doc);
+        if (currentBook?.id === doc) runOcr(pages);
+      },
+    });
+  } catch (error) {
+    if (error instanceof PdfPasswordCancelled) return null;
+    console.error("No se pudo convertir el PDF", error);
+    toast("No se pudo convertir el PDF: no se ha creado ningún documento", 4500);
+    return null;
+  }
+}
+async function saveConvertedPdf(record, content) {
+  const id = await uniqueDocumentId({ name: record.name, size: 0, lastModified: Date.now() });
+  await dbPut(await paperDocumentRecord(content, { id }));
+  // Se llama como el PDF: es el nombre por el que se va a buscar.
+  const title = bookDisplayTitle(record).replace(/\.pdf$/i, "").trim();
+  if (title && title !== paperDocTitle(content.doc)) kv.setItem(key(id, "custom-title"), title);
+  const folder = bookFolder(record.id);
+  if (folder && !folderById(folder)?.linked) setBookFolder(id, folder);
+  kv.setItem(key(id, "origin-pdf"), record.id);
+  kv.setItem(key(record.id, "converted-doc"), id);
+  await kv.flush();
+  await putTextIndex(id, [paperDocText(content.doc)]).catch(() => {});
+  requestPersistentStorage();
+  return id;
 }
 // ---- Libros EPUB ----
 // Se abren en el lector adaptable (con los temas y ajustes de lectura), con
@@ -6991,6 +7072,8 @@ function paletteActions() {
     { icon: "✎", title: "Nuevo documento", keys: "crear escribir redactar word hoja en blanco pdf carta trabajo apuntes nuevo", run: () => createPaperDocument(currentBook ? bookFolder(currentBook.id) : currentLibraryFolder()) },
     { icon: "⎙", title: "Guardar el documento como PDF", keys: "exportar generar crear pdf imprimir word", shortcut: ["Ctrl", "P"], when: Boolean(docWorkspace?.active), run: () => docWorkspace.savePdf() },
     { icon: "▤", title: "Abrir el PDF de este documento", keys: "ver pdf generado", when: Boolean(docWorkspace?.active && linkedPdfId(currentBook?.id)), run: () => openDocument(linkedPdfId(currentBook.id)) },
+    { icon: "▤", title: "Abrir el PDF original", keys: "origen pdf original convertido fuente", when: Boolean(docWorkspace?.active && originPdfId(currentBook?.id)), run: () => openOriginPdf(currentBook.id) },
+    { icon: "✎", title: "Editar como documento", keys: "convertir pdf documento editable word reescribir texto", when: hasPdf, run: () => editPdfAsDocument() },
     { icon: "✎", title: "Abrir el original editable de este PDF", keys: "editar documento fuente word modificar", when: Boolean(pdfDoc && sourceDocumentId(currentBook?.id)), run: () => openDocument(sourceDocumentId(currentBook.id)) },
     { icon: "✎", title: "Nuevo archivo de texto o código…", keys: "crear archivo markdown latex python codigo html notas nuevo", run: () => createNewTextDocument(currentBook ? bookFolder(currentBook.id) : currentLibraryFolder()) },
     { icon: "✎", title: htmlState.view === "code" ? "Ver la página (Original)" : "Editar el código HTML", keys: "codigo fuente html editar editor modificar source original", when: currentBook?.kind === "html", run: () => setReadingMode(htmlState.view === "code" ? "pdf" : "code") },
@@ -7104,7 +7187,7 @@ const PALETTE_MODES = {
 };
 const ACTION_GROUPS = [
   ["Asistente IA", /\bIA\b|Asistente|Recortar una zona/],
-  ["Documento", /biblioteca|Añadir PDF|Nuevo documento|Nuevo archivo|como PDF|el PDF de este|original editable|Guardar cambios|Compartir|Leer juntos|Imprimir|Extraer páginas|Guardar PDF|Exportar|Referencias|Copia de seguridad|Sincronizar/i],
+  ["Documento", /biblioteca|Añadir PDF|Nuevo documento|Nuevo archivo|Editar como documento|como PDF|el PDF de este|el PDF original|original editable|Guardar cambios|Compartir|Leer juntos|Imprimir|Extraer páginas|Guardar PDF|Exportar|Referencias|Copia de seguridad|Sincronizar/i],
   ["Anotar y estudiar", /Anotar:|Nota|apunte|notas|Deshacer|Pizarra|tarjeta|Estudiar|Marcar o desmarcar/i],
   ["Vista", /Diseño|Temas|Tema |Modo lectura|PDF original|Presentación|enfoque|Zoom|Ajustar|Página completa|Acercar|Alejar|Girar|dividida|panel lateral|Miniaturas/i],
   ["Navegar", /Ir a|Volver a la vista|Cambiar de documento/i],
@@ -19373,6 +19456,8 @@ function mainMenuSections() {
       { id: "search", icon: "search", label: "Buscar", keys: [mod, "F"], when: hasDoc, run: () => openPalette("", "search") },
       { id: "share", icon: "share", label: shareLabel(), when: hasDoc, run: () => shareDocument() },
       { id: "save-pdf", icon: "download", label: "Guardar como PDF", keys: [mod, "P"], when: Boolean(docWorkspace?.active), run: () => docWorkspace.savePdf() },
+      { id: "doc-origin-pdf", icon: "file", label: "Abrir el PDF original", when: Boolean(docWorkspace?.active && originPdfId(currentBook?.id)), run: () => openOriginPdf(currentBook.id) },
+      { id: "pdf-to-doc", icon: "pen", label: "Editar como documento", when: hasPdf, run: () => editPdfAsDocument() },
       { id: "doc-source", icon: "pen", label: "Abrir el original editable", when: hasPdf && Boolean(sourceDocumentId(currentBook?.id)), run: () => openDocument(sourceDocumentId(currentBook.id)) },
       { id: "print", icon: "printer", label: "Imprimir", when: hasPdf || currentBook?.kind === "html" || currentBook?.kind === "document", run: printDocument },
       { id: "pdf", icon: "download", label: isXfaDocument() || isFormDocument() ? "Guardar formulario" : "Guardar PDF anotado", when: hasPdf, run: exportAnnotatedPdf },

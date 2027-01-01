@@ -4,6 +4,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { FIXTURES } from "./helpers.mjs";
 import { buildZip } from "./zip-writer.mjs";
 import { buildXfaPdf, buildAcroFormPdf, buildLayersPdf, buildBigPdf, buildHeavyPdf } from "./xfa-fixture.mjs";
+import { buildConvertFixtures } from "./convert-fixtures.mjs";
 
 const PAPER = `<body style="font-family:serif;padding:40px;font-size:15px">
 <h2>6. Dimensions of irreducible representations</h2>
@@ -108,5 +109,6 @@ export default async function globalSetup() {
   const column = `<p>Margins are wide on purpose. ${"The quick brown fox jumps over the lazy dog. ".repeat(40)}</p>`;
   await page.setContent(`<body style="margin:0;font-family:serif;font-size:13px"><div style="width:360px;margin:0 auto;padding-top:120px">${column}<img src="${photo}" style="width:300px;height:200px;display:block;margin:20px auto"></div><div style="page-break-before:always;width:360px;margin:0 auto;padding-top:120px">${column}</div></body>`);
   await writeFile(`${FIXTURES}/margins.pdf`, await page.pdf({ format: "A4", margin: { top: 0, bottom: 0, left: 0, right: 0 } }));
+  await buildConvertFixtures(page, FIXTURES);
   await browser.close();
 }

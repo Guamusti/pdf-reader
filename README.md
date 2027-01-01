@@ -217,6 +217,13 @@ El servidor es una función de Vercel (`api/sala.js`; lógica en `api/_salas/`, 
 - **«Guardar como PDF»** (`Ctrl/⌘ + P`): A4 con texto que se puede buscar, enlaces que funcionan y números de página opcionales. En la app de escritorio es un clic; en el navegador se explican los pasos. El PDF queda unido a su original y, al repetirlo, se actualiza el mismo; si tiene anotaciones tuyas, avisa y ofrece crear otro.
 - El editor va incluido en la app (TipTap y KaTeX, licencia MIT), funciona sin conexión y solo se carga al abrir un documento. Detalles en `docs/editor-documentos.md`.
 
+### Novedades v25: editar un PDF como documento
+
+- **«Editar como documento»** (menú «⋯», Ctrl+K o el menú de cada PDF en la biblioteca) crea un documento nuevo con el contenido del PDF, entero o solo de las páginas que elijas. **El PDF original no se toca nunca**, tampoco al «Guardar como PDF»; desde el documento se vuelve a él con «Abrir el PDF original».
+- **Pasa todo el texto en orden de lectura**, también a varias columnas, con los párrafos y las palabras partidas unidos; títulos, negrita, cursiva, enlaces, listas, tablas con bordes e imágenes. Los dibujos y las fórmulas de varias líneas entran como imagen. Las cabeceras, pies y números de página que se repiten se quitan.
+- **Avisa antes** si el PDF está escaneado (y ofrece reconocer el texto), si es un formulario, si tiene un diseño complicado o si has añadido notas, que puedes copiar al final del documento.
+- Todo se hace en el dispositivo, con progreso y botón de cancelar.
+
 ### Pruebas
 
 ```bash
@@ -231,6 +238,8 @@ npm ci
 npx playwright install chromium
 npx playwright test
 ```
+
+Con `PORT=8823` usan otro puerto, para probar dos copias del repositorio a la vez. `node medir-conversion.mjs archivo.pdf…` dice qué parte del texto de un PDF llega al convertirlo en documento.
 
 ## Motor de dibujo
 

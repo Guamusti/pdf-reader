@@ -8,6 +8,8 @@ Escribir desde cero en una hoja A4 y guardarlo como PDF. Funciona igual en la PW
 | --- | --- |
 | `doc-format.js` | Formato `.paperdoc`: escribir, leer, sanear, texto plano y portada. Lo carga siempre la app; es pequeño y no necesita el editor. |
 | `doc-editor.js`, `doc-editor.css` | Hoja, barra, guardado automático y PDF. Se cargan al abrir el primer documento. |
+| `pdf-to-doc-ui.js` | «Editar como documento»: diálogo, avisos, progreso y notas propias. Se carga al usarlo. |
+| `pdf-to-doc.js` | Conversor de PDF a documento. No toca la página ni el almacenamiento, salvo un lienzo para recortar imágenes; también funciona en Node. |
 | `editor/` | Paquete **generado**: TipTap/ProseMirror y KaTeX con sus fuentes y `LICENCIAS.txt` (todo MIT). No se edita a mano. |
 | `editor-src/` | Origen del paquete, con las versiones fijadas en `package-lock.json`. |
 | `src-tauri/src/pdf.rs` | Comando `crear_pdf`: impresión de WebView2 a bytes. |
@@ -45,3 +47,20 @@ Se imprime una copia fija de la hoja (`#docPrint`) con las reglas de `doc-editor
 - **PWA**: el navegador no deja crear el PDF sin su diálogo, así que se explican los pasos y después se añade el archivo con «Añadir el PDF guardado…». Los números de página necesitan Chrome o Edge 131 o posterior; Safari y Firefox los omiten.
 
 El PDF y el documento se enlazan con las claves `paper.<documento>.pdf` y `paper.<pdf>.source`.
+
+## Editar un PDF como documento
+
+`editPdfAsDocument` (en `app.js`) abre una copia aparte del PDF con pdf.js y se la pasa a `editAsDocument`. El resultado pasa por `sanitizeDoc` y se guarda como un documento nuevo; el PDF solo se lee.
+
+El conversor trabaja página a página: texto con su posición, imágenes y trazos → cabeceras repetidas → tablas con bordes, dibujos y fórmulas → columnas → títulos, listas y párrafos → unión de lo que sigue en la página siguiente. La regla es que **ante la duda, el texto se queda como texto**:
+
+- Una cabecera, un pie o un número solo se quita si se repite en el mismo sitio de varias páginas y, si lleva un número, avanza con ellas.
+- Una zona solo entra como imagen si tiene trazos y poco texto. Su texto va en la descripción de la imagen, y vuelve como texto si la imagen no se puede copiar.
+- Una tabla solo es tabla si sus líneas (o sus huecos) lo dejan claro; si no, sus filas pasan como texto.
+- Sin texto (escaneado) no se crea nada: se ofrece el OCR, y lo que ya se reconoció antes sirve.
+
+El documento recuerda su PDF con `paper.<documento>.origin-pdf` y el PDF, su último documento con `paper.<pdf>.converted-doc`. Son claves distintas de `pdf` y `source` a propósito: «Guardar como PDF» sustituye el PDF enlazado con esas, y así nunca puede sustituir el original.
+
+Al cambiar uno de los dos archivos hay que subir su `?v=` (`pdf-to-doc-ui.js` en `app.js` y `sw.js`; `pdf-to-doc.js` en `pdf-to-doc-ui.js` y `sw.js`) y `CACHE` en `sw.js`.
+
+Pruebas: `tests/pdf-to-doc.test.mjs` (páginas inventadas) y `tests/e2e/convert.spec.mjs` (PDF de `convert-fixtures.mjs`, dentro de la app). Para medir otros PDF: `cd tests/e2e && node medir-conversion.mjs [--ver] archivo.pdf…`.
